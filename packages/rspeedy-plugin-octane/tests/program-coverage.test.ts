@@ -267,13 +267,13 @@ function blockComponentFeatureDecision(
 describe('Lynx Block component feature selection', () => {
 	it('selects the structural runtime only when optional semantics are absent', () => {
 		expect(blockComponentFeatureDecision()).toEqual({
-			version: 1,
+			version: 2,
 			selected: 'structural',
 			reasons: [],
 		});
 		for (const feature of ['activity', 'portal', 'try'] as const) {
 			expect(blockComponentFeatureDecision(feature)).toMatchObject({
-				version: 1,
+				version: 2,
 				selected: 'full',
 				reasons: [{ code: 'entry-requires-optional-block-semantics' }],
 			});
@@ -285,11 +285,81 @@ describe('Lynx Block component feature selection', () => {
 			'useTransition',
 		] as const) {
 			expect(blockComponentFeatureDecision(null, runtime)).toMatchObject({
-				version: 1,
+				version: 2,
 				selected: 'full',
 				reasons: [{ code: 'entry-requires-optional-block-semantics' }],
 			});
 		}
+	});
+
+	it('selects flat keyed semantics only from complete paired narrow proofs', () => {
+		const range = {
+			line: 1,
+			column: 0,
+			empty: false,
+			nested: false,
+			lastChild: true,
+			row: { kind: 'local-component' as const, name: 'Row', hooks: [] },
+		};
+		const decide = (
+			features = featureRequirements({ keyedRanges: [range] }),
+			semantics = semanticRequirements({
+				runtimeUses: [site('useCallback'), site('useRef'), site('useState')],
+				components: [
+					{
+						name: 'App',
+						exportKind: 'default' as const,
+						line: 1,
+						column: 0,
+						hooks: [site('useState')],
+					},
+				],
+			}),
+		) =>
+			decideLynxBlockComponentFeatures(
+				{ options: { mode: 'production' }, watchMode: false },
+				[{ mainThreadEntry: 'app__octane_main_thread' }],
+				new Map([
+					[
+						'app__octane_main_thread',
+						{
+							selection: { eligible: true },
+							featureRequirements: {
+								paired: true,
+								modules: [{ background: features, mainThread: features }],
+							},
+							semanticRequirements: {
+								paired: true,
+								modules: [{ background: semantics, mainThread: semantics }],
+							},
+						},
+					],
+				]),
+				{ selected: 'block' },
+			);
+
+		expect(decide()).toEqual({ version: 2, selected: 'flat-keyed', reasons: [] });
+		for (const changed of [
+			{ ...range, empty: true },
+			{ ...range, nested: true },
+			{ ...range, lastChild: false },
+			{ ...range, row: { kind: 'inline-host' as const, name: 'view' } },
+			{ ...range, row: { ...range.row, hooks: [site('useState')] } },
+		]) {
+			expect(decide(featureRequirements({ keyedRanges: [changed] }))).toMatchObject({
+				version: 2,
+				selected: 'structural',
+			});
+		}
+		expect(decide(featureRequirements(), semanticRequirements())).toMatchObject({
+			selected: 'structural',
+		});
+		expect(
+			decide(
+				featureRequirements({ keyedRanges: [range] }),
+				semanticRequirements({ runtimeUses: [site('useMemo')] }),
+			),
+		).toMatchObject({ selected: 'structural' });
 	});
 });
 
@@ -1224,7 +1294,7 @@ describe('Lynx compiled-program application eligibility', () => {
 		expect(Object.isFrozen(report.reasons)).toBe(true);
 	});
 
-	it('accepts paired thread-function and main-thread-prop sites in the compact application', () => {
+	function threadFunctionRequirements(withMainThreadProps: boolean) {
 		const { proofs, featureRequirements: compactRequirements } = compactFeatureRequirements();
 		const featureModule = compactRequirements.modules[0]!;
 		const requirements = {
@@ -1242,7 +1312,7 @@ describe('Lynx compiled-program application eligibility', () => {
 								captures: [],
 							},
 						],
-						mainThreadProps: [site('main-thread:background-ref', 12, 4)],
+						mainThreadProps: withMainThreadProps ? [site('main-thread:background-ref', 12, 4)] : [],
 					}),
 					mainThread: featureRequirements({
 						threadFunctions: [
@@ -1254,11 +1324,16 @@ describe('Lynx compiled-program application eligibility', () => {
 								captures: ['selected'],
 							},
 						],
-						mainThreadProps: [site('main-thread:main-ref', 22, 6)],
+						mainThreadProps: withMainThreadProps ? [site('main-thread:main-ref', 22, 6)] : [],
 					}),
 				},
 			],
 		};
+		return { proofs, requirements };
+	}
+
+	it('accepts paired thread-function sites in the compact application', () => {
+		const { proofs, requirements } = threadFunctionRequirements(false);
 		const blockSelection = evaluateLynxBlockEligibility({
 			...proofs,
 			featureRequirements: requirements,
@@ -1271,6 +1346,45 @@ describe('Lynx compiled-program application eligibility', () => {
 				featureRequirements: requirements,
 			}),
 		).toEqual({ version: 2, eligible: true, reasons: [] });
+	});
+
+	it('keeps authored main-thread props on the general Block application', () => {
+		// The compact client has no `main-thread:*` host-prop lane: such a graph
+		// would build, then fail its first mount on device.
+		const { proofs, requirements } = threadFunctionRequirements(true);
+		const blockSelection = evaluateLynxBlockEligibility({
+			...proofs,
+			featureRequirements: requirements,
+		});
+
+		expect(blockSelection.eligible).toBe(true);
+		expect(
+			evaluateLynxCompiledProgramEligibility({
+				blockSelection,
+				featureRequirements: requirements,
+			}),
+		).toEqual({
+			version: 2,
+			eligible: false,
+			reasons: [
+				{
+					code: 'compiled-program-unsupported-main-thread-prop',
+					module: '/src/App.tsrx',
+					thread: 'background',
+					name: 'main-thread:background-ref',
+					line: 12,
+					column: 4,
+				},
+				{
+					code: 'compiled-program-unsupported-main-thread-prop',
+					module: '/src/App.tsrx',
+					thread: 'main-thread',
+					name: 'main-thread:main-ref',
+					line: 22,
+					column: 6,
+				},
+			],
+		});
 	});
 
 	it('keeps compiler-proved portals on the general Block application', () => {
@@ -1786,7 +1900,7 @@ describe('Lynx application resident-program coverage', () => {
 				reasons: [],
 			},
 			[LYNX_BLOCK_COMPONENT_FEATURE_SELECTION_ASSET_INFO]: {
-				version: 1,
+				version: 2,
 				selected: 'structural',
 				reasons: [],
 			},
