@@ -6,7 +6,11 @@ The Lynx Block core can reconcile compiler-kinded dynamic regions — renderable
 holes whose kind the compiler fixes per site as `element` (empty or one
 element), `text` (text, one element, or empty, via a runtime-owned resident
 raw-text program), or `keyed` (an array of keyed elements reconciled as a keyed
-range). Values outside a site's kind refuse before anything is written. Block
-also now releases a replaced component's scope before its successor commits, so
-the departing member's layout and passive cleanups run before the new member's
-effects, matching the Universal core.
+range). Values outside a site's kind refuse before anything is written.
+
+Behavior change for every Block graph: a departing semantic scope is now
+released in a dedicated phase before any other accepted-commit work, instead of
+after the scopes that replaced it had already published. When a component,
+branch member, or keyed row is replaced, its insertion, layout, and passive
+cleanups now run before its successor's effects — the order the Universal core
+and React use. The previous order was a Block bug.
