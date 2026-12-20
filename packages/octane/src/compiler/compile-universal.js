@@ -6028,6 +6028,7 @@ function compileForAst(authored, context, state) {
 		component === null
 			? null
 			: compileOwnerFreeThreeHostComponentAst(component, state, renderItemBinding, indexBinding);
+	let templateRowFacts = null;
 	const args = [
 		rewriteSourceAst(node.right, state),
 		// The universal runtime reconciles ranges by key only — there is no
@@ -6088,33 +6089,34 @@ function compileForAst(authored, context, state) {
 			inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent),
 			b.literal(true),
 		);
-		if (keyedSelection !== null) {
-			args.push(
-				inheritGeneratedOrigin(
-					b.array([
-						dynamicExpressionAst(keyedSelection.selected, state),
-						b.array(
-							keyedSelection.deps.map((dependency) => dynamicExpressionAst(dependency, state)),
+		// Compiler-proven row facts for the Lynx template-component path. They
+		// sit after upstream's prepare/memo arguments (positions 10-12), so
+		// they are appended once those are placed below.
+		templateRowFacts = [
+			keyedSelection === null
+				? inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent)
+				: inheritGeneratedOrigin(
+						b.array([
+							dynamicExpressionAst(keyedSelection.selected, state),
+							b.array(
+								keyedSelection.deps.map((dependency) => dynamicExpressionAst(dependency, state)),
+							),
+							b.literal(keyedSelection.itemProp),
+							b.literal(keyedSelection.indexIndependent),
+							b.literal(keyedSelection.keyProp),
+						]),
+						templateComponent,
+					),
+			...(componentRows === null
+				? []
+				: [
+						inheritGeneratedOrigin(
+							b.array(componentRows.map((dependency) => dynamicExpressionAst(dependency, state))),
+							templateComponent,
 						),
-						b.literal(keyedSelection.itemProp),
-						b.literal(keyedSelection.indexIndependent),
-						b.literal(keyedSelection.keyProp),
 					]),
-					templateComponent,
-				),
-			);
-		}
-		if (componentRows !== null) {
-			if (keyedSelection === null) {
-				args.push(inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent));
-			}
-			args.push(
-				inheritGeneratedOrigin(
-					b.array(componentRows.map((dependency) => dynamicExpressionAst(dependency, state))),
-					templateComponent,
-				),
-			);
-		}
+		];
+		if (keyedSelection === null && componentRows === null) templateRowFacts = null;
 	} else if (!state.hmr && templateProgramForHost(node, state)) {
 		args.push(b.literal(null, 'null'), b.literal(false), b.literal(false), b.literal(true));
 	} else if (node.empty) {
@@ -6137,6 +6139,12 @@ function compileForAst(authored, context, state) {
 			),
 			b.literal(memo.index),
 		);
+	}
+	if (templateRowFacts !== null) {
+		while (args.length < 13) {
+			args.push(inheritGeneratedOrigin(b.unary('void', b.literal(0)), node));
+		}
+		args.push(...templateRowFacts);
 	}
 	const range = generatedCall(referenceHelper(state, 'for'), args, node);
 	// Recreating this descriptor does not enumerate the iterable or execute a
@@ -6652,6 +6660,8 @@ const LYNX_COMPILER_PROGRAM_HELPER_NAMES = Object.freeze({
 
 // Call only after every statement of the output has been built.
 function universalHelperImportAsts(state, extraPairs = [], origin = null) {
+	// lynxCompilerProgramRefFeatureAsts emits its call after these imports.
+	if (hasLynxCompilerProgramRefs(state)) state.usedHelpers.add('compilerProgramRefs');
 	const threadPairs = threadHelperImportPairs(state);
 	const threadModule = state.renderer.threadFunctionsModule ?? state.renderer.module;
 	const compilerPrograms = rendererHasCapability(state, 'compiler-program-ir');

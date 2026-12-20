@@ -37,6 +37,7 @@ import {
 	EMPTY_STATIC_HOST_PROPS,
 	hasCrossRealmPlainPrototype,
 	prepareUniversalTemplateProgram,
+	isUniversalHostTemplateProgramValue,
 	prepareUniversalTemplateProgramValues,
 	universalHostTemplateShape,
 	type CompiledUniversalTemplateProgram,
@@ -1166,6 +1167,7 @@ export interface UniversalHostCapabilities {
 	 * the peer can mount, while still carrying a compact proof for adoption.
 	 */
 	readonly programManifests?: boolean;
+	/**
 	 * Accepts plain data (arrays and plain objects of primitives, a few levels
 	 * deep, such as a style object) as template program values and static props,
 	 * not only primitives.
@@ -2256,10 +2258,7 @@ type UniversalHook =
 	| EffectHook
 	| EffectEventHook;
 
-interface UniversalOwnerRecord extends KernelCommittedHookOwner<
-	UniversalHook,
-	UniversalTransitionBatch
-> {
+interface UniversalOwnerRecord {
 	readonly root: UniversalRootImpl<any, any>;
 	readonly renderer: string;
 	component: UniversalComponent<any> | null;
@@ -2273,6 +2272,7 @@ interface UniversalOwnerRecord extends KernelCommittedHookOwner<
 	key: unknown;
 	id: number;
 	rangeKey: symbol;
+	hooks: Map<unknown, UniversalHook>;
 	effectOrder: EffectHook[];
 	children: UniversalOwnerRecord[];
 	componentList: CommittedComponentList | null;
@@ -2282,6 +2282,7 @@ interface UniversalOwnerRecord extends KernelCommittedHookOwner<
 	dirtyEpoch: number;
 	range: LogicalRecord | null;
 	contextValues: Map<UniversalContext<any>, unknown> | null;
+	updates: Map<unknown, UniversalHookUpdateQueue>;
 	isBoundary: boolean;
 	canHandleSuspense: boolean;
 	boundaryError: unknown;
@@ -2289,6 +2290,7 @@ interface UniversalOwnerRecord extends KernelCommittedHookOwner<
 	boundaryThenable: PromiseLike<unknown> | null;
 	visibility: UniversalVisibility;
 	mounted: boolean;
+	disposed: boolean;
 }
 
 interface BoundaryOwner {
@@ -2304,7 +2306,6 @@ interface BoundaryOwner {
 
 interface RenderAttempt {
 	root: UniversalRootImpl<any, any>;
-	hookRoot: KernelHookRootServices<UniversalContext<any>>;
 	owner: DraftOwner;
 	scope: UniversalOwnerRecord | null;
 	owners: DraftOwner[];
@@ -2347,7 +2348,7 @@ const UNIVERSAL_TREE_HIDDEN = 1 << 6;
 const SPARSE_COMPONENT_LIST_FALLBACK = Symbol('octane.universal.sparse-component-list-fallback');
 const UNIVERSAL_TREE_HOST_BINDING = 1 << 7;
 
-interface DraftOwner extends KernelDraftHookOwner<UniversalHook> {
+interface DraftOwner {
 	record: UniversalOwnerRecord;
 	componentProps: any;
 	componentRevision: number;
@@ -2363,10 +2364,6 @@ interface DraftOwner extends KernelDraftHookOwner<UniversalHook> {
 	// Signal sources this render read, when native reads are enabled.
 	nativeReads: Map<NativeReadSource, number> | null;
 	children: DraftOwner[];
-	componentList: DraftComponentList | null;
-	// A sparse component-list attempt drafts only context-invalidated rows. The
-	// committed sibling order remains authoritative if that attempt is accepted.
-	preserveChildren: boolean;
 	// Committed child owners adopted without re-rendering, with the drafted-child
 	// index each was claimed at so commit can rebuild record.children in exact
 	// claim order.
@@ -2381,6 +2378,7 @@ interface DraftOwner extends KernelDraftHookOwner<UniversalHook> {
 	childClaimCursors: OwnerIdentityIndex<number> | null;
 	contextValues: Map<UniversalContext<any>, unknown> | null;
 	appliedUpdates: Map<unknown, AppliedUniversalHookUpdates>;
+	needsRender: boolean;
 	implicitSlot: number;
 	boundaryError: unknown;
 	hasBoundaryError: boolean;
@@ -2391,9 +2389,19 @@ interface DraftOwner extends KernelDraftHookOwner<UniversalHook> {
 	// Lazily memoized answer to "has any context this owner can observe changed
 	// value since the last commit?"; null until computed for this attempt.
 	contextStable: boolean | null;
+	componentList: DraftComponentList | null;
+	// A sparse component-list attempt drafts only context-invalidated rows. The
+	// committed sibling order remains authoritative if that attempt is accepted.
+	preserveChildren: boolean;
 }
 
-type LazyLeafOwnerScope = KernelLazyOwnerScope<RenderAttempt, DraftOwner>;
+interface LazyLeafOwnerScope {
+	readonly attempt: RenderAttempt;
+	readonly parent: DraftOwner;
+	readonly identityPath: readonly unknown[];
+	key: UniversalKey;
+	owner: DraftOwner | null;
+}
 
 interface SuspendedOwnerSegment {
 	readonly component: UniversalComponent<any> | null;
@@ -2500,10 +2508,10 @@ let NEXT_RESOURCE_ROOT = 1;
 let NEXT_PORTAL_ROOT = 1;
 let NEXT_TRANSPORT_ROOT = 1;
 const EVENT_DISPATCHERS = new Map<number, (payload: unknown) => unknown>();
-type UniversalHookUpdateQueue = KernelUniversalHookUpdateQueue<UniversalTransitionBatch>;
-type AppliedUniversalUrgentUpdates = KernelAppliedUniversalUrgentUpdates<UniversalTransitionBatch>;
-type AppliedUniversalLaneUpdates = KernelAppliedUniversalLaneUpdates<UniversalTransitionBatch>;
-type AppliedUniversalHookUpdates = KernelAppliedUniversalHookUpdates<UniversalTransitionBatch>;
+const UNIVERSAL_SLOT_STACK: unknown[] = [];
+interface UniversalTransitionUpdate {
+	readonly kind: 'state' | 'reducer';
+}
 
 type UniversalHookUpdateQueue = KernelUniversalHookUpdateQueue<UniversalTransitionBatch>;
 type AppliedUniversalHookUpdates = KernelAppliedUniversalHookUpdates<UniversalTransitionBatch>;
@@ -4105,7 +4113,25 @@ function ownerSubtreeRetainable(owner: UniversalOwnerRecord): boolean {
 }
 
 function activateLazyLeafOwner(): DraftOwner | null {
-	return UNIVERSAL_OWNER_CLAIMS.currentOwner();
+	const scope = CURRENT_LAZY_LEAF_OWNER;
+	const attempt = CURRENT_ATTEMPT;
+	if (
+		scope === null ||
+		attempt !== scope.attempt ||
+		(CURRENT_OWNER !== scope.parent && CURRENT_OWNER !== scope.owner)
+	) {
+		return CURRENT_OWNER;
+	}
+	const owner = (scope.owner ??= claimChildOwner(
+		scope.parent,
+		null,
+		scope.identityPath,
+		scope.key,
+	));
+	owner.contextValues = null;
+	CURRENT_OWNER = owner;
+	attempt.owner = owner;
+	return owner;
 }
 
 function readOwnerContext<T>(
@@ -4130,7 +4156,7 @@ function readOwnerContext<T>(
 			}
 		}
 	}
-	value = currentAttempt().hookRoot.readBridgeContext(context) as T;
+	value = currentAttempt().root.readBridgeContext(context) as T;
 	if (trackMemoRead) CURRENT_MEMO_CONTEXT_READS?.set(context, value);
 	return value;
 }
@@ -4839,7 +4865,7 @@ function patchCommittedTemplateRow(
 	if (features === -1) return null;
 	const root = currentAttempt().root;
 	const templates = root.templates as UniversalHostTemplateSupport | null;
-	const compiled = templates?.compile(value.plan.root) ?? null;
+	const compiled = templates?.compile(root, value.plan.root) ?? null;
 	if (compiled === null || templates!.prepare(root, compiled) !== state.prepared) return null;
 	const values = templates!.values(value, root, compiled, state.prepared);
 	if (values === null) return null;
@@ -5365,7 +5391,7 @@ function materializeStableComponentList(
 				);
 			})
 		) {
-			const owner = adoptChildOwner(parent, candidate, null, listPath, null);
+			const owner = adoptChildOwner(parent, candidate);
 			owner.preserveChildren = true;
 			// A suspension cannot replay from this partial owner tree. Mark the
 			// omitted rows exactly like explicit retained component subtrees so the
@@ -5375,7 +5401,7 @@ function materializeStableComponentList(
 			for (const { key: rowKey, row } of rows) {
 				const record = row.owner;
 				const component = record.component!;
-				const rowOwner = adoptChildOwner(owner, record, component, rowPath, rowKey);
+				const rowOwner = adoptChildOwner(owner, record);
 				rowOwner.componentRevision = universalComponentRevision(component);
 				const props = { ...record.componentProps };
 				rowOwner.componentProps = props;
@@ -5410,7 +5436,7 @@ function materializeStableComponentList(
 	const owner =
 		candidate === undefined
 			? claimChildOwner(parent, null, listPath, null)
-			: adoptChildOwner(parent, candidate, null, listPath, null);
+			: adoptChildOwner(parent, candidate);
 	const output = executeOwner(owner, () => {
 		const lazyOwnerScope: LazyLeafOwnerScope = {
 			attempt,
@@ -6562,7 +6588,12 @@ function prepareProgramManifest(value: UniversalPlanValue): BlueprintProgramMani
 	if (program === null) return null;
 	const prepared = root.prepareCollapsedTemplateProgram(program);
 	if (prepared === null) return null;
-	const values = prepareCollapsedTemplateValues(value, root, program, prepared);
+	const values = (root.templates as UniversalHostTemplateSupport).values(
+		value,
+		root,
+		program,
+		prepared,
+	);
 	if (values === null) return null;
 	return {
 		address: value.plan.address,
@@ -6625,7 +6656,7 @@ function materializeCollapsedTemplate(value: UniversalPlanValue): BlueprintHost 
 	}
 	const program = compiledUniversalTemplateProgram(root.encoder, value.plan.root);
 	if (program === null) return null;
-	const prepared = prepareCollapsedTemplateProgram(root, program);
+	const prepared = root.prepareCollapsedTemplateProgram(program);
 	if (prepared !== null) {
 		const fast = materializePreparedCollapsedTemplate(value, owner, root, program, prepared);
 		if (fast !== null) return fast;
@@ -6734,7 +6765,12 @@ function materializePreparedCollapsedTemplate(
 	program: CompiledCollapsedTemplateProgram,
 	prepared: PreparedCollapsedTemplateProgram,
 ): BlueprintHost | null {
-	const values = prepareCollapsedTemplateValues(value, root, program, prepared);
+	const values = (root.templates as UniversalHostTemplateSupport).values(
+		value,
+		root,
+		program,
+		prepared,
+	);
 	if (values === null) return null;
 	if (prepared.events.length !== 0) markUniversalTreeFeature(UNIVERSAL_TREE_EVENT);
 	return preparedCollapsedTemplateBlueprint(
@@ -6748,6 +6784,191 @@ function materializePreparedCollapsedTemplate(
 }
 
 function prepareCollapsedTemplateValues(
+	value: UniversalPlanValue,
+	root: UniversalRootImpl<any, any>,
+	program: CompiledCollapsedTemplateProgram,
+	prepared: PreparedCollapsedTemplateProgram,
+): readonly UniversalHostTemplateProgramValue[] | null {
+	const sources = value.values;
+	const sites = prepared.events;
+	for (let index = 0; index < sites.length; index++) {
+		if (typeof sources[sites[index].slot] !== 'function') return null;
+	}
+	// Without lifecycle, local-callback or prop codecs and without a transport,
+	// an accepted value is its own encoding.
+	const driver = root.driver;
+	const plain =
+		driver.lifecycles === undefined &&
+		driver.localCallbacks === undefined &&
+		driver.props === undefined &&
+		root.transport === null;
+	const bindings = prepared.values;
+	const values: UniversalHostTemplateProgramValue[] = new Array(bindings.length);
+	let bound: (UniversalHostBinding<unknown> | undefined)[] | null = null;
+	for (let index = 0; index < bindings.length; index++) {
+		const binding = bindings[index];
+		let source = sources[binding.slot];
+		if (
+			HOST_BINDING_SUPPORT !== null &&
+			source !== null &&
+			(typeof source === 'object' || typeof source === 'function')
+		) {
+			// A host binding (a signal handle) in a slot: the program carries its
+			// current value and the commit binds the slot (see TEMPLATE_SLOT_BINDINGS).
+			const hostBinding = HOST_BINDING_SUPPORT.slot(source, binding.text, binding.name);
+			if (hostBinding !== null) {
+				if (root.hasHostBindingUnsupportedConfiguration()) return null;
+				source = hostBinding.getSnapshot();
+				(bound ??= new Array(bindings.length))[index] = hostBinding;
+			}
+		}
+		if (binding.text) {
+			if (typeof source !== 'string' && typeof source !== 'number' && typeof source !== 'bigint') {
+				return null;
+			}
+			values[index] = typeof source === 'string' ? source : String(source);
+			continue;
+		}
+		if (!acceptsTemplateProgramValue(root, source)) return null;
+		if (plain) {
+			values[index] = source as UniversalHostTemplateProgramValue;
+			continue;
+		}
+		if (
+			root.classifyLifecycle(binding.name, source) !== null ||
+			root.classifyLocalCallback(binding.name, source) !== null
+		) {
+			return null;
+		}
+		const encoded = root.encodeHostProp(program.shape[binding.node].type, binding.name, source);
+		if (!acceptsTemplateProgramValue(root, encoded)) return null;
+		values[index] = encoded as UniversalHostTemplateProgramValue;
+	}
+	const frozen = Object.freeze(values);
+	if (bound !== null) HOST_BINDING_SUPPORT!.bindSlots(frozen, bound);
+	return frozen;
+}
+
+function prepareCollapsedTemplateProgram(
+	root: UniversalRootImpl<any, any>,
+	compiled: CompiledCollapsedTemplateProgram,
+): PreparedCollapsedTemplateProgram | null {
+	if (
+		root.driver.capabilities?.templateProgramMount !== true ||
+		root.driver.capabilities?.stableStaticHostProps !== true ||
+		root.textPolicy() !== 'host'
+	) {
+		return null;
+	}
+	const cache = (root.templatePrograms ??= new WeakMap());
+	const cached = cache.get(compiled);
+	if (cached !== undefined) return cached;
+	const wireNodes: UniversalHostTemplateProgramNode[] = [];
+	const wireEvents: UniversalHostTemplateProgramEvent[] = [];
+	const values: PreparedCollapsedTemplateValue[] = [];
+	const events: PreparedCollapsedTemplateEvent[] = [];
+	const reject = (): null => {
+		cache.set(compiled, null);
+		return null;
+	};
+	for (let index = 0; index < compiled.plans.length; index++) {
+		const node = compiled.plans[index];
+		const shape = compiled.shape[index];
+		if (node.kind === 'slot' || node.kind === 'text') {
+			if (node.kind === 'text' && node.slot === undefined) {
+				const props = Object.freeze({ value: String(node.value ?? '') });
+				wireNodes.push(Object.freeze({ type: shape.type, parent: shape.parent, props }));
+			} else {
+				const valueIndex = values.length;
+				values.push({ node: index, name: 'value', slot: node.slot!, text: true });
+				const binding = Object.freeze({ name: 'value', valueIndex });
+				wireNodes.push(
+					Object.freeze({
+						type: shape.type,
+						parent: shape.parent,
+						props: EMPTY_STATIC_HOST_PROPS,
+						bindings: Object.freeze([binding]),
+					}),
+				);
+			}
+			continue;
+		}
+		const source = node.props ?? EMPTY_STATIC_HOST_PROPS;
+		const overwritten = new Set<string>();
+		for (const [name] of node.bindings ?? []) {
+			if (overwritten.has(name)) return reject();
+			overwritten.add(name);
+		}
+		let staticProps: Record<string, unknown>;
+		if (overwritten.size === 0) {
+			const shared = root.materializeStaticHostProps(node);
+			if (shared === null) return reject();
+			staticProps = shared;
+		} else {
+			let output: Record<string, unknown> | null = null;
+			for (const name of Object.keys(source)) {
+				if (overwritten.has(name)) continue;
+				const entry = source[name];
+				if (
+					!acceptsTemplateProgramValue(root, entry) ||
+					root.classifyLifecycle(name, entry) !== null ||
+					root.classifyLocalCallback(name, entry) !== null ||
+					root.classifyEvent(name) !== null
+				) {
+					return reject();
+				}
+				const encoded = root.encodeHostProp(node.type, name, entry);
+				if (!acceptsTemplateProgramValue(root, encoded)) return reject();
+				(output ??= {})[name] = encoded;
+			}
+			staticProps = output === null ? EMPTY_STATIC_HOST_PROPS : Object.freeze(output);
+		}
+		const bindings: UniversalHostTemplateProgramBinding[] = [];
+		let eventful = false;
+		const types = new Set<string>();
+		for (const [name, slot] of node.bindings ?? []) {
+			const definition = root.classifyEvent(name);
+			if (definition !== null) {
+				// One listener per event type and host, as on an expanded host.
+				if (types.has(definition.type)) return reject();
+				types.add(definition.type);
+				const priority = definition.priority ?? 'default';
+				wireEvents.push(Object.freeze({ node: index, type: definition.type, priority }));
+				events.push({ node: index, prop: name, slot, type: definition.type, priority });
+				eventful = true;
+				continue;
+			}
+			const valueIndex = values.length;
+			values.push({ node: index, name, slot, text: false });
+			bindings.push(Object.freeze({ name, valueIndex }));
+		}
+		wireNodes.push(
+			Object.freeze({
+				type: shape.type,
+				parent: shape.parent,
+				props: staticProps,
+				...(bindings.length === 0 ? null : { bindings: Object.freeze(bindings) }),
+			}),
+		);
+	}
+	const prepared = Object.freeze({
+		wire: Object.freeze({ nodes: Object.freeze(wireNodes), events: Object.freeze(wireEvents) }),
+		values: Object.freeze(values),
+		events: Object.freeze(events),
+	});
+	cache.set(compiled, prepared);
+	return prepared;
+}
+
+/** Lynx's encoder-owned program preparation; see `encodedUniversalHostTemplates`. */
+function prepareEncodedTemplateProgram(
+	root: UniversalRootImpl<any, any>,
+	compiled: CompiledCollapsedTemplateProgram,
+): PreparedCollapsedTemplateProgram | null {
+	return prepareUniversalTemplateProgram(root.encoder, compiled);
+}
+
+function prepareEncodedTemplateValues(
 	value: UniversalPlanValue,
 	root: UniversalRootImpl<any, any>,
 	program: CompiledCollapsedTemplateProgram,
@@ -7032,7 +7253,10 @@ function collapsedTemplateRootPropsEqual(
 		// When they do not, only the renderer can say whether they still agree.
 		const accepted = previous.values[index];
 		const source = next.values[index];
-		if (!Object.is(accepted, source) && (same === null || !same(binding.name, accepted, source))) {
+		if (
+			!samePreparedTemplateValue(accepted, source) &&
+			(same === null || !same(binding.name, accepted, source))
+		) {
 			return false;
 		}
 	}
@@ -7244,7 +7468,10 @@ export interface UniversalHostTemplates {
 }
 
 interface UniversalHostTemplateSupport extends UniversalHostTemplates {
-	compile(node: UniversalHostPlan): CompiledCollapsedTemplateProgram | null;
+	compile(
+		root: UniversalRootImpl<any, any>,
+		node: UniversalHostPlan,
+	): CompiledCollapsedTemplateProgram | null;
 	prepare(
 		root: UniversalRootImpl<any, any>,
 		compiled: CompiledCollapsedTemplateProgram,
@@ -7270,7 +7497,7 @@ interface UniversalHostTemplateSupport extends UniversalHostTemplates {
 
 export const universalHostTemplates: UniversalHostTemplates = {
 	$$kind: 'octane.universal.host-templates',
-	compile: compiledCollapsedTemplateProgram,
+	compile: (root, node) => compiledUniversalTemplateProgram(root.encoder, node),
 	prepare: prepareCollapsedTemplateProgram,
 	values: prepareCollapsedTemplateValues,
 	blueprint: preparedCollapsedTemplateBlueprint,
@@ -7280,123 +7507,16 @@ export const universalHostTemplates: UniversalHostTemplates = {
 	update: tryCreateCompactTemplateUpdateTransaction,
 } satisfies UniversalHostTemplateSupport as UniversalHostTemplates;
 
-function prepareCollapsedTemplateProgram(
-	root: UniversalRootImpl<any, any>,
-	compiled: CompiledCollapsedTemplateProgram,
-): PreparedCollapsedTemplateProgram | null {
-	if (
-		root.driver.capabilities?.templateProgramMount !== true ||
-		root.driver.capabilities?.stableStaticHostProps !== true ||
-		root.textPolicy() !== 'host'
-	) {
-		return null;
-	}
-	const cache = (root.templatePrograms ??= new WeakMap());
-	const cached = cache.get(compiled);
-	if (cached !== undefined) return cached;
-	const wireNodes: UniversalHostTemplateProgramNode[] = [];
-	const wireEvents: UniversalHostTemplateProgramEvent[] = [];
-	const values: PreparedCollapsedTemplateValue[] = [];
-	const events: PreparedCollapsedTemplateEvent[] = [];
-	const sharedNodes: (BlueprintCollapsedTemplateNode | null)[] = [];
-	const reject = (): null => {
-		cache.set(compiled, null);
-		return null;
-	};
-	for (let index = 0; index < compiled.plans.length; index++) {
-		const node = compiled.plans[index];
-		const shape = compiled.shape[index];
-		if (node.kind === 'slot' || node.kind === 'text') {
-			if (node.kind === 'text' && node.slot === undefined) {
-				const props = Object.freeze({ value: String(node.value ?? '') });
-				wireNodes.push(Object.freeze({ type: shape.type, parent: shape.parent, props }));
-				sharedNodes.push(Object.freeze({ props }));
-			} else {
-				const valueIndex = values.length;
-				values.push({ node: index, name: 'value', slot: node.slot!, text: true });
-				const binding = Object.freeze({ name: 'value', valueIndex });
-				wireNodes.push(
-					Object.freeze({
-						type: shape.type,
-						parent: shape.parent,
-						props: EMPTY_STATIC_HOST_PROPS,
-						bindings: Object.freeze([binding]),
-					}),
-				);
-				sharedNodes.push(null);
-			}
-			continue;
-		}
-		const source = node.props ?? EMPTY_STATIC_HOST_PROPS;
-		const overwritten = new Set<string>();
-		for (const [name] of node.bindings ?? []) {
-			if (overwritten.has(name)) return reject();
-			overwritten.add(name);
-		}
-		let staticProps: Record<string, unknown>;
-		if (overwritten.size === 0) {
-			const shared = root.materializeStaticHostProps(node);
-			if (shared === null) return reject();
-			staticProps = shared;
-		} else {
-			let output: Record<string, unknown> | null = null;
-			for (const name of Object.keys(source)) {
-				if (overwritten.has(name)) continue;
-				const entry = source[name];
-				if (
-					!acceptsTemplateProgramValue(root, entry) ||
-					root.classifyLifecycle(name, entry) !== null ||
-					root.classifyLocalCallback(name, entry) !== null ||
-					root.classifyEvent(name) !== null
-				) {
-					return reject();
-				}
-				const encoded = root.encodeHostProp(node.type, name, entry);
-				if (!acceptsTemplateProgramValue(root, encoded)) return reject();
-				(output ??= {})[name] = encoded;
-			}
-			staticProps = output === null ? EMPTY_STATIC_HOST_PROPS : Object.freeze(output);
-		}
-		const bindings: UniversalHostTemplateProgramBinding[] = [];
-		let eventful = false;
-		const types = new Set<string>();
-		for (const [name, slot] of node.bindings ?? []) {
-			const definition = root.classifyEvent(name);
-			if (definition !== null) {
-				// One listener per event type and host, as on an expanded host.
-				if (types.has(definition.type)) return reject();
-				types.add(definition.type);
-				const priority = definition.priority ?? 'default';
-				wireEvents.push(Object.freeze({ node: index, type: definition.type, priority }));
-				events.push({ node: index, prop: name, slot, type: definition.type, priority });
-				eventful = true;
-				continue;
-			}
-			const valueIndex = values.length;
-			values.push({ node: index, name, slot, text: false });
-			bindings.push(Object.freeze({ name, valueIndex }));
-		}
-		wireNodes.push(
-			Object.freeze({
-				type: shape.type,
-				parent: shape.parent,
-				props: staticProps,
-				...(bindings.length === 0 ? null : { bindings: Object.freeze(bindings) }),
-			}),
-		);
-		sharedNodes.push(
-			bindings.length === 0 && !eventful ? Object.freeze({ props: staticProps }) : null,
-		);
-	}
-	const prepared = Object.freeze({
-		wire: Object.freeze({ nodes: Object.freeze(wireNodes), events: Object.freeze(wireEvents) }),
-		values: Object.freeze(values),
-		events: Object.freeze(events),
-		sharedNodes: Object.freeze(sharedNodes),
-	});
-	cache.set(compiled, prepared);
-	return prepared;
-}
+/**
+ * Template-program support whose preparation and values go through the root's
+ * host encoder (`universal-template-program.ts`), the form a renderer with its
+ * own main-thread program reader (Lynx) shares with that reader.
+ */
+export const encodedUniversalHostTemplates: UniversalHostTemplates = {
+	...(universalHostTemplates as UniversalHostTemplateSupport),
+	prepare: prepareEncodedTemplateProgram,
+	values: prepareEncodedTemplateValues,
+} satisfies UniversalHostTemplateSupport as UniversalHostTemplates;
 
 function expandCollapsedTemplate(root: UniversalRootImpl<any, any>, record: LogicalRecord): void {
 	const state = record.collapsedTemplate;
@@ -7681,6 +7801,7 @@ function tryCreateCompactTemplateUpdateTransaction(
 	}[] = [];
 	const mutableBatches =
 		root.transport === null && root.driver.capabilities?.mutableBatches === true;
+	const same = root.widenedPropEquality;
 	const stageUpdate = (
 		type: string,
 		id: number,
@@ -7700,7 +7821,7 @@ function tryCreateCompactTemplateUpdateTransaction(
 		return kind;
 	};
 	for (const { record, blueprint: host } of shells) {
-		if (!shallowPropsEqual(record.props, host.props, root.widenedPropEquality)) {
+		if (!shallowPropsEqual(record.props, host.props, same)) {
 			stageUpdate(host.type, record.id, record.props, host.props);
 		}
 	}
@@ -7712,8 +7833,16 @@ function tryCreateCompactTemplateUpdateTransaction(
 			const values = list.values[row];
 			let previousChangedNode = -1;
 			for (let valueIndex = 0; valueIndex < program.values.length; valueIndex++) {
-				if (samePreparedTemplateValue(accepted.values![valueIndex], values[valueIndex])) continue;
-				const index = program.values[valueIndex].node;
+				const acceptedValue = accepted.values![valueIndex];
+				const sourceValue = values[valueIndex];
+				const binding = program.values[valueIndex];
+				if (
+					samePreparedTemplateValue(acceptedValue, sourceValue) ||
+					(same !== null && same(binding.name, acceptedValue, sourceValue))
+				) {
+					continue;
+				}
+				const index = binding.node;
 				if (previousChangedNode === index) continue;
 				previousChangedNode = index;
 				const next = materializePreparedCollapsedHostProps(program, values, index);
@@ -7895,6 +8024,34 @@ function logicalTreeFeatures(record: LogicalRecord): number {
 	return (record.treeFeatures = features);
 }
 
+/**
+ * Tree features that keep a component list off the sparse path. Unlike
+ * `logicalTreeFeatures`, a collapsed template's program events do not count:
+ * the sparse update stages their closures with the accepted row.
+ */
+function componentListTreeFeatures(record: LogicalRecord): number {
+	let features = 0;
+	walkLogical(record, (current) => {
+		if (current.kind === 'portal') {
+			features |= UNIVERSAL_TREE_PORTAL;
+			return;
+		}
+		if (current.kind !== 'host') return;
+		if (current.events.size !== 0) features |= UNIVERSAL_TREE_EVENT;
+		if (current.lifecycles.size !== 0) features |= UNIVERSAL_TREE_LIFECYCLE;
+		if (current.localCallbacks.size !== 0) features |= UNIVERSAL_TREE_LOCAL_CALLBACK;
+		if (current.ref != null) features |= UNIVERSAL_TREE_REF;
+		if (current.visibility !== 'visible') features |= UNIVERSAL_TREE_HIDDEN;
+		for (const name of Object.keys(current.props)) {
+			if (isRendererRegion(current.props[name])) {
+				features |= UNIVERSAL_TREE_REGION;
+				break;
+			}
+		}
+	});
+	return features;
+}
+
 function addCommittedComponentListContext(
 	list: CommittedComponentList,
 	key: UniversalKey,
@@ -7942,7 +8099,7 @@ function publishDraftComponentList(owner: DraftOwner): boolean {
 
 	if (
 		owner.record.range === null ||
-		logicalTreeFeatures(owner.record.range) !== 0 ||
+		componentListTreeFeatures(owner.record.range) !== 0 ||
 		owner.record.children.length !== staged.rows.length
 	) {
 		owner.record.componentList = null;
@@ -8538,7 +8695,10 @@ function scheduleUniversalPromotion(batch: UniversalTransitionBatch): void {
 }
 
 function universalTransitionBatchForUpdate(): UniversalTransitionBatch | null {
-	return UNIVERSAL_TRANSITIONS.batchForUpdate(UNIVERSAL_DISCRETE_EVENT_DEPTH > 0);
+	if (UNIVERSAL_TRANSITION_DEPTH > 0) return ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	if (UNIVERSAL_DISCRETE_EVENT_DEPTH > 0) return null;
+	if (UNIVERSAL_ASYNC_TRANSITION_COUNT > 0) return IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH;
+	return null;
 }
 
 /**
@@ -8578,7 +8738,20 @@ function stageUniversalTransitionUpdate(
 	kind: 'state' | 'reducer',
 	value: unknown,
 ): void {
-	UNIVERSAL_TRANSITIONS.stageUpdate(batch, owner, slot, kind, value);
+	enqueueUniversalHookUpdate(owner, slot, kind, value, batch);
+	batch.roots.add(owner.root);
+	let bySlot = batch.updates.get(owner);
+	if (bySlot === undefined) {
+		bySlot = new Map();
+		batch.updates.set(owner, bySlot);
+	}
+	let update = bySlot.get(slot);
+	if (update === undefined) {
+		update = { kind };
+		bySlot.set(slot, update);
+	} else if (update.kind !== kind) {
+		throw new Error('A universal transition cannot stage incompatible hook updates.');
+	}
 }
 
 function enqueueUniversalHookUpdate(
@@ -8618,49 +8791,8 @@ function enqueueUniversalHookUpdate(
 	queue.rebases?.push(false);
 }
 
-const UNIVERSAL_OWNER_CLAIMS = createUniversalOwnerClaimController<DraftOwner, RenderAttempt>({
-	currentAttempt: () => CURRENT_ATTEMPT,
-	currentOwner: () => CURRENT_OWNER,
-	currentLazyScope: () => CURRENT_LAZY_LEAF_OWNER,
-	claim(scope) {
-		const owner = claimChildOwner(scope.parent, null, scope.identityPath, scope.key);
-		owner.contextValues = null;
-		return owner;
-	},
-	activate(owner) {
-		CURRENT_OWNER = owner;
-		currentAttempt().owner = owner;
-	},
-});
-
-const UNIVERSAL_TRANSITIONS = createUniversalTransitionController<
-	UniversalOwnerRecord,
-	UniversalRootImpl<any, any>
->({
-	rootFor: (owner) => owner.root,
-	hasQueuedBatch: (owner, slot, batch) =>
-		owner.updates.get(slot)?.batches?.some((queuedBatch) => queuedBatch === batch) === true,
-	enqueueUpdate: (owner, slot, kind, value, batch) =>
-		enqueueUniversalHookUpdate(owner, slot, kind, value, batch),
-	scheduleTransition: (root, batch) => root.scheduleTransition(batch),
-	discardTransitionBatch: (root, batch) => root.discardTransitionBatch(batch),
-	scheduleMicrotask: (root, callback) => root.__scheduleMicrotask(callback),
-	scheduleFallbackMicrotask(callback) {
-		const scheduler = readGlobalMicrotaskScheduler();
-		if (scheduler !== undefined) scheduler.call(globalThis, callback);
-		else void Promise.resolve().then(callback);
-	},
-	withDiscreteNotifications(notify) {
-		UNIVERSAL_DISCRETE_EVENT_DEPTH++;
-		try {
-			notify();
-		} finally {
-			UNIVERSAL_DISCRETE_EVENT_DEPTH--;
-		}
-	},
-});
-
-const scheduleOwner = createScheduleOwner<UniversalOwnerRecord>((owner, slot) => {
+function scheduleOwner(owner: UniversalOwnerRecord, slot?: unknown): void {
+	if (owner.disposed) return;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		__profileSchedule(
 			owner,
@@ -8669,10 +8801,15 @@ const scheduleOwner = createScheduleOwner<UniversalOwnerRecord>((owner, slot) =>
 		);
 	}
 	owner.root.scheduleOwned(owner, slot);
-});
+}
 
 function currentDraftOwner(): DraftOwner {
-	return UNIVERSAL_OWNER_CLAIMS.requireOwner();
+	currentAttempt();
+	const owner = activateLazyLeafOwner();
+	if (owner === null) {
+		throw new Error('Universal hooks require an active component owner.');
+	}
+	return owner;
 }
 
 function findDraftOwner(record: UniversalOwnerRecord): DraftOwner | null {
@@ -9162,8 +9299,7 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 	} as unknown as UniversalRootImpl<any, any>;
 	const allocateId = services.allocateId;
 	const scopeId = allocateId === undefined ? (NEXT_HOOK_SCOPE_ID++).toString(36) : '';
-	const hookRoot: KernelHookRootServices<UniversalContext<any>> = {
-		warmMemoToken: {},
+	Object.assign(root, {
 		formatId:
 			allocateId ?? ((index: number): string => `:octane-h${scopeId}-${index.toString(36)}:`),
 		// The adopting core owns the provider chain. Without an explicit reader,
@@ -9174,7 +9310,7 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 			if (read === undefined) throw new Error(UNIVERSAL_HOOK_SCOPE_CONTEXT_REFUSED);
 			return read(context);
 		},
-	};
+	});
 	record = createOwnerRecord(root, null, null, HOOK_SCOPE_IDENTITY, null);
 	let draft: DraftOwner | null = null;
 	let draftTransitionBatches: ReadonlySet<UniversalTransitionBatch> =
@@ -9196,7 +9332,6 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 		const owner = draftOwner(record, null, HOOK_SCOPE_REPLAY);
 		const attempt: RenderAttempt = {
 			root,
-			hookRoot,
 			owner,
 			scope: null,
 			owners: [owner],
@@ -9211,6 +9346,9 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 			retainEligible: false,
 			retainedCount: 0,
 			dirtyEpoch: 0,
+			draftLookup: null,
+			hasCompactLists: false,
+			templatePatches: null,
 		};
 		CURRENT_ATTEMPT = attempt;
 		CURRENT_OWNER = owner;
@@ -9283,7 +9421,6 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 			const owner = draftOwner(record, null, HOOK_SCOPE_REPLAY);
 			const attempt: RenderAttempt = {
 				root,
-				hookRoot,
 				owner,
 				scope: null,
 				owners: [owner],
@@ -9298,6 +9435,9 @@ export function createUniversalHookScope(services: UniversalHookScopeServices): 
 				retainEligible: false,
 				retainedCount: 0,
 				dirtyEpoch: 0,
+				draftLookup: null,
+				hasCompactLists: false,
+				templatePatches: null,
 			};
 			CURRENT_ATTEMPT = attempt;
 			CURRENT_OWNER = owner;
@@ -10166,11 +10306,7 @@ function memoHookValue<T>(
 		owner.clonedHooks.add(resolved);
 		return value;
 	}
-	const warmed = takeUniversalWarmValue(
-		currentAttempt().hookRoot.warmMemoToken,
-		resolved,
-		normalized,
-	);
+	const warmed = takeUniversalWarmValue(currentAttempt().root, resolved, normalized);
 	const value =
 		warmed === NO_WARM_VALUE
 			? compute
@@ -10278,7 +10414,7 @@ export function useId(slot?: unknown): string {
 		const attempt = currentAttempt();
 		hook = {
 			kind: 'id',
-			value: attempt.hookRoot.formatId(attempt.nextUniversalId++),
+			value: attempt.root.formatId(attempt.nextUniversalId++),
 		};
 		owner.hooks.set(resolved, hook);
 		owner.clonedHooks.add(resolved);
@@ -10502,13 +10638,13 @@ export function useDeferredValue<T>(
 export function useTransition(slot?: unknown): [boolean, typeof startTransition] {
 	const base = resolveHookSlot(slot);
 	return withSlot(base, () => {
-		const [pending, setPending] = useState(UNIVERSAL_TRANSITIONS.pendingCount > 0, 'pending');
+		const [pending, setPending] = useState(UNIVERSAL_TRANSITION_PENDING_COUNT > 0, 'pending');
 		useLayoutEffect(
 			() => {
-				const update = () => setPending(UNIVERSAL_TRANSITIONS.pendingCount > 0);
-				const unsubscribe = UNIVERSAL_TRANSITIONS.subscribe(update);
+				const update = () => setPending(UNIVERSAL_TRANSITION_PENDING_COUNT > 0);
+				UNIVERSAL_TRANSITION_LISTENERS.add(update);
 				update();
-				return unsubscribe;
+				return () => UNIVERSAL_TRANSITION_LISTENERS.delete(update);
 			},
 			[],
 			'subscribe',
@@ -10919,7 +11055,7 @@ export function useBatch(items: any[], warm?: () => void): void {
 	}
 	if (pending === null) return;
 	if (ACTIVE_UNIVERSAL_WARM_PLANS.length !== 0 || warm !== undefined) {
-		const rootToken = currentAttempt().hookRoot.warmMemoToken;
+		const rootToken = currentAttempt().root;
 		let cache = UNIVERSAL_WARM_CACHES.get(rootToken);
 		if (cache === undefined) {
 			cache = new Map();
@@ -11539,7 +11675,12 @@ function freezeUniversalHostBatch(
 	mutable = false,
 	programs?: readonly UniversalHostProgramManifest[],
 ): UniversalHostBatch {
-	if (mutable) return { renderer, version, commands };
+	const withPrograms = programs !== undefined && programs.length !== 0;
+	if (mutable) {
+		return withPrograms
+			? { renderer, version, commands, programs }
+			: { renderer, version, commands };
+	}
 	for (const command of commands) {
 		if (
 			(command.op === 'event' || command.op === 'lifecycle' || command.op === 'local-callback') &&
@@ -11549,7 +11690,7 @@ function freezeUniversalHostBatch(
 		}
 		Object.freeze(command);
 	}
-	return freezeUniversalHostBatchShell(renderer, version, commands);
+	return freezeUniversalHostBatchShell(renderer, version, commands, false, programs);
 }
 
 /** Freeze a batch and its command list; every command must already be frozen. */
@@ -11558,6 +11699,7 @@ function freezeUniversalHostBatchShell(
 	version: number,
 	commands: readonly UniversalHostCommand[],
 	mutable = false,
+	programs?: readonly UniversalHostProgramManifest[],
 ): UniversalHostBatch {
 	if (mutable) return { renderer, version, commands };
 	return Object.freeze({
@@ -11661,7 +11803,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	readonly renderer: string;
 	readonly rootRecord: LogicalRecord;
 	private readonly universalIdRoot = NEXT_UNIVERSAL_ID_ROOT++;
-	readonly warmMemoToken = {};
 	private readonly resourceRoot = NEXT_RESOURCE_ROOT++;
 	private readonly portalRoot = NEXT_PORTAL_ROOT++;
 	private readonly transportRoot = NEXT_TRANSPORT_ROOT++;
@@ -12197,50 +12338,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	prepareCollapsedTemplateProgram(
 		compiled: CompiledCollapsedTemplateProgram,
 	): PreparedCollapsedTemplateProgram | null {
-		return prepareUniversalTemplateProgram(this.encoder, compiled);
-	}
-
-	private expandCollapsedTemplate(record: LogicalRecord): void {
-		const state = record.collapsedTemplate;
-		if (state === undefined) return;
-		const events = new Map<number, Map<string, CommittedEvent>>();
-		for (const entry of state.events) {
-			let current = events.get(entry.index);
-			if (current === undefined) events.set(entry.index, (current = new Map()));
-			current.set(entry.event.type, entry.event);
-		}
-		const records: LogicalRecord[] = [record];
-		for (let index = 1; index < state.shape.length; index++) {
-			const node = materializeCommittedCollapsedNode(state, index);
-			const child: LogicalRecord = {
-				id: node.id ?? state.firstId! + index,
-				kind: 'host',
-				key: null,
-				type: state.shape[index].type,
-				props: node.props as Record<string, unknown>,
-				ref: null,
-				refCleanup: null,
-				refAttached: false,
-				owner: state.owner,
-				events: events.get(index) ?? EMPTY_COMMITTED_EVENTS,
-				lifecycles: EMPTY_COMMITTED_HOST_CALLBACKS,
-				localCallbacks: EMPTY_COMMITTED_HOST_CALLBACKS,
-				visibility: 'visible',
-				portalRegistration: null,
-				parent: records[state.shape[index].parent],
-				children: [],
-			};
-			records.push(child);
-			child.parent!.children.push(child);
-		}
-		delete record.collapsedTemplate;
-		this.collapsedTemplates?.delete(record);
-	}
-
-	private expandCollapsedTemplates(): void {
-		const records = this.collapsedTemplates;
-		if (records === null || records.size === 0) return;
-		for (const record of [...records]) this.expandCollapsedTemplate(record);
+		return (this.templates as UniversalHostTemplateSupport | null)?.prepare(this, compiled) ?? null;
 	}
 
 	classifyLifecycle(name: string, value: unknown): UniversalHostCallbackDefinition | null {
@@ -13481,7 +13579,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const previousWarmPlans = ACTIVE_UNIVERSAL_WARM_PLANS.slice();
 		const attempt: RenderAttempt = {
 			root: this,
-			hookRoot: this,
 			owner,
 			scope: target,
 			owners: [owner],
@@ -13518,7 +13615,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		} catch (error) {
 			this.discardDraftOwners(attempt.owners);
 			if (error instanceof UniversalSuspense) {
-				UNIVERSAL_WARM_CACHES.delete(this.warmMemoToken);
+				UNIVERSAL_WARM_CACHES.delete(this);
 				return null;
 			}
 			// An error that escapes the scope can only be handled by a boundary
@@ -13526,7 +13623,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// materialize-time handling; without one the error is the caller's.
 			for (let ancestor = target.parent; ancestor !== null; ancestor = ancestor.parent) {
 				if (ancestor.isBoundary) {
-					UNIVERSAL_WARM_CACHES.delete(this.warmMemoToken);
+					UNIVERSAL_WARM_CACHES.delete(this);
 					return null;
 				}
 			}
@@ -13542,7 +13639,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (attempt.retryThenables.size !== 0 || (attempt.treeFeatures & unsupported) !== 0) {
 			this.discardDraftOwners(attempt.owners);
-			UNIVERSAL_WARM_CACHES.delete(this.warmMemoToken);
+			UNIVERSAL_WARM_CACHES.delete(this);
 			return null;
 		}
 
@@ -13568,7 +13665,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			scopePlacement = this.scopePhysicalPlacement(range);
 			if (scopePlacement === null) {
 				this.discardDraftOwners(attempt.owners);
-				UNIVERSAL_WARM_CACHES.delete(this.warmMemoToken);
+				UNIVERSAL_WARM_CACHES.delete(this);
 				return null;
 			}
 		}
@@ -13800,7 +13897,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// A fresh render is a new suspension episode. Keep consumed warm entries
 		// across automatic retries, but never let their tombstones suppress a later
 		// update or remount that returns to the same dependency values.
-		UNIVERSAL_WARM_CACHES.delete(this.warmMemoToken);
+		UNIVERSAL_WARM_CACHES.delete(this);
 		try {
 			if (
 				absorbedReplay === null &&
@@ -13894,7 +13991,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		owner.componentRevision = universalComponentRevision(component);
 		const attempt: RenderAttempt = {
 			root: this,
-			hookRoot: this,
 			owner,
 			scope: null,
 			owners: [owner],
@@ -14044,7 +14140,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		nodes: BlueprintNode[],
 		component: UniversalComponent<any>,
 		props: any,
-	): UniversalTransactionImpl<Container, PublicInstance> {
+	): UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl {
 		try {
 			// The root range carries its owner exactly like every ownerRange() child,
 			// so resolveScopedTarget() can hoist to the root component when state
@@ -14065,15 +14161,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// must be disposed just like render-time failures, never left as live
 			// handles to a tree that had no accepted transaction.
 			this.discardDraftOwners(attempt.owners);
-			if (error === SPARSE_COMPONENT_LIST_FALLBACK && allowRetain) {
+			// A sparse component-list commit could not be proven; render the
+			// whole tree again without retention (never sliced, so never paused).
+			if (error === SPARSE_COMPONENT_LIST_FALLBACK && attempt.retainEligible) {
 				return this.prepareWithReplay(
 					component,
 					props,
-					replayEntries,
-					transitionBatches,
-					transitionRender,
+					attempt.replayEntries,
+					attempt.transitionBatches,
+					attempt.transitionRender,
 					false,
-				);
+				) as UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
 			}
 			throw error;
 		}
@@ -14769,315 +14867,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		);
 	}
 
-	private tryCreateCompactTemplateUpdateTransaction(
-		blueprint: BlueprintRange,
-		attempt: RenderAttempt,
-		component: UniversalComponent<any>,
-		props: any,
-	): UniversalTransactionImpl<Container, PublicInstance> | null {
-		const owner = this.owner;
-		const draftOwner = attempt.owner;
-		if (
-			this.driver.capabilities?.templateProgramRuns !== true ||
-			owner === null ||
-			draftOwner.record !== owner ||
-			attempt.owners.length !== 1 ||
-			owner.children.length !== 0 ||
-			draftOwner.children.length !== 0 ||
-			owner.effectOrder.length !== 0 ||
-			draftOwner.seenEffects.length !== 0 ||
-			owner.contextValues !== null ||
-			draftOwner.contextValues !== null ||
-			owner.visibility !== 'visible' ||
-			draftOwner.visibility !== 'visible' ||
-			owner.isBoundary ||
-			draftOwner.isBoundary ||
-			owner.componentRevision !== draftOwner.componentRevision ||
-			owner.hooks.size !== draftOwner.hooks.size ||
-			attempt.scope !== null ||
-			attempt.retryThenables.size !== 0 ||
-			attempt.replayEntries.length !== 0 ||
-			attempt.transitionBatches.size !== 0 ||
-			attempt.transitionRender ||
-			this.bridge !== null ||
-			((this.treeFeatures | attempt.treeFeatures) & ~UNIVERSAL_TREE_EVENT) !== 0
-		) {
-			return null;
-		}
-		for (const [slot, hook] of draftOwner.hooks) {
-			const previous = owner.hooks.get(slot);
-			if (
-				previous === undefined ||
-				previous.kind !== hook.kind ||
-				(hook.kind !== 'state' && hook.kind !== 'reducer') ||
-				(hook.kind === 'state' && 'linked' in hook)
-			) {
-				return null;
-			}
-		}
-		for (const [slot, queue] of owner.updates) {
-			const applied = draftOwner.appliedUpdates.get(slot);
-			if (applied === undefined || applied.lane || applied.queue !== queue || queue.batches) {
-				return null;
-			}
-		}
-		const shells: { record: LogicalRecord; blueprint: BlueprintHost }[] = [];
-		const lists: {
-			list: BlueprintCompactTemplateList;
-			records: readonly LogicalRecord[];
-			start: number;
-		}[] = [];
-		const pair = (
-			records: readonly LogicalRecord[],
-			blueprints: readonly BlueprintNode[],
-		): boolean => {
-			let recordIndex = 0;
-			for (const next of blueprints) {
-				const list = next.kind === 'range' ? next.compactTemplateList : undefined;
-				if (list !== undefined) {
-					if (
-						next.key !== null ||
-						list.owner !== owner ||
-						list.keys.length !== list.values.length ||
-						list.keys.length !== list.captures.length
-					) {
-						return false;
-					}
-					const start = recordIndex;
-					for (let index = 0; index < list.keys.length; index++) {
-						const record = records[recordIndex++];
-						const state = record?.collapsedTemplate;
-						if (
-							record === undefined ||
-							record.kind !== 'host' ||
-							!Object.is(record.key, list.keys[index]) ||
-							record.type !== list.program.wire.nodes[0].type ||
-							record.owner !== owner ||
-							record.children.length !== 0 ||
-							record.ref != null ||
-							record.events.size !== 0 ||
-							state?.prepared !== list.program ||
-							state.values === undefined ||
-							state.firstId === undefined ||
-							state.events.length !== list.program.events.length
-						) {
-							return false;
-						}
-					}
-					lists.push({ list, records, start });
-					continue;
-				}
-				const record = records[recordIndex++];
-				if (record === undefined || !sameRecordShape(record, next) || record.kind === 'portal') {
-					return false;
-				}
-				if (record.kind === 'range') {
-					if (
-						next.kind !== 'range' ||
-						next.compactLeafList !== undefined ||
-						record.owner !== (next.owner ?? null) ||
-						!pair(record.children, next.children)
-					) {
-						return false;
-					}
-					continue;
-				}
-				if (
-					next.kind !== 'host' ||
-					record.owner !== next.owner ||
-					record.ref != null ||
-					next.ref != null ||
-					record.events.size !== 0 ||
-					next.events.size !== 0 ||
-					record.lifecycles.size !== 0 ||
-					next.lifecycles.size !== 0 ||
-					record.localCallbacks.size !== 0 ||
-					next.localCallbacks.size !== 0 ||
-					record.visibility !== 'visible' ||
-					next.visibility !== 'visible' ||
-					record.collapsedTemplate !== undefined ||
-					next.collapsedTemplate !== undefined ||
-					!pair(record.children, next.children)
-				) {
-					return false;
-				}
-				shells.push({ record, blueprint: next });
-			}
-			return recordIndex === records.length;
-		};
-		if (!pair(this.rootRecord.children, blueprint.children) || lists.length === 0) return null;
-		const commands: UniversalHostCommand[] = [];
-		const rowUpdates: { record: LogicalRecord; props: Record<string, unknown> }[] = [];
-		const recreatedEvents: {
-			id: number;
-			type: string;
-			listener: UniversalEventListenerDescriptor;
-		}[] = [];
-		const same = this.widenedPropEquality;
-		const stageUpdate = (
-			type: string,
-			id: number,
-			previous: Readonly<Record<string, unknown>>,
-			next: Record<string, unknown>,
-		): UniversalHostUpdateKind => {
-			const kind = this.driver.updates?.classify(type, previous, next) ?? 'update';
-			if (kind !== 'update' && kind !== 'recreate') {
-				throw new TypeError(
-					`Universal update classifier returned invalid kind ${JSON.stringify(kind)}.`,
-				);
-			}
-			commands.push(
-				kind === 'recreate'
-					? { op: 'recreate', id, type, props: Object.freeze(next) }
-					: { op: 'update', id, props: Object.freeze(next) },
-			);
-			return kind;
-		};
-		for (const { record, blueprint: host } of shells) {
-			if (!shallowPropsEqual(record.props, host.props, same)) {
-				stageUpdate(host.type, record.id, record.props, host.props);
-			}
-		}
-		for (const { list, records, start } of lists) {
-			const program = list.program;
-			for (let row = 0; row < list.keys.length; row++) {
-				const record = records[start + row];
-				const accepted = record.collapsedTemplate!;
-				const values = list.values[row];
-				let previousChangedNode = -1;
-				for (let valueIndex = 0; valueIndex < program.values.length; valueIndex++) {
-					const acceptedValue = accepted.values![valueIndex];
-					const sourceValue = values[valueIndex];
-					const binding = program.values[valueIndex];
-					if (
-						Object.is(acceptedValue, sourceValue) ||
-						(same !== null && same(binding.name, acceptedValue, sourceValue))
-					) {
-						continue;
-					}
-					const index = binding.node;
-					if (previousChangedNode === index) continue;
-					previousChangedNode = index;
-					const next = materializePreparedCollapsedHostProps(program, values, index);
-					const previous =
-						index === 0
-							? record.props
-							: materializePreparedCollapsedHostProps(program, accepted.values!, index);
-					const id = accepted.firstId! + index;
-					const kind = stageUpdate(program.wire.nodes[index].type, id, previous, next);
-					if (index === 0) rowUpdates.push({ record, props: next });
-					if (kind === 'recreate') {
-						for (let eventIndex = 0; eventIndex < program.events.length; eventIndex++) {
-							const site = program.events[eventIndex];
-							if (site.node !== index) continue;
-							const event = accepted.events[eventIndex].event;
-							recreatedEvents.push({
-								id,
-								type: site.type,
-								listener: { id: event.listener, priority: site.priority },
-							});
-						}
-					}
-				}
-				for (let eventIndex = 0; eventIndex < program.events.length; eventIndex++) {
-					const site = program.events[eventIndex];
-					const previous = accepted.events[eventIndex];
-					if (
-						previous.index !== site.node ||
-						previous.event.type !== site.type ||
-						typeof list.captures[row][site.slot] !== 'function'
-					) {
-						return null;
-					}
-				}
-			}
-		}
-		for (const event of recreatedEvents) commands.push({ op: 'event', ...event });
-		const batch = freezeUniversalHostBatch(this.renderer, this.nextBatchVersion++, commands);
-		const identity = this.transportIdentity(batch.version);
-		const prepareHost = (value: UniversalHostBatch) =>
-			this.driver.prepareBatch(this.container, value, {
-				invokeLocalCallback: (listener, args) => this.invokeLocalCallback(listener, args),
-			});
-		let sync: UniversalPreparedHostBatch | null = null;
-		let async: UniversalAsyncPreparedHostBatch | null = null;
-		if (this.transport?.mode === 'async') {
-			async = this.transport.prepareBatch(this.container, batch, identity);
-		} else {
-			sync =
-				this.transport === null
-					? prepareHost(batch)
-					: this.transport.prepareBatch(this.container, batch, prepareHost);
-		}
-		const prepared = sync ?? async;
-		if (!isValidPreparedHostBatch(prepared)) {
-			throw new TypeError('A universal host driver must return a valid prepared batch token.');
-		}
-		return new UniversalTransactionImpl(
-			this,
-			batch,
-			sync === null ? null : () => sync!.apply(),
-			async === null ? null : (acknowledge) => async!.apply(acknowledge),
-			identity,
-			() => {
-				for (const { record, blueprint: host } of shells) record.props = host.props;
-				for (const update of rowUpdates) update.record.props = update.props;
-				for (const { list, records, start } of lists) {
-					const program = list.program;
-					for (let row = 0; row < list.keys.length; row++) {
-						const state = records[start + row].collapsedTemplate!;
-						(state as { values: readonly UniversalHostTemplateProgramValue[] }).values =
-							list.values[row];
-						for (let eventIndex = 0; eventIndex < program.events.length; eventIndex++) {
-							const site = program.events[eventIndex];
-							const previous = state.events[eventIndex].event;
-							const handler = list.captures[row][site.slot] as (...args: any[]) => any;
-							if (previous.handler === handler && previous.owner === list.owner) continue;
-							const event: CommittedEvent = {
-								prop: site.prop,
-								type: site.type,
-								priority: site.priority,
-								handler,
-								owner: list.owner,
-								listener: previous.listener,
-							};
-							(state.events as CommittedCollapsedTemplateEvent[])[eventIndex] = {
-								index: site.node,
-								event,
-							};
-							this.handlers.set(event.listener, event);
-						}
-					}
-				}
-				owner.componentProps = draftOwner.componentProps;
-				owner.componentRevision = draftOwner.componentRevision;
-				owner.hooks = draftOwner.hooks;
-				for (const [slot, applied] of draftOwner.appliedUpdates) {
-					const queue = owner.updates.get(slot);
-					if (queue !== applied.queue || applied.lane) continue;
-					queue.splice(0, applied.consumed);
-					if (queue.length === 0) owner.updates.delete(slot);
-				}
-				this.owner = owner;
-				this.lastComponent = component;
-				this.lastProps = props;
-				this.retryRenderInput = null;
-				this.urgentBoundarySuspension = null;
-				this.bridgeContextReads = attempt.bridgeContextReads;
-				this.nextUniversalId = attempt.nextUniversalId;
-				this.treeFeatures = attempt.treeFeatures;
-			},
-			() => prepared.afterAccept?.(),
-			noopUniversalCommitTask,
-			noopUniversalCommitTask,
-			noopUniversalCommitTask,
-			null,
-			() => prepared.abort(),
-			() => this.discardDraftOwners(attempt.owners),
-			attempt.transitionBatches,
-		);
-	}
-
 	/** Publish stable owner records only after their compact host batch is accepted. */
 	private publishAcceptedCompactOwners(
 		attempt: RenderAttempt,
@@ -15417,7 +15206,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			(this.hostBindings?.hosts.size ?? 0) !== 0 ||
 			(attempt.treeFeatures & UNIVERSAL_TREE_HOST_BINDING) !== 0;
 		if (!hasHostBindings) {
-			const compactTemplateUpdate = this.tryCreateCompactTemplateUpdateTransaction(
+			const compactTemplateUpdate = tryCreateCompactTemplateUpdateTransaction(
+				this,
 				blueprint,
 				attempt,
 				component,

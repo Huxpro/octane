@@ -583,6 +583,7 @@
       },
       "./universal/template-program": {
         "types": "./dist/universal-template-program.d.ts",
+        "node": "./dist/node/universal-template-program.js",
         "default": "./dist/universal-template-program.js"
       },
       "./compiler": {
