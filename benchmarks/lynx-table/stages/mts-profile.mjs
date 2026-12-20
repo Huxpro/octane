@@ -471,6 +471,13 @@ try {
 			if (!witnesses.has(id)) witnesses.set(id, folded.sourceAt);
 			const named = (window) =>
 				[...window.buckets.values()].reduce((sum, cell) => sum + cell.us, 0) / 1000;
+			const unnamed = (window) =>
+				[...window.unmatched.values()].reduce((sum, cell) => sum + cell.us, 0) / 1000;
+			// Per reading, not only the median: the CI coverage gate decides on the
+			// median, and a failed gate writes no record, so the log is the only
+			// place the spread behind a refusal can be read back.
+			const paintTotal = named(folded.paint) + unnamed(folded.paint);
+			const paintShare = paintTotal === 0 ? 0 : unnamed(folded.paint) / paintTotal;
 			const window =
 				folded.facts.reachable === true
 					? `+ ${named(folded.adoption).toFixed(1)} ms adoption, first tree ` +
@@ -478,7 +485,7 @@ try {
 					: `paint window only (${folded.facts.reason})`;
 			console.log(
 				`[mts] ${id} @${rows}: ${named(folded.paint).toFixed(1)} ms named over ` +
-					`${folded.paint.samples} samples, ${window}`,
+					`${folded.paint.samples} samples (${(paintShare * 100).toFixed(1)}% unnamed), ${window}`,
 			);
 		}
 	}
