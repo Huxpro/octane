@@ -139,6 +139,7 @@ import {
 } from './block-component-features.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { encodeLynxProgramPropValue } from './host-prop-value.js';
+import { LYNX_PROFILE, lynxWireProfile } from './profiling.js';
 import { LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
 import type { LynxBlockListener } from './block-root.js';
 
@@ -1861,6 +1862,7 @@ export function lynxBlockProgramForComponent<Props>(
 		contextValues: SemanticContexts,
 		parentVisible: boolean,
 	): SparseRangeRow | null => {
+		if (LYNX_PROFILE) lynxWireProfile().blockRangeBodies++;
 		const produced = list.render(item, index);
 		const invocation = rowComponentInvocation(produced);
 		const component = keyedRowComponentOf(invocation);
@@ -2342,7 +2344,12 @@ export function lynxBlockProgramForComponent<Props>(
 			const keyProp = nextSelection[4];
 			let aligned = true;
 			const changed: number[] = [];
-			for (let index = 0; index < sourceItems.length; index++) {
+			// `scanned` outlives the loop so the profile counts a scan once, after
+			// it, rather than once per item on a path production does not fold.
+			// The same holds for the transposition and removal scans below.
+			let scanned = 0;
+			for (; scanned < sourceItems.length; scanned++) {
+				const index = scanned;
 				const itemKey = (sourceItems[index] as Record<string, unknown>)[keyProp];
 				if (!Object.is(itemKey, previousKeys[index])) {
 					aligned = false;
@@ -2359,6 +2366,9 @@ export function lynxBlockProgramForComponent<Props>(
 					break;
 				}
 				if (!Object.is(sourceItems[index], previousSourceItems[index])) changed.push(index);
+			}
+			if (LYNX_PROFILE) {
+				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, sourceItems.length);
 			}
 			if (aligned) {
 				const sparse: SparseRangeRow[] = [];
@@ -2413,7 +2423,9 @@ export function lynxBlockProgramForComponent<Props>(
 			let left = -1;
 			let right = -1;
 			let transposition = changed.length === 0;
-			for (let index = 0; index < sourceItems.length; index++) {
+			scanned = 0;
+			for (; scanned < sourceItems.length; scanned++) {
+				const index = scanned;
 				if (!Object.is(materializedKeys![index], previousKeys[index])) {
 					if (left === -1) left = index;
 					else if (right === -1) right = index;
@@ -2425,6 +2437,9 @@ export function lynxBlockProgramForComponent<Props>(
 					transposition = false;
 					break;
 				}
+			}
+			if (LYNX_PROFILE) {
+				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, sourceItems.length);
 			}
 			if (
 				transposition &&
@@ -2495,7 +2510,9 @@ export function lynxBlockProgramForComponent<Props>(
 			const removedRetainedKeys: unknown[] = [];
 			let previousIndex = 0;
 			let reusable = true;
-			for (let index = 0; index < items.length; index++) {
+			let scanned = 0;
+			for (; scanned < items.length; scanned++) {
+				const index = scanned;
 				let retainedRow: RetainedRow | null | undefined;
 				let itemKey: unknown;
 				while (previousIndex < previousKeys.length) {
@@ -2520,6 +2537,9 @@ export function lynxBlockProgramForComponent<Props>(
 				keys[index] = itemKey!;
 				rows[index] = retainedRow.values;
 				handlers[index] = retainedRow.listeners;
+			}
+			if (LYNX_PROFILE) {
+				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, items.length);
 			}
 			if (reusable) {
 				while (previousIndex < previousKeys.length) {
@@ -2573,6 +2593,7 @@ export function lynxBlockProgramForComponent<Props>(
 		// something by definition; below, a key that differs at its own position
 		// settles it for the rest.
 		let structural = previousKeys === null || previousKeys.length !== items.length;
+		if (LYNX_PROFILE) lynxWireProfile().blockRangeRows += items.length;
 		for (let index = 0; index < items.length; index++) {
 			const item = items[index];
 			const itemKey = materializedKeys === null ? list.key(item, index) : materializedKeys[index];
@@ -2624,6 +2645,7 @@ export function lynxBlockProgramForComponent<Props>(
 			// The `@for` body, which builds the row's props but does not call it.
 			// Lifted out of `renderRow` for exactly that reason: a row is skippable
 			// only if what it would be called with can be compared first.
+			if (LYNX_PROFILE) lynxWireProfile().blockRangeBodies++;
 			const produced = list.render(item, index);
 			const invocation = rowComponentInvocation(produced);
 			const component = keyedRowComponentOf(invocation);

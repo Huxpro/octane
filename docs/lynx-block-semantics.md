@@ -431,6 +431,15 @@ also declare the every-tick commit contract and record the first visible native
 frame separately from final completion; fewer commits alone are not accepted as
 an interaction improvement.
 
+Update discovery has three more profile counters: blockRangeBodies (keyed-range
+`@for` bodies evaluated), blockRangeScans (items visited by the range's
+identity, swap, and removal scans), and blockRangeRows (items visited by its
+conservative per-row loop). `packages/lynx/tests/block-update-discovery-counts.test.ts`
+pins them, with component-body runs and frame bytes, for one update of each
+application shape at 10 and 1000 rows. `block-replay-equivalence.test.ts` runs
+the same shapes with and without dirty replay and requires identical commits,
+paint, and effect/ref order after every step.
+
 A new semantic row is promoted from **Block kernel proved** to **Block selected**
 only with all of the following:
 

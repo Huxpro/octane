@@ -85,6 +85,16 @@ export interface LynxWireProfile {
 	blockRenderPreparesWhileAck: number;
 	/** Block: non-empty host round trips started, including rejected attempts. */
 	blockAckRoundTrips: number;
+	/**
+	 * Block: keyed-range `@for` bodies evaluated, one per `list.render(item)`.
+	 * With `blockRangeScans` and `blockRangeRows`, this is what an update had to
+	 * look at to find what changed (#377), as distinct from what it then sent.
+	 */
+	blockRangeBodies: number;
+	/** Block: items visited by the keyed range's identity, swap, and removal scans. */
+	blockRangeScans: number;
+	/** Block: items visited by the keyed range's conservative per-row render loop. */
+	blockRangeRows: number;
 	/** Profiling-only shadow commits fully expressible by the typed delta ABI. */
 	deltaCommits: number;
 	/** Profiling-only shadow commits that still require the command ABI. */
@@ -252,6 +262,9 @@ export function lynxWireProfile(): LynxWireProfile {
 		blockRenderPrepares: 0,
 		blockRenderPreparesWhileAck: 0,
 		blockAckRoundTrips: 0,
+		blockRangeBodies: 0,
+		blockRangeScans: 0,
+		blockRangeRows: 0,
 		deltaCommits: 0,
 		deltaMisses: 0,
 		deltaOps: 0,
