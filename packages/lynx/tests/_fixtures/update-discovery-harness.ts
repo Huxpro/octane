@@ -258,6 +258,9 @@ export async function runDiscovery<Props>(
 	record('mount');
 	for (const step of steps) {
 		for (let index = 0; index < step.taps.length; index++) {
+			if (step.overlap && index > 0 && acknowledged === main.commits.length) {
+				throw new Error(`${step.label}: no frame was awaiting its ACK when tap ${index} landed.`);
+			}
 			deliver(step.taps[index]!);
 			if (step.overlap && index < step.taps.length - 1) {
 				// Let the render run and its frame leave, but hold the ACK.

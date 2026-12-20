@@ -230,9 +230,8 @@ const LADDERS: readonly Ladder[] = [
 ];
 
 /**
- * Known divergences, by test name. Each one fails today and is kept failing on
- * purpose (`it.fails`), so the fix that removes the divergence also has to
- * remove the entry.
+ * Known divergences, by test name. Each is asserted to diverge today, so the
+ * fix that removes the divergence also has to remove the entry.
  *
  * All four are one defect. When a second update arrives while a replayed frame
  * awaits its ACK, the core prepares the second update as a draft. The draft
@@ -305,8 +304,17 @@ describe('Block dirty replay is indistinguishable from a full component render',
 		it(ladder.name, () => expectEquivalent(ladder.component, ladder.props, ladder.steps));
 		if (ladder.overlaps === undefined) continue;
 		const name = `${ladder.name}, input during an unacknowledged frame`;
-		(KNOWN_DIVERGENCES.has(name) ? it.fails : it)(name, () =>
-			expectEquivalent(ladder.component, ladder.props, [...ladder.steps, ...ladder.overlaps!]),
-		);
+		const steps = [...ladder.steps, ...ladder.overlaps];
+		if (!KNOWN_DIVERGENCES.has(name)) {
+			it(name, () => expectEquivalent(ladder.component, ladder.props, steps));
+			continue;
+		}
+		// Fails on the equivalence assertion itself, so a harness error cannot
+		// pass for the known divergence, and a fix cannot pass silently.
+		it(`${name} (known divergence)`, async () => {
+			await expect(expectEquivalent(ladder.component, ladder.props, steps)).rejects.toMatchObject({
+				name: 'AssertionError',
+			});
+		});
 	}
 });
