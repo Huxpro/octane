@@ -2344,12 +2344,7 @@ export function lynxBlockProgramForComponent<Props>(
 			const keyProp = nextSelection[4];
 			let aligned = true;
 			const changed: number[] = [];
-			// `scanned` outlives the loop so the profile counts a scan once, after
-			// it, rather than once per item on a path production does not fold.
-			// The same holds for the transposition and removal scans below.
-			let scanned = 0;
-			for (; scanned < sourceItems.length; scanned++) {
-				const index = scanned;
+			for (let index = 0; index < sourceItems.length; index++) {
 				const itemKey = (sourceItems[index] as Record<string, unknown>)[keyProp];
 				if (!Object.is(itemKey, previousKeys[index])) {
 					aligned = false;
@@ -2366,9 +2361,6 @@ export function lynxBlockProgramForComponent<Props>(
 					break;
 				}
 				if (!Object.is(sourceItems[index], previousSourceItems[index])) changed.push(index);
-			}
-			if (LYNX_PROFILE) {
-				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, sourceItems.length);
 			}
 			if (aligned) {
 				const sparse: SparseRangeRow[] = [];
@@ -2423,9 +2415,7 @@ export function lynxBlockProgramForComponent<Props>(
 			let left = -1;
 			let right = -1;
 			let transposition = changed.length === 0;
-			scanned = 0;
-			for (; scanned < sourceItems.length; scanned++) {
-				const index = scanned;
+			for (let index = 0; index < sourceItems.length; index++) {
 				if (!Object.is(materializedKeys![index], previousKeys[index])) {
 					if (left === -1) left = index;
 					else if (right === -1) right = index;
@@ -2437,9 +2427,6 @@ export function lynxBlockProgramForComponent<Props>(
 					transposition = false;
 					break;
 				}
-			}
-			if (LYNX_PROFILE) {
-				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, sourceItems.length);
 			}
 			if (
 				transposition &&
@@ -2510,9 +2497,7 @@ export function lynxBlockProgramForComponent<Props>(
 			const removedRetainedKeys: unknown[] = [];
 			let previousIndex = 0;
 			let reusable = true;
-			let scanned = 0;
-			for (; scanned < items.length; scanned++) {
-				const index = scanned;
+			for (let index = 0; index < items.length; index++) {
 				let retainedRow: RetainedRow | null | undefined;
 				let itemKey: unknown;
 				while (previousIndex < previousKeys.length) {
@@ -2537,9 +2522,6 @@ export function lynxBlockProgramForComponent<Props>(
 				keys[index] = itemKey!;
 				rows[index] = retainedRow.values;
 				handlers[index] = retainedRow.listeners;
-			}
-			if (LYNX_PROFILE) {
-				lynxWireProfile().blockRangeScans += Math.min(scanned + 1, items.length);
 			}
 			if (reusable) {
 				while (previousIndex < previousKeys.length) {
@@ -2593,7 +2575,6 @@ export function lynxBlockProgramForComponent<Props>(
 		// something by definition; below, a key that differs at its own position
 		// settles it for the rest.
 		let structural = previousKeys === null || previousKeys.length !== items.length;
-		if (LYNX_PROFILE) lynxWireProfile().blockRangeRows += items.length;
 		for (let index = 0; index < items.length; index++) {
 			const item = items[index];
 			const itemKey = materializedKeys === null ? list.key(item, index) : materializedKeys[index];

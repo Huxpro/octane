@@ -312,6 +312,7 @@ export function ReplayProviderValue() @{
 		<view class="provider">
 			<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
 			<ReplayThemeReader />
+			<text>{tickApp() as string}</text>
 		</view>
 	</ReplayTheme.Provider>
 }
@@ -323,6 +324,7 @@ export function ReplayLinkedSource() @{
 	<view class="linked">
 		<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
 		<text bindtap={() => setLinked(linked + '!')}>{'L=' + linked as string}</text>
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -333,6 +335,7 @@ export function ReplayReducerCapture() @{
 	<view class="reducer">
 		<text bindtap={() => setN(n + 'b')}>{'n-' + n as string}</text>
 		<text bindtap={() => dispatch('x')}>{'t-' + t as string}</text>
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -343,6 +346,7 @@ export function ReplayReducerPlain() @{
 	<view class="reducer">
 		<text bindtap={() => setN(n + 'b')}>{'n-' + n as string}</text>
 		<text bindtap={() => dispatch('x')}>{'t-' + t + '/' + n as string}</text>
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -363,6 +367,7 @@ export function ReplayDerivedChain() @{
 			}}
 		>{shout as string}</text>
 		<text bindtap={() => setSecond((s) => s + 1)}>{tone as string}</text>
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -380,6 +385,7 @@ export function ReplayBranch() @{
 				<text>{'off:' + label as string}</text>
 			</view>
 		}
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -404,6 +410,7 @@ export function ReplayChildEffects() @{
 		<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
 		<text bindtap={() => setOther(other + 1)}>{'other:' + other as string}</text>
 		<ReplayEffectEcho value={word} />
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -415,6 +422,7 @@ export function ReplayRefCallback() @{
 		<text
 			ref={(node: unknown) => note((node === null ? 'ref-detach:' : 'ref-attach:') + word)}
 		>{'target'}</text>
+		<text>{tickApp() as string}</text>
 	</view>
 }
 
@@ -430,5 +438,6 @@ export function ReplayRowsReadState(props: DiscoveryProps) @{
 				<text>{row.label + suffix as string}</text>
 			}
 		</view>
+		<text>{tickApp() as string}</text>
 	</view>
 }
