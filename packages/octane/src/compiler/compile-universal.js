@@ -379,6 +379,163 @@ function firstScreenEventHelper(state) {
 	return (state.helpers.firstScreenEvent ??= allocName(state, '__octaneFirstScreenEvent'));
 }
 
+function collectMainThreadFirstScreenEventExpressions(ast, state) {
+	const erasedFunctions = new WeakSet();
+	const erasedFunctionRoots = [];
+	const directLeaves = new WeakSet();
+	const collectValue = (expression) => {
+		const value = unwrapFirstScreenExpression(expression);
+		if (value?.type === 'ArrowFunctionExpression' || value?.type === 'FunctionExpression') {
+			erasedFunctions.add(value);
+			erasedFunctionRoots.push(expression);
+			return;
+		}
+		if (value?.type === 'ConditionalExpression') {
+			collectValue(value.consequent);
+			collectValue(value.alternate);
+			return;
+		}
+		if (value && typeof value === 'object') directLeaves.add(value);
+	};
+	const seen = new WeakSet();
+	const visit = (node) => {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if ((node.type === 'JSXElement' || node.type === 'Element') && !isComponentElement(node)) {
+			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
+				if (
+					attribute.type === 'JSXSpreadAttribute' ||
+					attribute.type === 'SpreadAttribute' ||
+					!isFirstScreenEvent(hostAttributeName(attribute, state), state)
+				) {
+					continue;
+				}
+				const value = attribute.value;
+				if (
+					value?.type === 'JSXExpressionContainer' &&
+					value.expression &&
+					value.expression.type !== 'JSXEmptyExpression'
+				) {
+					collectValue(value.expression);
+				}
+			}
+		}
+		forEachRuntimeAstChild(node, visit);
+	};
+	visit(ast);
+	return { directLeaves, erasedFunctions, erasedFunctionRoots };
+}
+
+function eraseMainThreadEventOnlyCallbacks(ast, state, lexicalAnalysis, erasedArguments) {
+	const { nodeScopes, resolveBinding, rootScope } = lexicalAnalysis;
+	const { directLeaves, erasedFunctions, erasedFunctionRoots } =
+		collectMainThreadFirstScreenEventExpressions(ast, state);
+	erasedArguments.push(...erasedFunctionRoots);
+	const candidates = [];
+	const seen = new WeakSet();
+	const collect = (node) => {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const child of node) collect(child);
+			return;
+		}
+		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+			const direct = unwrapFirstScreenExpression(node.init);
+			const call =
+				node.init?.type === 'CallExpression' &&
+				node.init.callee?.type === 'Identifier' &&
+				state.runtimeImports.get(node.init.callee.name) === 'useCallback' &&
+				resolveBinding(nodeScopes.get(node.init.callee) ?? rootScope, node.init.callee.name)
+					?.importSource?.value === 'octane'
+					? node.init
+					: null;
+			const callback = unwrapFirstScreenExpression(call === null ? direct : call.arguments?.[0]);
+			const binding = resolveBinding(nodeScopes.get(node.id) ?? rootScope, node.id.name);
+			if (
+				(callback?.type === 'ArrowFunctionExpression' || callback?.type === 'FunctionExpression') &&
+				binding !== null &&
+				binding.scope !== rootScope
+			) {
+				candidates.push({
+					name: node.id.name,
+					scope: binding.scope,
+					initializer: node.init,
+					call,
+					callback: call === null ? callback : call.arguments[0],
+					direct: call === null,
+				});
+			}
+		}
+		forEachRuntimeAstChild(node, collect);
+	};
+	collect(ast);
+
+	for (const candidate of candidates) {
+		let unsafe = false;
+		const directEventReferences = [];
+		const visited = new WeakSet();
+		const visit = (node, eventExpression = null, parent = null, parentKey = null) => {
+			if (!node || typeof node !== 'object' || visited.has(node) || unsafe) return;
+			visited.add(node);
+			if (node === candidate.callback) return;
+			if (Array.isArray(node)) {
+				for (const child of node) visit(child, eventExpression, parent, parentKey);
+				return;
+			}
+			const event = erasedFunctions.has(node) ? node : eventExpression;
+			if (
+				node.type === 'Identifier' &&
+				node.name === candidate.name &&
+				isIdentifierReference(node, parent, parentKey, lexicalAnalysis) &&
+				resolveBinding(nodeScopes.get(node) ?? rootScope, node.name)?.scope === candidate.scope
+			) {
+				if (event !== null) {
+					// The whole function value becomes the first-screen sentinel, so
+					// neither its body nor anything captured by it is evaluated here.
+				} else if (directLeaves.has(node)) {
+					directEventReferences.push(node);
+				} else {
+					unsafe = true;
+				}
+				return;
+			}
+			for (const [key, child] of Object.entries(node)) {
+				if (AST_SKIP_KEYS.has(key)) continue;
+				visit(child, event, node, key);
+			}
+		};
+		visit(ast);
+		if (unsafe) continue;
+		const trailingArguments = candidate.call?.arguments?.slice(1) ?? [];
+		const canEraseInitializer =
+			candidate.direct || trailingArguments.every((argument) => argument?.type !== 'SpreadElement');
+		if (canEraseInitializer) {
+			const replacement =
+				trailingArguments.length === 0
+					? b.id('undefined')
+					: b.sequence([...trailingArguments, b.id('undefined')]);
+			state.astNodeReplacements.set(
+				candidate.initializer,
+				inheritGeneratedOrigin(replacement, candidate.initializer),
+			);
+			erasedArguments.push(candidate.callback);
+		} else {
+			state.astNodeReplacements.set(
+				candidate.callback,
+				inheritGeneratedOrigin(b.id('undefined'), candidate.callback),
+			);
+			erasedArguments.push(candidate.callback);
+		}
+		const proven = (state.provenFirstScreenEventExpressions ??= new WeakSet());
+		for (const expression of directEventReferences) proven.add(expression);
+	}
+}
+
 function universalError(filename, node, message) {
 	const start = node?.loc?.start;
 	const at = start ? ` at ${filename}:${start.line}:${start.column}` : '';
@@ -1290,6 +1447,7 @@ function prepareMainThreadRenderOnlyAstReplacements(ast, state) {
 		}
 	};
 	visit(ast);
+	eraseMainThreadEventOnlyCallbacks(ast, state, lexicalAnalysis, erasedArguments);
 	const prunedStatements = pruneMainThreadEffectHelpers(
 		ast,
 		state,
@@ -2320,7 +2478,7 @@ function meaningfulTemplateNode(node) {
 	return node?.type !== 'JSXText' || normalizeJsxText(node.value ?? '') !== '';
 }
 
-function keyedRangeRowRequirement(row, components) {
+function keyedRangeRowRequirement(row, components, state) {
 	if (row === null) return Object.freeze({ kind: 'unknown', name: null });
 	if (row.type !== 'JSXElement' && row.type !== 'Element') {
 		return Object.freeze({ kind: 'unknown', name: null });
@@ -2328,13 +2486,34 @@ function keyedRangeRowRequirement(row, components) {
 	const name = jsxName(row);
 	if (name === null) return Object.freeze({ kind: 'dynamic-component', name: null });
 	if (!isComponentElement(row)) return Object.freeze({ kind: 'inline-host', name });
-	const component = components.get(name);
+	const component = components.get(name) ?? memoWrappedLocalComponent(row, components, state);
 	if (component === undefined) return Object.freeze({ kind: 'external-component', name });
 	return Object.freeze({
 		kind: 'local-component',
 		name,
 		hooks: Object.freeze(component.hooks.map((hook) => Object.freeze({ ...hook }))),
 	});
+}
+
+/**
+ * The local component behind a row authored as `const Row = memo(Local)`.
+ *
+ * `memo` renders the wrapped component's own body, so the wrapper row carries
+ * that component's hook inventory. Every hop must still be an immutable
+ * module-root binding; anything else stays an external row.
+ */
+function memoWrappedLocalComponent(row, components, state) {
+	const trusted = state.immutableLocalComponents;
+	let name = immutableLocalComponentName(row, state);
+	const visited = new Set();
+	while (name !== null && !visited.has(name)) {
+		visited.add(name);
+		const component = components.get(name);
+		if (component !== undefined) return component;
+		const target = trusted.memoTargets.get(name);
+		name = target !== undefined && trusted.names.has(target) ? target : null;
+	}
+	return undefined;
 }
 
 function keyedRangeRowNode(node) {
@@ -2592,7 +2771,7 @@ function lynxBlockFeatureRequirements(ast, state) {
 				empty: node.empty != null,
 				nested: false,
 				lastChild,
-				row: keyedRangeRowRequirement(rowNode, components),
+				row: keyedRangeRowRequirement(rowNode, components, state),
 			};
 			const parentRange = rangeAncestors[rangeAncestors.length - 1];
 			if (parentRange !== undefined) parentRange.nested = true;
@@ -2723,6 +2902,8 @@ function collectComponentNames(ast) {
 function collectImmutableLocalComponents(ast) {
 	const names = new Set();
 	const memoImports = new Set();
+	/** `const Wrapper = memo(Wrapped)` bindings, as wrapper name -> wrapped name. */
+	const memoTargets = new Map();
 	for (const statement of ast.body ?? []) {
 		if (statement.type === 'ImportDeclaration' && statement.source?.value === 'octane') {
 			for (const specifier of statement.specifiers ?? []) {
@@ -2779,6 +2960,7 @@ function collectImmutableLocalComponents(ast) {
 					!names.has(binding.id.name)
 				) {
 					names.add(binding.id.name);
+					memoTargets.set(binding.id.name, wrapped.name);
 					added = true;
 				}
 			}
@@ -2826,7 +3008,7 @@ function collectImmutableLocalComponents(ast) {
 		forEachRuntimeAstChild(node, visit);
 	};
 	visit(ast);
-	return { names, lexical };
+	return { names, memoTargets, lexical };
 }
 
 function collectExplicitThreeHostIntrinsics(ast, renderer) {
@@ -3856,6 +4038,8 @@ function dirtyComponentCandidate(render, hooks, state) {
 	const sources = [];
 	const derived = [];
 	const replacements = [];
+	// Names read by hook arguments the runtime retains and calls after render.
+	const retainedRefs = [];
 	// Every name the setup has bound so far. A linked source is re-read by each
 	// component render, so one that reads these would drift under replay.
 	const setupBindings = new Set();
@@ -3908,6 +4092,12 @@ function dirtyComponentCandidate(render, hooks, state) {
 					]);
 				}
 				sources.push({ value: elements[0].name, getter, hook: hookName, origin: declaration });
+				if (hookName === 'useReducer') {
+					// Dispatch reduces with the reducer retained from the last component
+					// render. The initial argument and init function run only at mount.
+					const reducer = value.arguments?.[0];
+					if (reducer != null) retainedRefs.push(...dirtyExpressionReferences(reducer));
+				}
 				continue;
 			}
 			if (
@@ -3952,6 +4142,11 @@ function dirtyComponentCandidate(render, hooks, state) {
 		entry.deps = deps;
 		bindingDeps.set(entry.name, deps);
 	}
+	// Replay does not rerun setup, so a retained closure that reads a replayed
+	// binding would keep that binding's value from the last component render.
+	// Checked after every binding is known: a reducer may read its own state or a
+	// later declaration, since it runs only after render completes.
+	if (retainedRefs.some((ref) => bindingDeps.get(ref)?.size > 0)) return null;
 	return { sources, derived, bindingDeps, replacements };
 }
 
@@ -4142,6 +4337,9 @@ function dynamicExpressionAst(node, state) {
 
 function firstScreenEventValueAst(expression, state) {
 	const value = unwrapFirstScreenExpression(expression);
+	if (state.provenFirstScreenEventExpressions?.has(value)) {
+		return generatedIdentifier(firstScreenEventHelper(state), expression);
+	}
 	if (value?.type === 'ArrowFunctionExpression' || value?.type === 'FunctionExpression') {
 		return generatedIdentifier(firstScreenEventHelper(state), expression);
 	}
@@ -4617,9 +4815,37 @@ function compileActivityElementAst(node, context, state) {
 	return addDynamicAst(context, generatedCall(state.helpers.activity, [mode, body], node));
 }
 
+/**
+ * Whether a provider's props read a binding the dirty candidate can replay.
+ *
+ * Provider props are evaluated by the component render, never by a dirty
+ * computation. A state-only replay of the provider's children would therefore
+ * re-render them against the previous context value.
+ */
+function providerPropsReadDirtyBinding(attributes, dirtyCandidate) {
+	for (const attribute of attributes) {
+		const expression =
+			attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute'
+				? attribute.argument
+				: attribute.value?.type === 'JSXExpressionContainer'
+					? attribute.value.expression
+					: null;
+		if (expression == null || expression.type === 'JSXEmptyExpression') continue;
+		for (const reference of dirtyExpressionReferences(expression)) {
+			if (dirtyCandidate.bindingDeps.has(reference)) return true;
+		}
+	}
+	return false;
+}
+
 function compileContextProviderValueAst(node, state, dirtyCandidate = null) {
 	const providerContext = contextProviderExpressionAst(node, state);
 	if (providerContext === null) return null;
+	const attributes = node.openingElement?.attributes ?? node.attributes ?? [];
+	if (dirtyCandidate !== null && providerPropsReadDirtyBinding(attributes, dirtyCandidate)) {
+		// Keep the subtree on the component path so the new value is provided.
+		dirtyCandidate = null;
+	}
 	const childNodes = node.children ?? [];
 	const meaningfulChildren = childNodes.filter(
 		(child) => child.type !== 'JSXText' || normalizeJsxText(child.value) !== '',
@@ -4645,7 +4871,6 @@ function compileContextProviderValueAst(node, state, dirtyCandidate = null) {
 			node,
 		);
 	}
-	const attributes = node.openingElement?.attributes ?? node.attributes ?? [];
 	const propsObject = compilePlainPropsObjectAst(attributes, state, node);
 	const propsName = generatedIdentifier('__octaneContextProps', node);
 	const selectedChildren =
@@ -6065,6 +6290,22 @@ function lynxMainThreadProgramObjectAst(state, plan, origin) {
 	if (state.universalRuntime?.thread !== 'main-thread') return null;
 	const derived = deriveLynxProgramIROnce(state, plan.root);
 	if (derived === null) return null;
+	const compactFlatKeyed = backend.compactFlatKeyed === true;
+	if (
+		compactFlatKeyed &&
+		(!addressableMainThreadProgram(derived) ||
+			derived.refs !== undefined ||
+			derived.wire.nodes.some(
+				(node) =>
+					node.type === 'list' ||
+					node.type === 'list-item' ||
+					node.bindings?.some((binding) => binding.name.startsWith('main-thread:')),
+			))
+	) {
+		throw new TypeError(
+			'Octane flat-keyed Lynx backend received a program requiring resident wire metadata.',
+		);
+	}
 	// Not `plan.name`: the module already binds that, and the emission's name
 	// becomes a named function expression whose binding would shadow it.
 	const name = allocName(state, `${plan.name}Create`);
@@ -6188,6 +6429,25 @@ function lynxMainThreadProgramObjectAst(state, plan, origin) {
 							),
 						),
 					]),
+			...(compactFlatKeyed
+				? [
+						b.prop(
+							'init',
+							b.literal('wireValueKinds', '"wireValueKinds"'),
+							b.literal(
+								derived.values
+									.map((value) => {
+										if (value.name === 'class' || value.name === 'className') return 'c';
+										if (value.name === 'id') return 'i';
+										return derived.wire.nodes[value.node]?.type === 'text' && value.name === 'text'
+											? 't'
+											: 'v';
+									})
+									.join(''),
+							),
+						),
+					]
+				: []),
 			...(elementTemplate === null
 				? []
 				: [b.prop('init', b.literal('elementTemplate', '"elementTemplate"'), elementTemplate)]),
@@ -6205,7 +6465,9 @@ function lynxMainThreadProgramObjectAst(state, plan, origin) {
 			// Emitted only for an addressing build. Without one no command can name
 			// this program, so the field would be bytes in the main-thread chunk that
 			// nothing ever reads.
-			...(state.programModuleId === undefined || !addressableMainThreadProgram(derived)
+			...(compactFlatKeyed ||
+			state.programModuleId === undefined ||
+			!addressableMainThreadProgram(derived)
 				? []
 				: [b.prop('init', b.literal('wire', '"wire"'), jsonValueToAst(derived.wire, origin))]),
 			// `bind`, not `create`: the emission takes the host once per program and

@@ -798,6 +798,83 @@ export function Card() @{
 		expect(computation.run()).toEqual(['2']);
 	});
 
+	it('keeps a reducer that captures replayable state on the component path', () => {
+		for (const setup of [
+			`const [t, dispatch] = useReducer((acc: string, x: string) => acc + x + n, '');`,
+			`const suffix = 'z' + n;
+	const [t, dispatch] = useReducer((acc: string, x: string) => acc + x + suffix, '');`,
+			`const reduce = (acc: string, x: string) => acc + x + n;
+	const [t, dispatch] = useReducer(reduce, '');`,
+			`const [t, dispatch] = useReducer((acc: string, x: string) => acc + x + later, '');
+	const later = 'z' + n;`,
+			`const [t, dispatch] = useReducer((acc: string, x: string) => acc + x + t.length, '');`,
+		]) {
+			const code = compiled(
+				`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { useReducer, useState } from 'octane';
+
+export function Card() @{
+	const [n, setN] = useState('a');
+	${setup}
+	<view>
+		<text bindtap={() => setN(n + 'b')}>{('n-' + n) as string}</text>
+		<text bindtap={() => dispatch('x')}>{('t-' + t) as string}</text>
+	</view>
+}
+`,
+				{
+					target: 'universal',
+					thread: 'background',
+					backend: Backend,
+					module: 'src/ReducerClosureCard.lynx.tsrx',
+					backgroundProgram: true,
+				},
+			);
+
+			// Dispatch reduces with the reducer from the last component render. A
+			// replay that skipped that render would reduce `t-xa` instead of `t-xab`.
+			expect(code, setup).not.toContain('component-render');
+		}
+	});
+
+	it('keeps a reducer that captures no replayable state on dirty replay', () => {
+		for (const setup of [
+			`const [t, dispatch] = useReducer((acc: string, x: string) => acc + x, '');`,
+			`const [t, dispatch] = useReducer((acc: string, x: string) => acc + x, n);`,
+			`const [t, dispatch] = useReducer(
+		(acc: string, x: string) => (setN('c'), acc + x),
+		n,
+		(initial: string) => initial + n,
+	);`,
+		]) {
+			const code = compiled(
+				`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { useReducer, useState } from 'octane';
+
+export function Card() @{
+	const [n, setN] = useState('a');
+	${setup}
+	<view>
+		<text bindtap={() => setN(n + 'b')}>{('n-' + n) as string}</text>
+		<text bindtap={() => dispatch('x')}>{('t-' + t) as string}</text>
+	</view>
+}
+`,
+				{
+					target: 'universal',
+					thread: 'background',
+					backend: Backend,
+					module: 'src/ReducerPureCard.lynx.tsrx',
+					backgroundProgram: true,
+				},
+			);
+
+			// The initial argument and init function run once, at mount, so only
+			// the retained reducer decides whether replay is safe.
+			expect(code, setup).toContain('component-render');
+		}
+	});
+
 	it('emits replayable computations for local linked-state edits', () => {
 		const value = evaluate(
 			compiled(
@@ -1099,6 +1176,70 @@ export function Card() @{
 
 		expect(code).not.toContain('__useStateWithGetter as');
 		expect(code).not.toContain('component-render');
+	});
+
+	it('keeps a provider whose value reads state on the component path', () => {
+		const code = compiled(
+			`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { createContext, useContext, useState } from 'octane';
+
+const Theme = createContext('none');
+
+function Consumer() @{
+	const theme = useContext(Theme);
+	<text>{('theme:' + theme) as string}</text>
+}
+
+export function Card() @{
+	const [word, setWord] = useState('a');
+	const theme = 't' + word;
+	<Theme.Provider value={theme}>
+		<view>
+			<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
+			<Consumer />
+		</view>
+	</Theme.Provider>
+}
+`,
+			{
+				target: 'universal',
+				thread: 'background',
+				backend: Backend,
+				module: 'src/ProviderStateCard.lynx.tsrx',
+				backgroundProgram: true,
+			},
+		);
+
+		// A replay would repaint `word:ab` beside a consumer still reading `ta`.
+		expect(code).not.toContain('component-render');
+	});
+
+	it('keeps state replay inside a provider whose value reads no state', () => {
+		const code = compiled(
+			`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { createContext, useState } from 'octane';
+
+const Theme = createContext('none');
+
+export function Card() @{
+	const [word, setWord] = useState('a');
+	<Theme.Provider value="fixed">
+		<view>
+			<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
+		</view>
+	</Theme.Provider>
+}
+`,
+			{
+				target: 'universal',
+				thread: 'background',
+				backend: Backend,
+				module: 'src/ProviderStaticCard.lynx.tsrx',
+				backgroundProgram: true,
+			},
+		);
+
+		expect(code).toContain('component-render');
 	});
 
 	it('does not specialize a local function that merely uses a built-in hook name', () => {
@@ -1746,6 +1887,81 @@ export function App(props: { groups: readonly { id: number; rows: readonly numbe
 			],
 		});
 		expect(result.code).not.toContain('lynxBlockFeatureRequirements');
+	});
+
+	it('records a const memo wrapper of a local component as that local row', () => {
+		const result = compileCard(`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { memo as remember, useState } from 'octane';
+
+const Twice = remember(Once, (a, b) => a.id === b.id);
+const Once = remember(HookedRow);
+
+function HookedRow() @{
+	const [value] = useState('row');
+	<view><text>{value as string}</text></view>
+}
+
+export function App(props: { rows: readonly number[] }) @{
+	<view>
+		@for (const row of props.rows; key row) {
+			<Once />
+		}
+		@for (const row of props.rows; key row) {
+			<Twice />
+		}
+	</view>
+}
+`);
+
+		const hooks = [{ name: 'useState', line: 8, column: 17 }];
+		expect(result.lynxBlockFeatureRequirements?.keyedRanges.map((range) => range.row)).toEqual([
+			{ kind: 'local-component', name: 'Once', hooks },
+			{ kind: 'local-component', name: 'Twice', hooks },
+		]);
+	});
+
+	it('keeps memo wrappers it cannot prove immutable and local as external rows', () => {
+		const result = compileCard(`/** @jsxImportSource @octanejs/lynx/intrinsics */
+import { memo } from 'octane';
+import { memo as lookalike } from './memo';
+import External from './External.tsrx';
+
+function Row() @{
+	<view />
+}
+
+function Inner() @{
+	<view />
+}
+
+const Imported = memo(External);
+const Foreign = lookalike(Row);
+const Rewrapped = memo(Inner);
+
+export function App(props: { rows: readonly number[] }) @{
+	<view>
+		@for (const row of props.rows; key row) {
+			<Imported />
+		}
+		@for (const row of props.rows; key row) {
+			<Foreign />
+		}
+		@for (const row of props.rows; key row) {
+			<Rewrapped />
+		}
+	</view>
+}
+
+export function reset() {
+	Inner = Row;
+}
+`);
+
+		expect(result.lynxBlockFeatureRequirements?.keyedRanges.map((range) => range.row)).toEqual([
+			{ kind: 'external-component', name: 'Imported' },
+			{ kind: 'external-component', name: 'Foreign' },
+			{ kind: 'external-component', name: 'Rewrapped' },
+		]);
 	});
 
 	it('records template roles that structural program addressing cannot prove safe', () => {
