@@ -550,7 +550,7 @@ describe('component-owned Lynx template rows', () => {
 		for (const renderer of [resolvedLynxRenderer, resolvedLynxMainThreadRenderer]) {
 			const args = compiledUniversalForArguments(source, { renderer });
 
-			expect(args[10]).toMatchObject({
+			expect(args[13]).toMatchObject({
 				type: 'ArrayExpression',
 				elements: [
 					{ type: 'Identifier', name: 'selected' },
@@ -578,7 +578,7 @@ describe('component-owned Lynx template rows', () => {
 			{ renderer: resolvedLynxRenderer },
 		);
 
-		expect(args[10]).toMatchObject({
+		expect(args[13]).toMatchObject({
 			type: 'ArrayExpression',
 			elements: [
 				{ type: 'Identifier', name: 'selected' },
@@ -646,8 +646,8 @@ describe('component-owned Lynx template rows', () => {
 			...options,
 		});
 
-		expect(args[10]).toBeUndefined();
-		expect(args[11]).toBeUndefined();
+		expect(args[13]).toBeUndefined();
+		expect(args[14]).toBeUndefined();
 	});
 
 	it('certifies index-dependent props because retained rows carry their committed order', () => {
@@ -658,7 +658,7 @@ describe('component-owned Lynx template rows', () => {
 			{ renderer: resolvedLynxRenderer },
 		);
 
-		expect(args[10]).toMatchObject({
+		expect(args[13]).toMatchObject({
 			type: 'ArrayExpression',
 			elements: [{}, {}, {}, { type: 'Literal', value: false }, { type: 'Literal', value: 'id' }],
 		});
@@ -722,8 +722,8 @@ export function App({ rows, selected }) @{
 		`;
 		for (const renderer of [resolvedLynxRenderer, resolvedLynxMainThreadRenderer]) {
 			const args = compiledUniversalForArguments(directSource, { renderer });
-			expect(args[10]).toMatchObject({ type: 'UnaryExpression', operator: 'void' });
-			expect(args[11]).toMatchObject({
+			expect(args[13]).toMatchObject({ type: 'UnaryExpression', operator: 'void' });
+			expect(args[14]).toMatchObject({
 				type: 'ArrayExpression',
 				elements: [
 					{ type: 'Identifier', name: 'depth' },
@@ -749,7 +749,7 @@ export function App({ rows, selected }) @{
 			}
 		`;
 		const args = compiledUniversalForArguments(candidate, { renderer: resolvedLynxRenderer });
-		expect(args[11]).toBeUndefined();
+		expect(args[14]).toBeUndefined();
 	});
 
 	it('does not grant host template programs to the narrow main-thread capability', () => {

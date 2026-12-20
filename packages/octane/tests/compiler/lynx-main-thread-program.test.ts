@@ -1193,12 +1193,12 @@ function Consumer() @{
 export function Card() @{
 	const [word, setWord] = useState('a');
 	const theme = 't' + word;
-	<Theme.Provider value={theme}>
+	<Theme value={theme}>
 		<view>
 			<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
 			<Consumer />
 		</view>
-	</Theme.Provider>
+	</Theme>
 }
 `,
 			{
@@ -1223,11 +1223,11 @@ const Theme = createContext('none');
 
 export function Card() @{
 	const [word, setWord] = useState('a');
-	<Theme.Provider value="fixed">
+	<Theme value="fixed">
 		<view>
 			<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
 		</view>
-	</Theme.Provider>
+	</Theme>
 }
 `,
 			{
@@ -2326,7 +2326,7 @@ function Row(props: { readonly item: Item }) @{
 
 export function Card(props: { readonly items: readonly Item[]; readonly theme: string }) @{
 	const [theme] = useState(props.theme);
-	<Theme.Provider value={theme}>
+	<Theme value={theme}>
 		<Frame>
 			<view class={theme}>
 				@for (const item of props.items; key item.id) {
@@ -2334,7 +2334,7 @@ export function Card(props: { readonly items: readonly Item[]; readonly theme: s
 				}
 			</view>
 		</Frame>
-	</Theme.Provider>
+	</Theme>
 }
 `;
 		const module = 'src/ContextRows.lynx.tsrx';

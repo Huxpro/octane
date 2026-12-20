@@ -20,6 +20,7 @@ import {
 	createObjectDriver,
 	createUniversalRoot,
 	defineUniversalComponent,
+	universalHostTemplates,
 	universalProgramRangeCommandSlot,
 	universalFor,
 	universalPlan,
@@ -140,7 +141,8 @@ function createDeferringObjectDriver(
 			templateProgramRuns: true,
 			deferredTemplateProgramRuns,
 		},
-		templates,
+		templates: universalHostTemplates,
+		templateHosts: templates,
 		prepareBatch(...args: Parameters<typeof base.prepareBatch>) {
 			const [container, batch, context] = args;
 			// A declared host exists only in its run until this renderer decides to

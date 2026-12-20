@@ -4849,6 +4849,8 @@ describe('universal logical topology and transactions', () => {
 		const batches: UniversalHostBatch[] = [];
 		const root = createUniversalRoot(container, {
 			...base,
+			// Program manifests are the encoder-owned (Lynx) program support's contract.
+			templates: UniversalRuntime.encodedUniversalHostTemplates,
 			capabilities: {
 				...base.capabilities,
 				stableStaticHostProps: true,

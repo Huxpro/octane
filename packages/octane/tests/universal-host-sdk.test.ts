@@ -16,6 +16,7 @@ import {
 	universalContext,
 	universalFor,
 	universalHostComponentLeafPlan,
+	encodedUniversalHostTemplates,
 	universalHostTemplates,
 	universalPlan,
 	universalProps,
@@ -1092,7 +1093,11 @@ describe('universal prepared host SDK', () => {
 		};
 
 		const container = createObjectContainer();
-		const root = createUniversalRoot(container, createTemplateObjectDriver(true, true, true, true));
+		// Namespaced slot values are the encoder-owned (Lynx) program support's contract.
+		const root = createUniversalRoot(container, {
+			...createTemplateObjectDriver(true, true, true, true),
+			templates: encodedUniversalHostTemplates,
+		});
 		const prepared = root.prepare(scene('renderer:handle'), { ids: ['a', 'b', 'c'] });
 		if (prepared.status !== 'prepared') throw new Error('Expected a prepared transaction.');
 		const runs = prepared.batch.commands.filter((command) => command.op === 'mount-template-run');

@@ -239,6 +239,8 @@ describe('universal transition scheduling', () => {
 		root.render(Scene, undefined);
 		add('brief');
 		await drainMicrotasks();
+		await hostTask();
+		await drainMicrotasks();
 
 		expect(renders).toEqual(['base', 'base/brief', 'base']);
 		expect(values(container)).toEqual({ value: 'base' });
