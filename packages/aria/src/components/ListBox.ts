@@ -530,7 +530,7 @@ function ListBoxSectionInner<T>(
 	return createElement(dom.section, {
 		...mergeProps(DOMProps, renderProps, groupProps),
 		ref,
-		children: createElement(HeaderContext.Provider, {
+		children: createElement(HeaderContext, {
 			value: { ...headingProps, ref: headingRef },
 			children: createElement(CollectionBranch, {
 				collection: state.collection,
@@ -786,7 +786,7 @@ function ListBoxDropIndicator(props: ListBoxDropIndicatorProps): any {
 
 export interface ListBoxLoadMoreItemProps
 	extends
-		Omit<LoadMoreSentinelProps, 'collection'>,
+		Omit<LoadMoreSentinelProps, 'collection' | 'direction'>,
 		StyleProps,
 		DOMRenderProps<'div', undefined>,
 		GlobalDOMAttributes {

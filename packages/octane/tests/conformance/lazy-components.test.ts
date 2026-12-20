@@ -81,7 +81,7 @@ describe('ReactLazy public conformance', () => {
 	// Per ReactLazy-test.internal.js:119 (React canary b740af2).
 	it('renders a lazy context provider', async () => {
 		const context = createContext('default');
-		const module = deferred<{ default: typeof context.Provider }>();
+		const module = deferred<{ default: typeof context }>();
 		const LazyProvider = lazy(() => module.promise);
 		const root = mount(LazyProviderHost, {
 			provider: LazyProvider,
@@ -90,7 +90,7 @@ describe('ReactLazy public conformance', () => {
 		});
 		expect(root.find('.lazy-fallback').textContent).toBe('Loading...');
 
-		await act(() => module.resolve({ default: context.Provider }));
+		await act(() => module.resolve({ default: context }));
 		expect(root.find('.lazy-context').textContent).toBe('Hi');
 		root.update(LazyProviderHost, {
 			provider: LazyProvider,
@@ -328,8 +328,8 @@ describe('ReactLazy public conformance', () => {
 	}
 
 	// Per ReactDOMServerIntegrationNewContext-test.js:297 (React canary b740af2):
-	// React 19 treats Context itself as its Provider. Because Octane preserves
-	// `Context.Provider === Context`, lazy() accepts either spelling identically.
+	// OCTANE DIVERGENCE: Context itself is the only supported provider spelling,
+	// and lazy() accepts that context directly.
 	it('renders Context itself when wrapped with lazy()', () => {
 		const context = createContext('default');
 		const Lazy = lazy(() => fulfilled({ default: context as any }));
@@ -345,7 +345,7 @@ describe('ReactLazy public conformance', () => {
 	// Per ReactLazy-test.internal.js:899 (React canary b740af2).
 	it('renders a lazy context provider without value prop', () => {
 		const context = createContext('default');
-		const LazyProvider = lazy(() => lazyModule(context.Provider));
+		const LazyProvider = lazy(() => lazyModule(context));
 		const root = mount(LazyProviderHost, {
 			provider: LazyProvider,
 			context,
@@ -456,6 +456,19 @@ describe('ReactLazy public conformance', () => {
 });
 
 describe('lazy server regression coverage', () => {
+	// OCTANE DIVERGENCE: an authored error arm handles server render errors.
+	function renderErrored(props: Record<string, unknown>, message: string): void {
+		const errors: unknown[] = [];
+		const { html } = ServerRuntime.renderToString(server.LazyHost, props, {
+			onError: (error) => errors.push(error),
+		});
+		const markup = document.createElement('div');
+		markup.innerHTML = html;
+		expect(markup.querySelector('.lazy-error')?.textContent).toContain(message);
+		expect(markup.querySelector('.lazy-fallback')).toBeNull();
+		expect(errors).toEqual([]);
+	}
+
 	it('renders a synchronously fulfilled lazy module without a fallback pass', () => {
 		const Lazy = ServerRuntime.lazy(() => lazyModule(server.LazyText));
 		const { html } = ServerRuntime.renderToString(server.LazyHost, {
@@ -478,11 +491,7 @@ describe('lazy server regression coverage', () => {
 	it('rejects a nested server lazy wrapper', () => {
 		const Inner = ServerRuntime.lazy(() => lazyModule(server.LazyText));
 		const Outer = ServerRuntime.lazy(() => lazyModule(Inner));
-		const { html } = ServerRuntime.renderToString(server.LazyHost, {
-			comp: Outer,
-			childProps: { text: 'nested' },
-		});
-		expect(html).toContain('Error: lazy: expected');
+		renderErrored({ comp: Outer, childProps: { text: 'nested' } }, 'lazy: expected');
 	});
 
 	// Server mirror of ReactLazy.js:70-180's transactional loader setup.
@@ -493,11 +502,7 @@ describe('lazy server regression coverage', () => {
 			if (attempts === 1) throw new Error('server load exploded');
 			return lazyModule(server.LazyText);
 		});
-		const first = ServerRuntime.renderToString(server.LazyHost, {
-			comp: Lazy,
-			childProps: { text: 'first' },
-		});
-		expect(first.html).toContain('Error: server load exploded');
+		renderErrored({ comp: Lazy, childProps: { text: 'first' } }, 'server load exploded');
 
 		const second = ServerRuntime.renderToString(server.LazyHost, {
 			comp: Lazy,
@@ -521,11 +526,7 @@ describe('lazy server regression coverage', () => {
 			}
 			return lazyModule(server.LazyText);
 		});
-		const first = ServerRuntime.renderToString(server.LazyHost, {
-			comp: Lazy,
-			childProps: { text: 'first' },
-		});
-		expect(first.html).toContain('Error: server subscription exploded');
+		renderErrored({ comp: Lazy, childProps: { text: 'first' } }, 'server subscription exploded');
 
 		const second = ServerRuntime.renderToString(server.LazyHost, {
 			comp: Lazy,
@@ -548,11 +549,7 @@ describe('lazy server regression coverage', () => {
 			}),
 		);
 		const Lazy = ServerRuntime.lazy(load);
-		const first = ServerRuntime.renderToString(server.LazyHost, {
-			comp: Lazy,
-			childProps: { text: 'first' },
-		});
-		expect(first.html).toContain('Error: server default exploded');
+		renderErrored({ comp: Lazy, childProps: { text: 'first' } }, 'server default exploded');
 
 		const second = ServerRuntime.renderToString(server.LazyHost, {
 			comp: Lazy,

@@ -2,7 +2,7 @@
 
 A large "news site" document (header + a feed of article cards, lorem ipsum) that
 measures, per target (**octane-tsrx**, **octane-jsx**, **React 19**, **Preact**,
-**Ripple**, **Solid 2.0**, **Svelte 5**, **Vue 3.6 Vapor**):
+**Ripple**, **Solid 2.0**, **Svelte 5**, **Vue 3.6 Vapor**, **Inferno 9**):
 
 - **SSR render time** — the built `renderApp()` → HTML string, in Node, warm.
 - **Hydration time** — the SYNCHRONOUS hydration work in a headless browser, on a
@@ -79,11 +79,12 @@ node benchmarks/news/run.mjs react 20        # React 19
 node benchmarks/news/run.mjs preact 20       # Preact
 node benchmarks/news/run.mjs svelte 20       # Svelte 5
 node benchmarks/news/run.mjs vue-vapor 20    # Vue 3.6 Vapor
+node benchmarks/news/run.mjs inferno 20      # Inferno 9
 node benchmarks/news/run.mjs react 20 --no-build   # reuse the existing dist/ (skip rebuild)
 ```
 
 `run.mjs [target] [iterations] [--no-build]` — `target` ∈
-`{octane-tsrx, octane-jsx, react, preact, ripple, solid, svelte, vue-vapor}` (default `octane-tsrx`; a bare
+`{octane-tsrx, octane-jsx, react, preact, ripple, solid, svelte, vue-vapor, inferno}` (default `octane-tsrx`; a bare
 number is treated as iterations for back-compat). Each run rebuilds the target's
 production client + SSR bundles unless `--no-build` is passed. Build output goes to
 `<target>/dist/` (git-ignored). `octane-tsrx` and `octane-jsx` are the same app
@@ -104,15 +105,11 @@ backwards-compat path's SSR + hydration cost.
 
 ## Solid 2.0 toolchain note
 
-`vite-plugin-solid@3.0.0-next.5` transitively resolves
-`babel-preset-solid@2.0.0-beta.7` (→ `babel-plugin-jsx-dom-expressions` 0.41,
-which still **emits** the `ssrRunInScope` SSR helper), but
-`@solidjs/web@2.0.0-beta.14` **removed** that export (dom-expressions 0.50 stopped
-emitting it). Without alignment, Solid SSR throws _"does not provide an export
-named 'ssrRunInScope'"_. A pnpm override in `pnpm-workspace.yaml` forces the
-0.50-era preset the catalog already intends (`babel-preset-solid: 2.0.0-beta.14`),
-so the SSR transform matches the installed runtime. Run `pnpm install` after
-pulling to apply it.
+The fixtures use `solid-js` and `@solidjs/web` 2.0.0-rc.14 with
+`@solidjs/vite-plugin` 3.0.0-next.49 and its matching RC compiler. The former
+`babel-preset-solid` and DOM Expressions overrides are no longer needed.
+The existing `@tsrx/vite-plugin-solid` pass still lowers the authored `.tsrx`
+fixtures before Solid's JSX transform.
 
 The Solid feed uses a plain (non-keyed) `@for`: Solid's keyed `<For>` passes each
 item as an accessor (`a().title`), the default passes it directly (`a.title`).

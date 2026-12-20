@@ -1,4 +1,5 @@
-// Snapshot the repository's own binding and error-code catalogs into a single
+// Snapshot the repository's own binding, error-code, Strong diagnostic, and
+// compiler diagnostic catalogs into a single
 // JSON file that ships inside @octanejs/cli.
 //
 // The CLI runs against arbitrary user projects, so it cannot read this
@@ -12,7 +13,16 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { format, resolveConfig } from 'prettier';
+import ts from 'typescript';
 import { KNOWN_BINDINGS } from '../packages/octane-mcp-server/src/bridge.js';
+import {
+	STRONG_DIAGNOSTICS,
+	STRONG_RECIPES,
+} from '../packages/octane/src/compiler/strong-diagnostics.js';
+import { strongDocsUrl } from '../packages/octane/src/compiler/docs-url.js';
+import { COMPILER_DIAGNOSTICS } from '../packages/octane/src/compiler/compiler-diagnostics.js';
+import { compilerDocsUrl } from '../packages/octane/src/compiler/docs-url.js';
+import { readEcosystemCatalogs } from './workspace-packages.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUTPUT = path.join(REPO, 'packages/cli/src/data/octane-data.json');
@@ -25,8 +35,8 @@ const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 function buildBindings() {
 	const categories = new Map();
-	for (const group of readJson(path.join(REPO, 'website/src/content/bindings.json'))) {
-		for (const name of group.packages) categories.set(name, group.title);
+	for (const group of readEcosystemCatalogs().bindingCategories) {
+		for (const binding of group.packages) categories.set(binding.packageName, group.title);
 	}
 
 	const bindings = [];
@@ -51,6 +61,10 @@ function buildBindings() {
 			divergences: status.divergences ?? [],
 			ssr: status.ssr ?? '',
 			verified: status.verified ?? null,
+			// The codemod checks each migrated subpath import against these.
+			exports: Object.keys(manifest.exports ?? {}).filter(
+				(key) => key.startsWith('./') && key !== './package.json',
+			),
 		});
 	}
 	return bindings;
@@ -66,12 +80,82 @@ function buildErrorCodes() {
 	);
 }
 
+function buildMotionExports() {
+	const dir = path.join(REPO, 'packages/motion');
+	const entry = path.resolve(dir, readJson(path.join(dir, 'package.json')).exports['.']);
+	const program = ts.createProgram([entry], {
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		target: ts.ScriptTarget.ESNext,
+		skipLibCheck: true,
+		types: [],
+	});
+	const source = program.getSourceFile(entry);
+	const checker = program.getTypeChecker();
+	for (const statement of source.statements) {
+		if (
+			ts.isExportDeclaration(statement) &&
+			statement.moduleSpecifier &&
+			!checker.getSymbolAtLocation(statement.moduleSpecifier)
+		) {
+			throw new Error(`Cannot resolve Motion re-export ${statement.moduleSpecifier.getText()}`);
+		}
+	}
+	return checker
+		.getExportsOfModule(checker.getSymbolAtLocation(source))
+		.map((symbol) => symbol.name)
+		.sort();
+}
+
+function buildStrongDiagnostics() {
+	return {
+		diagnostics: Object.fromEntries(
+			STRONG_DIAGNOSTICS.map((entry) => [
+				entry.code,
+				{
+					severity: entry.severity,
+					category: entry.category,
+					...(entry.doctor && { doctor: entry.doctor }),
+					detects: entry.detects,
+					replacement: entry.replacement,
+					url: strongDocsUrl(entry.code),
+				},
+			]),
+		),
+		recipes: STRONG_RECIPES.map((recipe) => ({
+			id: recipe.id,
+			title: recipe.title,
+			react: recipe.react,
+			strong: recipe.strong,
+			codes: recipe.codes,
+		})),
+	};
+}
+
+function buildCompilerDiagnostics() {
+	return Object.fromEntries(
+		COMPILER_DIAGNOSTICS.map((entry) => [
+			entry.code,
+			{
+				severity: entry.severity,
+				category: entry.category,
+				detects: entry.detects,
+				replacement: entry.replacement,
+				url: compilerDocsUrl(entry.code),
+			},
+		]),
+	);
+}
+
 const data = {
 	bindings: buildBindings(),
 	reactPackages: Object.fromEntries(
 		Object.entries(KNOWN_BINDINGS).sort(([a], [b]) => a.localeCompare(b)),
 	),
+	motionExports: buildMotionExports(),
 	errorCodes: buildErrorCodes(),
+	strongDiagnostics: buildStrongDiagnostics(),
+	compilerDiagnostics: buildCompilerDiagnostics(),
 };
 
 // Formatted through prettier, because generated baselines share the repo-wide
@@ -99,6 +183,8 @@ if (process.argv.includes('--check')) {
 	console.log(
 		`Wrote ${path.relative(REPO, OUTPUT)}: ${data.bindings.length} bindings, ` +
 			`${Object.keys(data.reactPackages).length} React packages, ` +
-			`${Object.keys(data.errorCodes).length} error codes.`,
+			`${Object.keys(data.errorCodes).length} error codes, ` +
+			`${Object.keys(data.strongDiagnostics.diagnostics).length} Strong diagnostics, ` +
+			`${Object.keys(data.compilerDiagnostics).length} compiler diagnostics.`,
 	);
 }

@@ -1,4 +1,4 @@
-import { use } from 'octane';
+import { Suspense, use } from 'octane';
 
 function ThrowError(props) {
 	throw props.error;
@@ -43,11 +43,9 @@ export function FatalFallback(props) @{
 
 export function ErrorInsideBoundary(props) @{
 	<section id="error-inside-boundary">
-		@try {
+		<Suspense fallback={<i class="error-boundary-fallback">{'loading'}</i>}>
 			<ThrowError error={props.error} />
-		} @pending {
-			<i class="error-boundary-fallback">{'loading'}</i>
-		}
+		</Suspense>
 	</section>
 }
 
@@ -101,7 +99,7 @@ function RootTasks(props) @{
 	props.onRender();
 	const one = use(props.one);
 	const two = use(props.two);
-	<span>{one + two as string}</span>
+	<span>{(one + two) as string}</span>
 }
 
 export function BoundaryAndRootTasks(props) @{

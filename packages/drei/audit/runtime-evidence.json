@@ -268,7 +268,7 @@
     },
     {
       "path": "packages/drei/tests/html.test.ts",
-      "sha256": "7ca6b96b13f6b8f5c8a0bc27e454f838fb2da32a4d62992953e68b15de59e910",
+      "sha256": "d12e91d7194adde16c45d6cfed4e22eb80e4d4da18cd919f57f7b63509fdd19b",
       "assertionCount": 6,
       "assertionInventorySha256": "818953973ef24f43abf87484bb4491c843a805532adaccffec6908e213eedfd6"
     },
@@ -520,7 +520,7 @@
     },
     {
       "path": "packages/drei/tests/pivot-controls.test.ts",
-      "sha256": "5fe5ec520719322cfeebccc530e8996f97ed94223f4102216174ca930b4dae22",
+      "sha256": "c6f818f0cee953bf2de3222d0a639f8b74182055d5d8d34b14295dfc320f7a11",
       "assertionCount": 7,
       "assertionInventorySha256": "7fbdde852bd8236d4747a8dac085c175e1cf4552c1039b3ee2074b9f0f57b4c3"
     },

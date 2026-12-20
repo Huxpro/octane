@@ -5,6 +5,8 @@ import {
 } from './renderer-boundaries.js';
 import { lowerUniversalRendererRegionAst } from './compile-universal.js';
 import { builders as b, clone_ast_node, parseModule } from '@tsrx/core';
+import { adoptTemplateShape } from './parser-template-shape.js';
+import { inheritGeneratedOrigin } from './generated-origin.js';
 
 const DOM_RENDERER = Object.freeze({ id: 'dom', module: 'octane', target: 'dom' });
 const AUTO_RUNTIME_HOOKS = new Set([
@@ -14,44 +16,28 @@ const AUTO_RUNTIME_HOOKS = new Set([
 	'useReducer',
 	'useEffect',
 	'useLayoutEffect',
+	'useLayoutSnapshot',
+	'useTrackedLayoutSnapshot',
 	'useInsertionEffect',
 	'useMemo',
 	'useCallback',
 	'useRef',
+	'useLazyRef',
+	'useInitialValue',
 	'useId',
 	'useEffectEvent',
 	'useImperativeHandle',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useTransition',
 	'useSyncExternalStore',
 	'useActionState',
+	'useFormState',
 	'useFormStatus',
 	'useOptimistic',
 	'useContext',
 ]);
 const AST_SKIP_KEYS = new Set(['end', 'loc', 'metadata', 'parent', 'range', 'start']);
-
-function inheritGeneratedOrigin(root, origin) {
-	const seen = new WeakSet();
-	const visit = (value) => {
-		if (!value || typeof value !== 'object' || seen.has(value)) return;
-		seen.add(value);
-		if (Array.isArray(value)) {
-			for (const item of value) visit(item);
-			return;
-		}
-		if (typeof value.type === 'string' && value.loc == null && origin?.loc != null) {
-			value.start = origin.start;
-			value.end = origin.end;
-			value.loc = origin.loc;
-		}
-		for (const [key, child] of Object.entries(value)) {
-			if (!AST_SKIP_KEYS.has(key)) visit(child);
-		}
-	};
-	visit(root);
-	return root;
-}
 
 function mapAstCow(value, replace) {
 	if (!value || typeof value !== 'object') return value;
@@ -442,7 +428,7 @@ function collectRuntimeCallNames(node, runtime) {
 }
 
 function collectLocalSpecializationInfo(source, filename, parsedAst = null) {
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const components = new Map();
 	const exported = new Set();
 	const runtime = { direct: new Map(), namespaces: new Set(), moduleBindings: new Set() };
@@ -499,7 +485,7 @@ function owningComponentForReference(components, node) {
 }
 
 function ownerReachableComponentsAst(ast, localSpecializations) {
-	const localNames = new Set(localSpecializations.components.keys());
+	const localNames = localSpecializations.components;
 	const dependencies = new Map();
 	const reachable = new Set(
 		[...localSpecializations.exported].filter((name) => localNames.has(name)),
@@ -702,7 +688,7 @@ function collectSpecializationAstReplacements(node, cloneNames, runtime, aliases
 }
 
 function specializeLocalComponentsAst(region, index, state) {
-	const localNames = new Set(state.localSpecializations.components.keys());
+	const localNames = state.localSpecializations.components;
 	const selected = new Set([
 		...jsxComponentReferences(region, localNames),
 		...localCallReferences(region, localNames),
@@ -907,7 +893,7 @@ export function expandDomRendererRegionsAst(ast, domRegions) {
 				origin,
 			),
 			inheritGeneratedOrigin(
-				b.imports([['bindRendererRegionOwner', region.bind]], 'octane'),
+				b.imports([['bindRendererRegionOwner', region.bind]], 'octane/internal/client'),
 				origin,
 			),
 			inheritGeneratedOrigin(
@@ -961,7 +947,7 @@ export function prepareRendererBoundaryRegions(
 	parsedAst = null,
 ) {
 	const { rendererBoundaries, rendererRegistry } = options;
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const tree = analyzeBoundaryTree(source, filename, ownerRenderer, rendererBoundaries, ast);
 	if (tree === null || tree.roots.length === 0) return null;
 	attachBoundaryAstNodes(tree.roots, astNodeIndex(ast));
@@ -1064,7 +1050,7 @@ export function prepareServerRendererBoundaryRegions(
 	{ rendererBoundaries, rendererRegistry } = {},
 	parsedAst = null,
 ) {
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const tree = analyzeBoundaryTree(source, filename, ownerRenderer, rendererBoundaries, ast);
 	if (tree === null || tree.roots.length === 0) return null;
 	attachBoundaryAstNodes(tree.roots, astNodeIndex(ast));

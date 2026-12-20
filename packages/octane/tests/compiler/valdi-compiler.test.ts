@@ -129,6 +129,11 @@ describe('Valdi compiler option', () => {
 			/`module server` is not supported/,
 		],
 		[
+			'worker blocks',
+			'module worker { export function value() { return 1; } } export function Scene() @{ <view /> }',
+			/`module worker` is not supported/,
+		],
+		[
 			'let component bindings',
 			'export let Scene = () => @{ <view /> };',
 			/component function bindings must use const/,
@@ -202,7 +207,7 @@ describe('Valdi compiler option', () => {
 		compile(source, filename, { renderer, hmr: false });
 		expect(compile(source, filename, { hmr: false })).toEqual(dom);
 		expect(compile(source, filename, universalOptions)).toEqual(universal);
-		expect(imports(dom.code)).toContain('octane');
+		expect(imports(dom.code)).toContain('octane/internal/client');
 		expect(imports(universal.code)).toContain(renderer.module);
 	});
 });

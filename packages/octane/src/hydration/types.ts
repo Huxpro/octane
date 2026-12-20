@@ -18,8 +18,10 @@ export type HydrationInteractionEvent =
 	| 'mouseenter'
 	| 'mouseover'
 	| 'mouseup'
+	| 'pointercancel'
 	| 'pointerdown'
 	| 'pointerenter'
+	| 'pointermove'
 	| 'pointerover'
 	| 'pointerup'
 	| 'touchend'
@@ -72,6 +74,11 @@ export type HydrationStrategy<
 	_s?: (context: HydrationRuntimeContext) => void | (() => void);
 	_o?: (id: string) => void;
 	_a?: () => HydrationMarkerAttributes | undefined;
+	/**
+	 * Authored parameters of a built-in automatic strategy. The server encodes
+	 * them for an independent boundary, whose parent never re-evaluates `when`.
+	 */
+	_p?: unknown;
 };
 
 export type HydrationPrefetchWhen = Exclude<HydrationWhen, 'condition' | 'never' | 'dynamic'>;
@@ -94,6 +101,12 @@ export type HydrateWhen = HydrationStrategy | (() => HydrationStrategy);
 
 type HydrateCommonOptions = {
 	when: HydrateWhen;
+	/**
+	 * Require this boundary to activate without evaluating or hydrating its
+	 * lexical parent. The compiler rejects the boundary when it cannot prove a
+	 * standalone capture, ownership, ID, and style contract.
+	 */
+	independent?: boolean;
 	fallback?: unknown;
 	onHydrated?: () => void;
 };

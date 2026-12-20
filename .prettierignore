@@ -5,18 +5,27 @@ pnpm-workspace.yaml
 # Changesets
 .changeset/
 
+# The route tree generator's golden output, compared byte for byte with what it writes.
+packages/octane/typetests/router-paths/routeTree.gen.ts
+
 # Build outputs
 packages/shadcn/registry/
+# Private, hash-recorded React DOM experiment output (never authored source).
+experiments/react-compat/patch/generated/
 # Vendored pinned upstream sources a port is written against (byte-exact
 # provenance; do not reformat)
 packages/*/upstream/
 # Pinned npm-artifact evidence retained beside a lock-pinned source tree
 # (tarballs, artifact manifests, artifact declarations); byte-exact by hash.
 packages/*/upstream-artifact/
+# Repository-level setup bytes pinned separately from the Base UI npm packages.
+packages/base-ui/audit/repository-fixtures/
 # Adapted upstream suites mirror pinned upstream bytes plus committed patches
 # (react-port:materialize regenerates them for lock-based ports); reformatting
 # would drift the mirror away from its patch or hash evidence.
 packages/*/tests/upstream/
+# Byte-exact codemod goldens: input layout is part of what the codemod preserves.
+packages/codemod/tests/fixtures/
 # Attribution-compatible application input frozen byte-exact by its adoption test.
 packages/markdown/tests/adoption/public-app/MarkdownBlock.react.tsx
 # Adapted Markdown assertions carry independently pinned row/declaration hashes.
@@ -73,6 +82,7 @@ packages/image-crop/src/ReactCrop.css
 # Vendored pinned upstream shadcn style sheet (byte-exact below its header)
 playground/octane/src/styles/style-nova.css
 **/dist/
+**/.svelte-kit/
 **/dist-active/
 **/build/
 # Cargo build artifacts and Tauri's generated ACL schemas
@@ -158,13 +168,6 @@ packages/resizable-panels/upstream/
 # The .md outputs are already covered above; .cursor/ holds a .mdc with no Prettier parser.
 .cursor/
 
-# TanStack AI's TSRX hook modules and their declaration companions preserve
-# deeply generic inline signatures the TSRX Prettier plugin currently mangles;
-# keep the clean source stable until that formatter bug is fixed.
-packages/tanstack-ai/src/*.tsrx
-packages/tanstack-ai/src/*.tsrx.d.ts
-packages/tanstack-ai/tests/_fixtures/*.tsrx
-
 # TanStack Devtools' TSRX component module and its declaration companion: the
 # TSRX Prettier plugin currently duplicates JSDoc blocks on round-trip. Keep the
 # clean source stable until that formatter bug is fixed.
@@ -195,3 +198,18 @@ benchmarks/lynx-table/mts-block/lepus-root.generated.js
 # Issue-#196 device records and derived model. M2 pins byte-exact SHA-256 inputs,
 # so formatting a checked-in result would invalidate the frozen prediction.
 benchmarks/lynx-table/stages/results/lepus-cost-*.json
+
+# Immutable shadcn sources and React references.
+packages/shadcn/upstream/
+packages/shadcn/tests/differential/base-upstream/
+
+# Immutable React Stately 3.49 source and tests.
+packages/aria/upstream/
+
+# Generated browser build output and Playwright run metadata.
+packages/tanstack-virtual/.browser-dist/
+packages/tanstack-virtual/.browser-results/
+
+# Byte-exact Jotai 3 source and test evidence.
+packages/jotai/upstream/
+packages/jotai/tests/upstream/

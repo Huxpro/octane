@@ -11,10 +11,7 @@
     "integrity": "sha256:921d54033a68692c3528658b6300573743e6a09bb3c316e14cdc513b6bee6c31",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/tanstack-router/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -65,8 +62,8 @@
             },
             {
               "id": "differential:tanstack-router-navigation",
-              "testName": "Link navigation: index \u2192 about \u2192 params route \u2192 back to index",
-              "fullName": "differential: @octanejs/tanstack-router vs real @tanstack/react-router Link navigation: index \u2192 about \u2192 params route \u2192 back to index"
+              "testName": "Link navigation: index → about → params route → back to index",
+              "fullName": "differential: @octanejs/tanstack-router vs real @tanstack/react-router Link navigation: index → about → params route → back to index"
             },
             {
               "id": "differential:tanstack-router-not-found",
@@ -88,7 +85,7 @@
         {
           "path": "packages/tanstack-router/tests/_fixtures/router-diff.tsrx",
           "role": "support",
-          "sha256": "1ea73e640f57317ccdede12dcddac2abaf76010dc20d6889183e1ee39436a937"
+          "sha256": "630eba2115e7c374d904be7366649eec3ea9cdf748a6df9aaeba89659e3c27bf"
         }
       ]
     },
@@ -121,12 +118,12 @@
         {
           "path": "packages/tanstack-router/typetests/public-api.test-d.ts",
           "role": "support",
-          "sha256": "33a073f206813e20b1f896de48bd3e5ff21717bb8bf1b209eff072105896a03b"
+          "sha256": "4b4bc9bb3498ec7f5eba9f281ba564705af3b4344a2581383da7f80a81bb808b"
         },
         {
           "path": "packages/tanstack-router/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "1010237b70446c6adb91d55911a81d9037fde7e4dce533eb7652bbac205bb9eb"
+          "sha256": "22373d341ff7d7c31cd03429ed31d941375519a8511a5dad30dc6e3670fda455"
         }
       ]
     }

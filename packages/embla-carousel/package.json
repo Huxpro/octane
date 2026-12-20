@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/embla-carousel",
-  "version": "0.0.13",
+  "version": "0.0.59",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -30,14 +30,14 @@
   },
   "scripts": {
     "test": "node audit/type-parity.mjs && vitest run --root ../.. --project embla-carousel --project embla-carousel-pristine-utils --project embla-carousel-differential --project embla-carousel-hydration --project embla-carousel-ssr --project embla-carousel-audit --project embla-carousel-browser",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json && tsc --noEmit -p typetests/pristine.tsconfig.json && tsrx-tsc --noEmit -p typetests/tsconfig.json"
+    "typecheck": "octane-tsc -p tsconfig.json && tsc --noEmit -p typetests/pristine.tsconfig.json && octane-tsc -p typetests/tsconfig.json"
   },
   "dependencies": {
     "embla-carousel": "8.6.0",
     "embla-carousel-reactive-utils": "8.6.0"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

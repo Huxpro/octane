@@ -4,6 +4,16 @@ MobX bindings for Octane. The package re-exports the framework-independent
 `mobx` core and implements the `mobx-react-lite` function-component surface with
 Octane hooks.
 
+## Installation
+
+```sh
+npm install @octanejs/mobx mobx
+pnpm add @octanejs/mobx mobx
+```
+
+As in `mobx-react-lite`, `mobx` is a peer dependency, so the binding re-exports
+and observes your application's MobX instance.
+
 ```tsrx
 import { makeAutoObservable, observer } from '@octanejs/mobx';
 

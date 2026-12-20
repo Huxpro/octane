@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { compile } from 'octane/compiler';
+import { parseModule } from '@tsrx/core';
 
 // Module-map coverage for render-plan expressions (the "2C" contract): the
 // positions users hover most — event handlers and text holes — must map from
@@ -110,6 +111,20 @@ function expectMapped(
 	expectMappedIn(SOURCE, code, map, genNeedle, genOffset, srcNeedle, srcOffset);
 }
 
+describe.each(['client', 'server'] as const)('%s module directive source maps', (mode) => {
+	it.each([false, true])(
+		'maps preserved directives to their authored locations (dev=%s)',
+		(dev) => {
+			const source = `/* license */
+"use strong";
+"custom directive";
+export function App() @{ <p>Hello</p> }`;
+			const { code, map } = compile(source, 'Directives.tsrx', { mode, dev });
+			expectMappedIn(source, code, map, '"custom directive"', 0, '"custom directive"');
+		},
+	);
+});
+
 // Attribute values, control-flow call sites, component props, and a hoisted
 // @for key function — coverage across both component interiors and the module
 // frame's generated helpers.
@@ -158,8 +173,33 @@ describe.each([
 		// hole may print parenthesized (string emit) or bare (AST emit).
 		if (code.includes('const _v = (n)')) {
 			expectMapped(code, map, 'const _v = (n)', 'const _v = ('.length, '{n as string}', 1);
-		} else {
+		} else if (code.includes('const _v = n')) {
 			expectMapped(code, map, 'const _v = n', 'const _v = '.length, '{n as string}', 1);
+		} else {
+			// A capability-aware text writer receives the authored value directly,
+			// without a scalar temporary. Check its argument tokens, not an alias.
+			const lines = decodeMappings(map.mappings);
+			const source = positionOf(SOURCE, '{n as string}', 1);
+			let argumentsFound = 0;
+			const visit = (node: any) => {
+				if (!node || typeof node !== 'object') return;
+				if (node.type === 'CallExpression') {
+					for (const argument of node.arguments) {
+						if (argument.type !== 'Identifier' || argument.name !== 'n') continue;
+						argumentsFound++;
+						const { line, column } = argument.loc.start;
+						const segment = lines[line - 1].find((entry) => entry[0] === column);
+						expect(segment?.slice(1)).toEqual([source.line, source.col]);
+					}
+				}
+				for (const [key, value] of Object.entries(node)) {
+					if (key === 'metadata' || key === 'loc' || key === 'parent') continue;
+					if (Array.isArray(value)) value.forEach(visit);
+					else visit(value);
+				}
+			};
+			visit(parseModule(code, 'compiled.js'));
+			expect(argumentsFound).toBeGreaterThan(0);
 		}
 	});
 
@@ -204,6 +244,33 @@ describe.each([
 	});
 });
 
+// JSX in a parameter default is lowered before the body compilers copy the
+// parameters, so a default element maps to the element the author wrote.
+const PARAM_DEFAULT_SOURCE = `export function Card({ label, icon = <aside title={label}>{label}</aside> }: { label: string; icon?: unknown }) @{
+	<p>{icon}</p>
+}
+export function Badge({ mark = <b>{'!'}</b> }: { mark?: unknown }) {
+	return <i>{mark}</i>;
+}
+`;
+
+describe.each([
+	['client', { mode: 'client' as const }],
+	['client dev', { mode: 'client' as const, dev: true }],
+	['server', { mode: 'server' as const }],
+	['server dev', { mode: 'server' as const, dev: true }],
+])('parameter default map coverage — %s', (_label, options) => {
+	it('maps a JSX default to its authored element', () => {
+		const { code, map } = compile(PARAM_DEFAULT_SOURCE, 'ParamDefault.tsrx', options);
+		const at = (needle: string, offset: number, src: string, srcOffset = 0) =>
+			expectMappedIn(PARAM_DEFAULT_SOURCE, code, map, needle, offset, src, srcOffset);
+
+		at('icon = _$', 'icon = '.length, '<aside');
+		at('{ title: label }', '{ title: '.length, 'title={label}', 'title={'.length);
+		at('mark = _$', 'mark = '.length, `<b>{'!'}</b>`);
+	});
+});
+
 describe.each([
 	['server', { mode: 'server' as const }],
 	['server dev', { mode: 'server' as const, dev: true }],
@@ -217,4 +284,13 @@ describe.each([
 		at(`'title:' + props.title`);
 		at(`'count:' + n`);
 	});
+});
+
+it('maps the memo cache check to its own component after compiling another file', () => {
+	const source =
+		"import { useMemo } from 'octane'; export function Label() @{ <span>{useMemo(() => 'ok', [])}</span> }";
+	const options = { inlineHookMemo: true, dev: false };
+	compile('\n' + source, 'First.tsrx', options);
+	const { code, map } = compile(source, 'Second.tsrx', options);
+	expectMappedIn(source, code, map, '__hk === void 0', '__hk === '.length, 'function Label');
 });

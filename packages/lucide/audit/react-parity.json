@@ -11,21 +11,10 @@
     "integrity": "sha256:ecff662abb2131f6c2dcd00ba4cce1f78bdd2495e7d607f6d2f4fcb9b3e4a58d",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/lucide/src"],
-      "include": ["\\.ts$"],
-      "exclude": []
-    },
-    "tests": {
-      "roots": ["packages/lucide/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "source": { "roots": ["packages/lucide/src"], "include": ["\\.ts$"], "exclude": [] },
+    "tests": { "roots": ["packages/lucide/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +27,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -73,7 +62,7 @@
         {
           "path": "packages/lucide/tests/_fixtures/icons.tsrx",
           "role": "support",
-          "sha256": "0d38592e84a8bac96e94697d97db59a1e7984b945e34fab9574870dc5437bd67"
+          "sha256": "537ff60363950f0bcebcee8d17416396c53e5c17f9f8f306a8d143c0df0943b2"
         },
         {
           "path": "packages/lucide/tests/_fixtures/icons-runtime.ts",
@@ -98,7 +87,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

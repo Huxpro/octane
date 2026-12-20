@@ -33,6 +33,7 @@ import ssrThroughput from '../../../benchmarks/baselines/local/ssr-throughput.js
 import streamingSsr from '../../../benchmarks/baselines/local/streaming-ssr.json';
 import svgDashboard from '../../../benchmarks/baselines/local/svg-dashboard.json';
 import todoMvc from '../../../benchmarks/baselines/local/todomvc.json';
+import uibench from '../../../benchmarks/baselines/local/uibench.json';
 import asyncComposition from '../../../benchmarks/baselines/local/async-composition.json';
 import ssrHttp from '../../../benchmarks/baselines/local/ssr-http.json';
 import tanstackStart from '../../../benchmarks/baselines/local/tanstack-start.json';
@@ -82,31 +83,41 @@ export interface BenchCard {
 	iterations: number;
 	/** Value unit: absolute score milliseconds (default), bytes, or ×-vs-Octane ratio. */
 	format?: 'ms' | 'bytes' | 'x' | 'count';
+	/**
+	 * Upper end of a bar, by row `op` then series key. A bar runs from its row
+	 * value to its ceiling: bundle-size charts each fixture's shipped bytes and,
+	 * beyond them, the same application once it uses the framework's whole client
+	 * API, which is where tree-shaking stops paying.
+	 */
+	ceilings?: Record<string, Record<string, number>>;
 }
 
 // ---------------------------------------------------------------------------
 // Series identity — fixed hue per framework, everywhere.
 // Validated set: #ff415a #c98500 #1e93b0 #4bafe7 #7478fb #1baf7a #f57547
-// #9085e9 #e06ec4 (dark, on #2b3138). Every color clears 3:1 contrast on the panel;
+// #9085e9 #e06ec4 #c8d1dc (dark, on #2b3138). Every color clears 3:1 contrast on the panel;
 // the palette keeps at least ΔE 10 across protan/deutan/tritan simulations.
 // Preact and Svelte wear accessible indigo/coral variants of their brand hues.
 // Vue can't wear its brand green — it collapses into Solid's under tritan
 // simulation — so it wears orchid.
 // ---------------------------------------------------------------------------
-// Versions are the pnpm-catalog pins the fixtures actually run.
+// Versions match the recorded benchmark baseline snapshot (benchmarks/baselines/website-refresh.md).
 const FRAMEWORKS: SeriesDef[] = [
 	{ key: 'octane-tsrx', label: 'Octane (.tsrx)', color: '#ff415a' },
 	{ key: 'octane-jsx', label: 'Octane (.tsx)', color: '#c98500' },
 	{ key: 'react', label: 'React 19 + Compiler', color: '#1e93b0' },
 	{ key: 'react-uncompiled', label: 'React 19 (uncompiled control)', color: '#4bafe7' },
 	{ key: 'preact', label: 'Preact 10', color: '#7478fb' },
-	{ key: 'solid', label: 'Solid 2.0 beta', color: '#1baf7a' },
+	{ key: 'solid', label: 'Solid 2.0 RC', color: '#1baf7a' },
 	{ key: 'svelte', label: 'Svelte 5', color: '#f57547' },
-	{ key: 'ripple', label: 'Ripple 0.3', color: '#9085e9' },
-	{ key: 'vue-vapor', label: 'Vue Vapor 3.6 beta', color: '#e06ec4' },
+	{ key: 'ripple', label: 'Ripple 0.4', color: '#9085e9' },
+	{ key: 'vue-vapor', label: 'Vue Vapor 3.6 RC', color: '#e06ec4' },
 	// The weather-app fixtures publish plain `vue` (same 3.6 pin). Color follows
 	// the entity, and the two Vue keys never appear on the same card.
 	{ key: 'vue', label: 'Vue 3.6', color: '#e06ec4' },
+	// Inferno's brand red collapses into Octane's and Svelte's under CVD
+	// simulation, so its field-comparison series wears a neutral blue-gray.
+	{ key: 'inferno', label: 'Inferno 9', color: '#c8d1dc' },
 ];
 
 // Octane-internal variants — ordinal ramp of the brand hue, validated with
@@ -180,6 +191,11 @@ const JS_FRAMEWORK_SHARED_OPS = [
 	'clear',
 ];
 
+const UIBENCH_DIAGNOSTIC_OPS = new Set(['cases', 'elements_largest', 'identity_shared']);
+const UIBENCH_TIMING_OPS = Object.keys((uibench as SuiteBaseline).targets[0].ops).filter(
+	(op) => !UIBENCH_DIAGNOSTIC_OPS.has(op),
+);
+
 // ---------------------------------------------------------------------------
 // Octane vs the field — one card per cross-framework suite.
 // ---------------------------------------------------------------------------
@@ -188,11 +204,19 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		jsFramework,
 		'js-framework',
 		'js-framework',
-		'krausest-style table operations over 1,000 rows — create, replace, partial update, select, swap, remove, clear.',
+		'krausest-style table operations over 1,000 rows — create, replace, partial update, select, swap, remove, clear. Selection and swap scores are per-click averages of warmed batches.',
 		undefined,
 		// Keep only shared timings; insertion/fragment diagnostics in Octane's
 		// baseline are not measured by the reference frameworks.
 		JS_FRAMEWORK_SHARED_OPS,
+	),
+	frameworkCard(
+		uibench,
+		'uibench',
+		'UIbench',
+		'UIbench’s 96-case desktop matrix — table mutations, animation updates, keyed tree reorders and published worst cases. Every target must match semantic signatures and survivor identity before its timings are accepted.',
+		undefined,
+		UIBENCH_TIMING_OPS,
 	),
 	frameworkCard(
 		todoMvc,
@@ -307,7 +331,7 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		jsFrameworkReorder,
 		'js-framework-reorder',
 		'js-framework-reorder',
-		'The keyed-reorder matrix — reverse, shuffle, rotations, prepends and displacements — stressing the keyed reconciler. Ripple’s prepend and insert-mid cells are omitted because their current identity gates fail; invalid timings are never charted.',
+		'The keyed-reorder matrix — reverse, shuffle, rotations, prepends and displacements — stressing the keyed reconciler. Semantic output and surviving row identity are gated before timings are accepted.',
 	),
 	frameworkCard(
 		dbmon,
@@ -337,7 +361,7 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		spaNavigation,
 		'spa-navigation',
 		'spa-navigation',
-		'Full-page client navigation — routed-subtree teardown and mount while the app shell survives, including nested-layout reuse and a 6× CPU-throttled route swap.',
+		'Full-page client navigation — routed-subtree teardown and mount while the app shell survives, including nested-layout reuse and a 6× CPU-throttled route swap. The DOM-census counters in the baseline are diagnostics and stay out of the chart.',
 		{
 			nav_deep: 'deep route swap',
 			nav_teardown: 'deep → nested',
@@ -345,12 +369,15 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 			nav_nested: 'nested route swap',
 			nav_deep_6x: 'deep route swap (6× CPU)',
 		},
+		// The baseline's census ops (nodes/elements/text/comments) are DOM counts,
+		// not timings; averaging them into the geomean scored marker comments as slowdowns.
+		['nav_deep', 'nav_teardown', 'nav_mount', 'nav_nested', 'nav_deep_6x'],
 	),
 	frameworkCard(
 		signalFavoring,
 		'signal-favoring',
 		'signal-favoring',
-		'Deep-tree state bumps at increasing depths — the workload shape signal frameworks are built around.',
+		'Deep-tree counter updates using native reactive primitives. Octane uses its TSRX implementation with component-owned useSignal$ signals and direct text bindings; React and Preact use hooks.',
 	),
 	frameworkCard(
 		portalSwarm,
@@ -391,7 +418,7 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		bundleSize,
 		'bundle-size',
 		'bundle-size',
-		'Production shipped JavaScript bytes with normalized minification — total gzip across the rows, TodoMVC, chat and weather fixtures.',
+		'Production shipped JavaScript bytes from Vite 8 builds with its default (Oxc) minifier, the same settings for every framework — total gzip across the rows, TodoMVC, chat and weather fixtures. The solid bar is what each fixture ships; the lighter extension is the same application once it uses the framework’s whole client API, so a framework that tree-shakes shows a range.',
 		{
 			js_gzip: 'rows total gzip',
 			todo_js_gzip: 'TodoMVC total gzip',
@@ -402,6 +429,41 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		'bytes',
 	),
 ];
+
+// Each fixture's application bytes plus its framework's whole client runtime
+// (`full_fw_gzip`, measured by benchmarks/bundle-size/run.mjs). The runtime is a
+// separate build, so a framework that cannot tree-shake lands within a few
+// hundred bytes of the fixture, either side. Below this ratio of whole runtime
+// to fixture runtime the gap is build noise, not tree-shaking, and the bar
+// stays a single value.
+const MIN_TREE_SHAKING_RATIO = 1.1;
+{
+	const card = FRAMEWORK_CARDS.find((c) => c.id === 'bundle-size')!;
+	const byName = new Map<string, Partial<Record<string, OpStat>>>(
+		bundleSize.targets.map((t) => [t.name, t.ops]),
+	);
+	const prefixes: Record<string, string> = {
+		'rows total gzip': '',
+		'TodoMVC total gzip': 'todo_',
+		'chat total gzip': 'chat_',
+		'weather total gzip': 'weather_',
+	};
+	card.ceilings = {};
+	for (const row of card.rows) {
+		const prefix = prefixes[row.op];
+		const ceiling: Record<string, number> = {};
+		for (const s of card.series) {
+			const ops = byName.get(s.key);
+			const app = ops?.[prefix + 'app_gzip'];
+			const shipped = ops?.[prefix + 'fw_gzip'];
+			const runtime = ops?.full_fw_gzip;
+			if (!app || !shipped || !runtime) continue;
+			if (statValue(runtime) < statValue(shipped) * MIN_TREE_SHAKING_RATIO) continue;
+			ceiling[s.key] = statValue(app) + statValue(runtime);
+		}
+		card.ceilings[row.op] = ceiling;
+	}
+}
 
 // ssr-throughput's cross-framework half: targets are named `scenario/framework`
 // — regroup into rows per scenario with one column per framework.

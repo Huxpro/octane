@@ -1,5 +1,6 @@
 import type { Store, SyncStatus } from '@livestore/livestore';
-import { drainPassiveEffects, flushSync, hydrateRoot } from 'octane';
+import { flushSync, hydrateRoot } from 'octane';
+import { drainPassiveEffects } from 'octane/internal/client';
 import { describe, expect, it, vi } from 'vitest';
 import { act, flushEffects, mount } from '../_helpers';
 import { SyncReader } from '../_fixtures/document-sync.tsrx';
@@ -84,7 +85,7 @@ describe('sync status', () => {
 			},
 		} as unknown as Store<any>;
 		const container = document.createElement('div');
-		container.innerHTML = `<div id="sync">${JSON.stringify(status)}</div>`;
+		container.innerHTML = `<!--3--><div id="sync">${JSON.stringify(status)}</div>`;
 		document.body.appendChild(container);
 		const serverHost = container.querySelector('#sync');
 

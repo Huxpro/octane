@@ -38,14 +38,69 @@ export function CanonicalInputProperties() @{
 	<input
 		id="canonical-input-properties"
 		maxLength={12}
+		minLength={4}
+		enterKeyHint="done"
 		inputMode="numeric"
 		autoCapitalize="none"
 		autoCorrect="off"
 	/>
 }
 
+export function TableCellSpans(props: { span: number }) @{
+	<table>
+		<tbody>
+			<tr>
+				<td id="canonical-static-cell" colSpan={2} rowSpan={3} />
+				<td id="canonical-dynamic-cell" colSpan={props.span} rowSpan={props.span} />
+				<td id="native-static-cell" colspan={2} rowspan={3} />
+				<td id="native-dynamic-cell" colspan={props.span} rowspan={props.span} />
+			</tr>
+		</tbody>
+	</table>
+}
+
 export function CanonicalAliasedProperties() @{
 	<label id="canonical-aliased-properties" htmlFor="canonical-input" tabIndex={-1} />
+}
+
+export function StaticNativeImageProperties() @{
+	<img
+		id="native-image-properties"
+		fetchpriority="low"
+		srcset="/image.svg 1x, /image-large.svg 2x"
+		referrerpolicy="no-referrer"
+		crossorigin="anonymous"
+	/>
+}
+
+export function DynamicNativeImageProperties(props: {
+	fetchpriority: 'high' | 'low';
+	srcset: string;
+	referrerpolicy: 'no-referrer' | 'origin';
+}) @{
+	<img
+		id="native-image-properties"
+		fetchpriority={props.fetchpriority}
+		srcset={props.srcset}
+		referrerpolicy={props.referrerpolicy}
+	/>
+}
+
+export function SpreadImageProperties(props: AttributeProps) @{
+	<img id="native-image-properties" {...props.attributes} />
+}
+
+export function NativeInputProperties() @{
+	<input
+		id="native-input-properties"
+		maxlength="12"
+		minlength="4"
+		tabindex="2"
+		enterkeyhint="done"
+		inputmode="numeric"
+		autocapitalize="none"
+		autocorrect="off"
+	/>
 }
 
 export function NativeLabelFor(props: { target: string }) @{
@@ -113,7 +168,9 @@ export function StaticEmptyObjectData() @{
 }
 
 export function DynamicAnchorHref(props: { value: unknown }) @{
-	<a id="dynamic-anchor-href" href={props.value}>{'valid empty href'}</a>
+	<a id="dynamic-anchor-href" href={props.value}>
+		{'valid empty href'}
+	</a>
 }
 
 export function DynamicObjectData(props: { value: unknown }) @{

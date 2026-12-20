@@ -24,18 +24,23 @@ const REGISTRY_ENTRY_KEYS = new Set([
 	'target',
 	'text',
 	'threadFunctionsModule',
+	'signalsModule',
 	'validation',
 ]);
 const BOUNDARY_ENTRY_KEYS = new Set(['childRenderer', 'ownerRenderer', 'prop', 'server']);
 const VALIDATION_KEYS = new Set([
+	'allowedTags',
 	'forbiddenGlobals',
 	'forbiddenImports',
+	'forbiddenModuleBlocks',
+	'forbiddenRuntimeImports',
 	'hostProps',
 	'textHosts',
 	'textParents',
 ]);
 const HOST_NAME = /^[a-z][A-Za-z0-9_$-]*$/;
 const HOST_PROP_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$:.-]*\*?$/;
+const COMPILED_RULES_BY_CONFIG = new WeakMap();
 
 function configError(message) {
 	return new Error(`octane/compiler/renderers: ${message}`);
@@ -109,6 +114,13 @@ function validateGlobalName(value, path) {
 	return value;
 }
 
+function validateModuleBlockKind(value, path) {
+	if (value !== 'server' && value !== 'worker' && value !== 'sharedWorker') {
+		throw configError(`${path} must be "server", "worker" or "sharedWorker".`);
+	}
+	return value;
+}
+
 function validateHostPropPattern(value, path) {
 	if (typeof value !== 'string' || !HOST_PROP_PATTERN.test(value)) {
 		throw configError(
@@ -148,6 +160,13 @@ function normalizeValidation(value, path) {
 	}
 	assertKnownKeys(value, VALIDATION_KEYS, path);
 	const validation = {};
+	if (value.allowedTags !== undefined) {
+		validation.allowedTags = normalizeValidationList(
+			value.allowedTags,
+			`${path}.allowedTags`,
+			validateHostName,
+		);
+	}
 	if (value.textHosts !== undefined) {
 		validation.textHosts = normalizeValidationList(
 			value.textHosts,
@@ -176,6 +195,20 @@ function normalizeValidation(value, path) {
 			validateModuleId,
 		);
 	}
+	if (value.forbiddenModuleBlocks !== undefined) {
+		validation.forbiddenModuleBlocks = normalizeValidationList(
+			value.forbiddenModuleBlocks,
+			`${path}.forbiddenModuleBlocks`,
+			validateModuleBlockKind,
+		);
+	}
+	if (value.forbiddenRuntimeImports !== undefined) {
+		validation.forbiddenRuntimeImports = normalizeValidationList(
+			value.forbiddenRuntimeImports,
+			`${path}.forbiddenRuntimeImports`,
+			validateGlobalName,
+		);
+	}
 	if (value.hostProps !== undefined) {
 		validation.hostProps = normalizeHostProps(value.hostProps, `${path}.hostProps`);
 	}
@@ -191,6 +224,7 @@ function normalizeRegistryEntry(id, value, path) {
 	let capabilities;
 	let firstScreenEvents;
 	let threadFunctionsModule;
+	let signalsModule;
 	let validation;
 	if (typeof value === 'string') {
 		moduleId = validateModuleId(value, path);
@@ -236,6 +270,10 @@ function normalizeRegistryEntry(id, value, path) {
 		if (value.intrinsics !== undefined) {
 			intrinsics = validateModuleId(value.intrinsics, `${path}.intrinsics`);
 		}
+		if (value.signalsModule !== undefined) {
+			signalsModule = validateModuleId(value.signalsModule, `${path}.signalsModule`);
+			if (target !== 'valdi') throw configError(`${path}.signalsModule is for the Valdi writer.`);
+		}
 		if (value.threadFunctionsModule !== undefined) {
 			threadFunctionsModule = validateModuleId(
 				value.threadFunctionsModule,
@@ -256,6 +294,9 @@ function normalizeRegistryEntry(id, value, path) {
 			);
 		}
 		validation = normalizeValidation(value.validation, `${path}.validation`);
+		if (validation?.forbiddenRuntimeImports && target !== 'valdi') {
+			throw configError(`${path}.validation.forbiddenRuntimeImports requires a Valdi renderer.`);
+		}
 	}
 
 	if (id === DOM_RENDERER_ID) {
@@ -287,6 +328,7 @@ function normalizeRegistryEntry(id, value, path) {
 		capabilities,
 		...(firstScreenEvents === undefined ? {} : { firstScreenEvents }),
 		...(threadFunctionsModule === undefined ? {} : { threadFunctionsModule }),
+		...(signalsModule === undefined ? {} : { signalsModule }),
 		...(validation === undefined ? {} : { validation }),
 	});
 }
@@ -408,21 +450,34 @@ function normalizePattern(value, path) {
 		throw configError(`${path} must not traverse outside the project with "..".`);
 	}
 
-	// Parse now so malformed braces/classes fail during config loading rather
-	// than producing a bundler-specific answer later.
-	for (const expanded of expandBraces(pattern, path)) compileGlob(expanded, path);
-	return pattern;
+	// Compile now so malformed braces/classes fail during config loading rather
+	// than producing a bundler-specific answer later. The compiled expressions
+	// stay private because renderer config is serializable public data.
+	return {
+		pattern,
+		matchers: expandBraces(pattern, path).map((expanded) => compileGlob(expanded, path)),
+	};
 }
 
 function normalizePatternList(value, path, optional = false) {
-	if (value === undefined && optional) return [];
+	if (value === undefined && optional) return { patterns: [], matchers: [] };
 	const input = typeof value === 'string' ? [value] : value;
-	if (optional && Array.isArray(input) && input.length === 0) return [];
+	if (optional && Array.isArray(input) && input.length === 0) {
+		return { patterns: [], matchers: [] };
+	}
 	if (!Array.isArray(input) || input.length === 0) {
 		throw configError(`${path} must be a glob string or a non-empty array of glob strings.`);
 	}
-	const patterns = input.map((pattern, index) => normalizePattern(pattern, `${path}[${index}]`));
-	return [...new Set(patterns)].sort();
+	const matchersByPattern = new Map();
+	for (let index = 0; index < input.length; index++) {
+		const { pattern, matchers } = normalizePattern(input[index], `${path}[${index}]`);
+		matchersByPattern.set(pattern, matchers);
+	}
+	const patterns = [...matchersByPattern.keys()].sort();
+	return {
+		patterns,
+		matchers: patterns.flatMap((pattern) => matchersByPattern.get(pattern)),
+	};
 }
 
 function findClosingBrace(pattern, start, path) {
@@ -536,8 +591,11 @@ function normalizeFilename(filename) {
 	return segments.join('/');
 }
 
-function matchesPattern(filename, pattern, path) {
-	return expandBraces(pattern, path).some((expanded) => compileGlob(expanded, path).test(filename));
+function matchesAny(filename, matchers) {
+	for (const matcher of matchers) {
+		if (matcher.test(filename)) return true;
+	}
+	return false;
 }
 
 function stableSignature(value) {
@@ -607,6 +665,7 @@ export function normalizeRendererConfig(input = {}) {
 	if (!Array.isArray(rawRules)) {
 		throw configError('compiler.renderers.rules must be an array.');
 	}
+	const compiledRules = [];
 	const rules = rawRules.map((rawRule, index) => {
 		const path = `compiler.renderers.rules[${index}]`;
 		if (!isRecord(rawRule)) throw configError(`${path} must be an object.`);
@@ -617,10 +676,18 @@ export function normalizeRendererConfig(input = {}) {
 				`${path}.renderer references unknown renderer ${JSON.stringify(renderer)}.`,
 			);
 		}
+		const include = normalizePatternList(rawRule.include, `${path}.include`);
+		const exclude = normalizePatternList(rawRule.exclude, `${path}.exclude`, true);
+		compiledRules.push(
+			Object.freeze({
+				include: Object.freeze(include.matchers),
+				exclude: Object.freeze(exclude.matchers),
+			}),
+		);
 		return Object.freeze({
 			renderer,
-			include: Object.freeze(normalizePatternList(rawRule.include, `${path}.include`)),
-			exclude: Object.freeze(normalizePatternList(rawRule.exclude, `${path}.exclude`, true)),
+			include: Object.freeze(include.patterns),
+			exclude: Object.freeze(exclude.patterns),
 		});
 	});
 
@@ -638,6 +705,7 @@ export function normalizeRendererConfig(input = {}) {
 					capabilities,
 					firstScreenEvents,
 					threadFunctionsModule,
+					signalsModule,
 					validation,
 				},
 			]) => [
@@ -651,6 +719,7 @@ export function normalizeRendererConfig(input = {}) {
 				firstScreenEvents ?? null,
 				threadFunctionsModule ?? null,
 				validation ?? null,
+				...(signalsModule === undefined ? [] : [signalsModule]),
 			],
 		),
 		rules: rules.map(({ renderer, include, exclude }) => [renderer, include, exclude]),
@@ -667,13 +736,15 @@ export function normalizeRendererConfig(input = {}) {
 			),
 		),
 	});
-	return Object.freeze({
+	const normalized = Object.freeze({
 		default: defaultRenderer,
 		registry: Object.freeze(registry),
 		rules: Object.freeze(rules),
 		boundaries,
 		signature,
 	});
+	COMPILED_RULES_BY_CONFIG.set(normalized, Object.freeze(compiledRules));
+	return normalized;
 }
 
 /**
@@ -685,16 +756,20 @@ export function normalizeRendererConfig(input = {}) {
  * @param {string} filename Canonical module ID (for example `/src/App.tsrx`)
  */
 export function resolveRendererForFile(config, filename) {
-	const normalized = normalizeRendererConfig(config);
+	let normalized = config;
+	let compiledRules = COMPILED_RULES_BY_CONFIG.get(config);
+	if (compiledRules === undefined) {
+		normalized = normalizeRendererConfig(config);
+		compiledRules = COMPILED_RULES_BY_CONFIG.get(normalized);
+	}
 	const normalizedFilename = normalizeFilename(filename);
 	let id = normalized.default;
 
 	for (let index = 0; index < normalized.rules.length; index++) {
 		const rule = normalized.rules[index];
-		const path = `compiler.renderers.rules[${index}]`;
-		if (!rule.include.some((pattern) => matchesPattern(normalizedFilename, pattern, path)))
-			continue;
-		if (rule.exclude.some((pattern) => matchesPattern(normalizedFilename, pattern, path))) continue;
+		const matchers = compiledRules[index];
+		if (!matchesAny(normalizedFilename, matchers.include)) continue;
+		if (matchesAny(normalizedFilename, matchers.exclude)) continue;
 		id = rule.renderer;
 		break;
 	}

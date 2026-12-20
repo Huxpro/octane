@@ -1,11 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-// Octane is alpha (0.x): release changesets must stay on the `patch` track.
-// This guard fails the release if any changeset declares a `major` or `minor`
-// bump, so a stray bump type can't slip through `changeset version`.
+// Octane is beta (0.x): patch and minor releases are allowed for every package.
+// A major bump is reserved for 1.0.
 const CHANGESET_DIR = path.resolve('.changeset');
-const DISALLOWED_BUMPS = new Set(['major', 'minor']);
 
 function parse_frontmatter(content) {
 	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -36,7 +34,7 @@ for (const entry of entries) {
 
 	for (const [index, line] of frontmatter.split(/\r?\n/).entries()) {
 		const changeset = parse_changeset_line(line);
-		if (changeset && DISALLOWED_BUMPS.has(changeset.bump)) {
+		if (changeset?.bump === 'major') {
 			offenders.push({
 				file: path.relative(process.cwd(), file_path),
 				line: index + 2,
@@ -47,8 +45,8 @@ for (const entry of entries) {
 }
 
 if (offenders.length > 0) {
-	console.error('Changeset bump types "major" and "minor" are not allowed in this repo.');
-	console.error('Use "patch" for release changesets.');
+	console.error('"major" changesets are not allowed before Octane 1.0.');
+	console.error('Use "patch" or "minor" for release changesets.');
 	console.error('');
 	for (const offender of offenders) {
 		console.error(`- ${offender.file}:${offender.line} ${offender.package_name}: ${offender.bump}`);

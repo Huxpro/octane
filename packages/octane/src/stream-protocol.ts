@@ -1,56 +1,96 @@
 /**
  * Tiny client/server streaming protocol subset shared with the lightweight
- * pre-root hydration event capture. Keep this module dependency-free: loading
+ * pre-root hydration event capture. Keep this graph renderer-free: loading
  * interaction capture before the main runtime must not initialize DOM tables.
  */
+import {
+	HYDRATION_FOR_EMPTY,
+	HYDRATION_FOR_ITEMS,
+	HYDRATION_FOR_PREFIX,
+	HYDRATION_START,
+	isRangeClose,
+	isRangeOpen,
+} from './hydration-protocol.js';
 
 /** Sentinel <template> attribute marking a pending streamed boundary. */
 export const STREAM_BOUNDARY_ATTR = 'data-oct-b';
 
+/**
+ * The property a hydrated client sets on a pending streamed boundary's open
+ * comment. The stream's swap (`$OCTRC`) or error (`$OCTRX`) calls it, as
+ * React's `$RC` calls a dehydrated boundary's `_reactRetry`, so the boundary
+ * retries its hydration.
+ */
+export const STREAM_RETRY_PROP = '_octR';
+
+/** Renderer-owned JSON script carrying resolved SSR Suspense values. */
+export const SUSPENSE_SCRIPT_ATTR = 'data-octane-suspense';
+
+/** Renderer-owned executable/data scripts emitted by the streaming protocol. */
+export const STREAM_SCRIPT_ATTR = 'data-octane-stream';
+
 /** Render-unique token stamped on deferred-hydration owners in a streamed shell. */
 export const HYDRATE_STREAM_TOKEN_ATTR = 'data-octane-stream-token';
 
-function hydrationMarkerMultiplicity(data: string, open: boolean): number {
-	const marker = open ? '[' : ']';
-	if (data === marker) return 1;
-	if (open && (data === '[f0' || data === '[f1')) return 1;
-	if (data.length < 2 || data.charCodeAt(0) !== marker.charCodeAt(0)) return 0;
-	const first = data.charCodeAt(1);
-	if (first < 49 || first > 57) return 0;
-	let value = first - 48;
-	for (let i = 2; i < data.length; i++) {
-		const digit = data.charCodeAt(i) - 48;
-		if (digit < 0 || digit > 9) return 0;
-		value = value * 10 + digit;
-		if (!Number.isSafeInteger(value)) return 0;
-	}
-	return value >= 2 ? value : 0;
-}
-
-function isHydrationOpen(node: Node | null): node is Comment {
-	return (
-		node !== null &&
-		node.nodeType === 8 &&
-		hydrationMarkerMultiplicity((node as Comment).data, true) !== 0
-	);
+/** Whether `node` is a comment that opens a hydration range. */
+export function isBlockOpen(node: Node | null): node is Comment {
+	return node !== null && node.nodeType === 8 && isRangeOpen((node as Comment).data);
 }
 
 /** Find a physical hydration range's close without trusting malformed comment input. */
 export function rendererRangeClose(open: Node | null): Comment | null {
-	if (!isHydrationOpen(open)) return null;
+	if (!isBlockOpen(open)) return null;
 	let depth = 0;
 	let node = open.nextSibling;
 	while (node !== null) {
 		if (node.nodeType === 8) {
 			const data = (node as Comment).data;
-			if (hydrationMarkerMultiplicity(data, true) !== 0) {
+			if (isRangeOpen(data)) {
 				depth++;
-			} else if (hydrationMarkerMultiplicity(data, false) !== 0) {
+			} else if (isRangeClose(data)) {
 				if (depth === 0) return node as Comment;
 				depth--;
 			}
 		}
 		node = node.nextSibling;
+	}
+	return null;
+}
+
+/** Existing physical list boundary and marker values for an owned SSR host. */
+export interface HydrationListRange {
+	readonly start: Comment;
+	readonly end: Comment;
+	readonly emptyMarker: string;
+	readonly itemsMarker: string;
+}
+
+/** Resolve a leading list without searching later content or granting ownership. */
+export function getLeadingHydrationListRange(host: Element): HydrationListRange | null {
+	let start = host.firstChild;
+	let enclosingEnd: Comment | null = null;
+	while (start !== null && start.nodeType === 8) {
+		const data = (start as Comment).data;
+		const list = data.startsWith(HYDRATION_FOR_PREFIX) && isRangeOpen(data);
+		if (!list && data !== HYDRATION_START) return null;
+		const end = rendererRangeClose(start);
+		// All ranges are direct host children; an inner close must precede its wrapper's close.
+		if (
+			end === null ||
+			(enclosingEnd !== null && (end.compareDocumentPosition(enclosingEnd) & 4) === 0)
+		)
+			return null;
+		if (list) {
+			const suffix = data.slice(HYDRATION_FOR_EMPTY.length);
+			return {
+				start: start as Comment,
+				end,
+				emptyMarker: HYDRATION_FOR_EMPTY + suffix,
+				itemsMarker: HYDRATION_FOR_ITEMS + suffix,
+			};
+		}
+		enclosingEnd = end;
+		start = start.nextSibling;
 	}
 	return null;
 }
@@ -85,5 +125,5 @@ export function isRendererStreamBoundaryTemplate(
 	const token = streamTokenFromBoundaryId(id);
 	if (token === null || (expectedToken !== undefined && token !== expectedToken)) return false;
 	const open = node.previousSibling;
-	return isHydrationOpen(open) && open.nextSibling === node && rendererRangeClose(open) !== null;
+	return isBlockOpen(open) && open.nextSibling === node && rendererRangeClose(open) !== null;
 }

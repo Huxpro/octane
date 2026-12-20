@@ -27,7 +27,9 @@ export function Comment({ id, depth }: { id: number; depth: number }) @{
 				params={{ id: data.by ?? '' }}
 				data-testid="user-link"
 				{...stylex.props(styles.metaLink)}
-			>{data.by as string}</Link>
+			>
+				{data.by as string}
+			</Link>
 			{' ' + relativeTime(data.time)}
 		</div>
 		<div
@@ -40,7 +42,7 @@ export function Comment({ id, depth }: { id: number; depth: number }) @{
 					<Comment id={kid} depth={depth + 1} />
 				} @pending {
 					<div {...stylex.props(styles.comment)}>{'…'}</div>
-				};
+				}
 			}
 		}
 	</div>

@@ -4,7 +4,7 @@
 // never needs to set anything.
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, waitFor, cleanup } from '@octanejs/testing-library';
-import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router';
+import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router/compiled';
 import { getRouter } from '../src/router.ts';
 import { DEFAULT_TITLE } from '../src/hooks/use-title.ts';
 
@@ -28,6 +28,10 @@ describe('page titles', () => {
 
 		await renderRoute('/docs/differences-from-react');
 		await waitFor(() => expect(document.title).toBe('Octane — Differences from React'));
+		cleanup();
+
+		await renderRoute('/docs/bindings');
+		await waitFor(() => expect(document.title).toBe('Octane — Integrations and bindings'));
 		cleanup();
 
 		// /docs renders the default document, and titles itself after it.

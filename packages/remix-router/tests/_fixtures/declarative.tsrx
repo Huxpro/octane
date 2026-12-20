@@ -1,4 +1,4 @@
-import { useState } from 'octane';
+import { createElement, useState, type OctaneNode } from 'octane';
 import {
 	Link,
 	MemoryRouter,
@@ -17,9 +17,15 @@ import {
 function Layout() @{
 	<div>
 		<nav>
-			<Link class="nav-home" to="/">Home</Link>
-			<Link class="nav-about" to="/about">About</Link>
-			<Link class="nav-user" to="/users/7">User</Link>
+			<Link class="nav-home" to="/">
+				Home
+			</Link>
+			<Link class="nav-about" to="/about">
+				About
+			</Link>
+			<Link class="nav-user" to="/users/7">
+				User
+			</Link>
 		</nav>
 		<main>
 			<Outlet />
@@ -78,7 +84,9 @@ export function NavigateApp() @{
 export function ConditionalApp() @{
 	const [showExtra, setShowExtra] = useState(false);
 	<div>
-		<button id="add-route" onClick={() => setShowExtra(true)}>add</button>
+		<button id="add-route" onClick={() => setShowExtra(true)}>
+			add
+		</button>
 		<MemoryRouter initialEntries={['/extra']}>
 			<Routes>
 				<Route path="/" element={<Home />} />
@@ -89,4 +97,21 @@ export function ConditionalApp() @{
 			</Routes>
 		</MemoryRouter>
 	</div>
+}
+
+function SwitchingRoutes(props: { descriptor: boolean; children?: OctaneNode }) @{
+	const children = props.descriptor
+		? createElement(Route, { path: 'nested', element: createElement('h1', null, 'Descriptor') })
+		: props.children;
+	<Routes>
+		<Route path="/" children={children} />
+	</Routes>
+}
+
+export function SwitchingChildrenApp(props: { descriptor: boolean }) @{
+	<MemoryRouter initialEntries={['/nested']}>
+		<SwitchingRoutes descriptor={props.descriptor}>
+			<Route path="nested" element={<h1>Block</h1>} />
+		</SwitchingRoutes>
+	</MemoryRouter>
 }

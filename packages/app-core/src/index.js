@@ -2,6 +2,7 @@ export { DEFAULT_OUTDIR, ENTRY_FILENAME, OCTANE_NONCE_STATE_KEY } from './consta
 export { defineConfig, resolveOctaneConfig } from './config.js';
 export {
 	RenderRoute,
+	RouterRoute,
 	ServerRoute,
 	createRouter,
 	get_component_export,
@@ -17,5 +18,12 @@ export {
 	runMiddlewareChain,
 } from './middleware.js';
 export { handleRpcRequest } from './server/rpc.js';
-export { getRequestContext, tryGetRequestContext } from './server/request-context.js';
+export {
+	getRequestContext,
+	tryGetRequestContext,
+	setRequestContextSource,
+} from './server/request-context.js';
+export { runServerRequest } from './server/signal-owners.js';
+export { createServerCallHost } from './server/server-calls.js';
 export { createRpcRegistry } from './server/rpc-registry.js';
+export { routeSeed } from './seeds.js';

@@ -8,8 +8,38 @@ import {
 	validateUpstreamLock,
 	verifyPristineTree,
 } from '../react-port/materialize-lib.mjs';
+import { checkAdaptedTree } from '../react-port/materialize.mjs';
+import {
+	assertBindingSurfacePolicy,
+	assertUpstreamLockScope,
+	requiresUpstreamEvidence,
+} from '../binding-surface-policy.mjs';
 
 const MATERIALIZE_CLI = 'scripts/react-port/materialize.mjs';
+
+/** Test annotations may rely on patch provenance only after complete regeneration. */
+export function verifyMaterializedAdaptedEvidence(root, packagePath, provenance) {
+	if (!/^packages\/[a-z0-9][a-z0-9-]*$/.test(packagePath)) {
+		throw new Error('materializedTests must name one repository package');
+	}
+	verifyMaterializedUpstreamEvidence(root, packagePath);
+	const packageRoot = resolve(root, packagePath);
+	const policy = assertBindingSurfacePolicy(packageRoot);
+	if (!requiresUpstreamEvidence(policy)) return new Set();
+	const lock = validateUpstreamLock(
+		JSON.parse(readFileSync(join(packageRoot, UPSTREAM_LOCK_RELATIVE_PATH), 'utf8')),
+	);
+	if (!requiresUpstreamEvidence(policy, lock.identity.packageName)) return new Set();
+	if (
+		lock.identity.version !== provenance.version ||
+		lock.identity.commit !== provenance.commit ||
+		`https://github.com/${lock.identity.repository.owner}/${lock.identity.repository.repo}.git` !==
+			provenance.repo
+	) {
+		throw new Error(`${packagePath}: materialized test pin differs from manifest provenance`);
+	}
+	return new Set(checkAdaptedTree(lock, packageRoot).map((file) => `${packagePath}/${file}`));
+}
 
 /**
  * Packages whose upstream evidence is pinned by audit/upstream.lock.json and
@@ -21,6 +51,14 @@ export function discoverMaterializedUpstreamPackages(root) {
 		.filter((entry) => entry.isDirectory())
 		.map((entry) => `packages/${entry.name}`)
 		.filter((packagePath) => existsSync(resolve(root, packagePath, UPSTREAM_LOCK_RELATIVE_PATH)))
+		.filter((packagePath) => {
+			const packageRoot = resolve(root, packagePath);
+			const lock = JSON.parse(readFileSync(join(packageRoot, UPSTREAM_LOCK_RELATIVE_PATH), 'utf8'));
+			const policy = assertBindingSurfacePolicy(packageRoot);
+			if (!requiresUpstreamEvidence(policy, lock.identity?.packageName)) return false;
+			assertUpstreamLockScope(policy, lock);
+			return true;
+		})
 		.sort();
 }
 
@@ -56,9 +94,13 @@ export function materializeUpstreamEvidence(
  */
 export function verifyMaterializedUpstreamEvidence(root, packagePath) {
 	const packageRoot = resolve(root, packagePath);
+	const policy = assertBindingSurfacePolicy(packageRoot);
+	if (!requiresUpstreamEvidence(policy)) return { required: false };
 	const lock = validateUpstreamLock(
 		JSON.parse(readFileSync(join(packageRoot, UPSTREAM_LOCK_RELATIVE_PATH), 'utf8')),
 	);
+	if (!requiresUpstreamEvidence(policy, lock.identity.packageName)) return { required: false };
+	assertUpstreamLockScope(policy, lock);
 	const attribution = join(packageRoot, 'LICENSE.upstream');
 	const captured = lock.license.evidence ?? [];
 	if (captured.length > 0) {

@@ -1,20 +1,17 @@
 {
-  "$schema": "../../hook-form/audit/react-parity.schema.json",
   "schemaVersion": 1,
+  "materializedTests": "packages/base-ui",
   "provenance": {
     "repo": "https://github.com/mui/base-ui.git",
-    "version": "1.6.0",
-    "commit": "b34551d644f2e58ebf8fc1050d949f6654ceca6c",
+    "version": "1.8.0",
+    "commit": "47b40521eab921c2756bf9bdb0b0f07fbfdb8c8c",
     "sourceRoot": "packages/react/src",
     "testRoot": "packages/react/src; packages/react/test",
     "license": "MIT",
-    "integrity": "sha256:583e60023a77fed45caf8a2f980813e8a75e2f2a97f59c30380d2234cc3e0423",
-    "verification": "recorded-unverified"
+    "integrity": "sha256:699d86811d03011bd2b1f8eba6f8945b1c9912a635ddda6b31edcdd6e5d2cf7b",
+    "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/base-ui/src"],
@@ -23,14 +20,14 @@
     },
     "tests": {
       "roots": ["packages/base-ui/tests/upstream"],
-      "include": ["\\.(?:test|spec)\\.(?:[cm]?[jt]s|[jt]sx|tsrx)$"],
+      "include": ["\\.test\\.(?:[cm]?[jt]s|[jt]sx|tsrx)$"],
       "exclude": []
     }
   },
   "adaptedRuntimeSummary": {
-    "inventoryEntries": 49,
-    "uniqueIdentities": 49,
-    "duplicateEntriesWithinLanes": 0,
+    "inventoryEntries": 7757,
+    "uniqueIdentities": 7355,
+    "duplicateEntriesWithinLanes": 402,
     "identitiesSharedAcrossLanes": 0
   },
   "environments": {
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -51,7 +48,7 @@
       "environment": "workspace-node",
       "project": "base-ui-differential",
       "evidenceOrigin": "repo-authored",
-      "notes": "Runs every collected same-fixture Base UI differential test and rejects inventory drift.",
+      "notes": "Runs the complete same-fixture differential suite and rejects test identity drift.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/base-ui/audit/differential-runtime.json"
@@ -60,17 +57,32 @@
         {
           "path": "packages/base-ui/audit/differential-runtime.json",
           "role": "support",
-          "sha256": "ecbc083e683b7260cf19b815498ae8bee20dce742cf47536eb6a87405bf80505"
+          "sha256": "eab00ab07ef3fe7174a8743f65c8dc79ad26c29d12086c4de88cef4b10fa2799"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
         },
         {
           "path": "packages/base-ui/scripts/build-runtime-inventories.mjs",
           "role": "support",
-          "sha256": "bf3265b3fe5b5a48b2451cb8458e5e6554c42183478e3c78f91f58f2bbf03cdf"
+          "sha256": "9e114fdedab484b91a0ff7593ce0d43fe58f9d0f4007adee1ec90a7a1270d501"
+        },
+        {
+          "path": "scripts/react-parity/collect-vitest-tests.mjs",
+          "role": "support",
+          "sha256": "8098b81da15a053907212fba4a11f478a2af63d211c171a2588e1417f7aedb16"
+        },
+        {
+          "path": "packages/base-ui/audit/runtime-skip-policy.json",
+          "role": "support",
+          "sha256": "5901b513679395f5f7e134f96aa7c714f04e6ca8e9f308832f124d6099e35bc9"
         },
         {
           "path": "packages/base-ui/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "60eb88b4cc54c7bbd45b8ac365f8b5283cd5e304462efa64f0235fa6afced121",
+          "sha256": "ebb7dfcf12f89e643188bf31abd768cefb945990adfc0e0b51bba5b7747dd17c",
           "cases": [
             {
               "id": "differential:base-ui-render-element",
@@ -79,8 +91,8 @@
             },
             {
               "id": "differential:base-ui-switch-native-input",
-              "testName": "Switch: uncontrolled \u2014 click toggles aria-checked + data-checked (native input adaptation)",
-              "fullName": "differential: @octanejs/base-ui vs real Base UI on React Switch: uncontrolled \u2014 click toggles aria-checked + data-checked (native input adaptation)"
+              "testName": "Switch: uncontrolled — click toggles aria-checked + data-checked (native input adaptation)",
+              "fullName": "differential: @octanejs/base-ui vs real Base UI on React Switch: uncontrolled — click toggles aria-checked + data-checked (native input adaptation)"
             },
             {
               "id": "differential:base-ui-number-field",
@@ -122,7 +134,77 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "a82fcab35bfba210ba74dacfcdbf4e24f5fa6decc9ba510b2d4bc017ef7de407"
+          "sha256": "95a7e6e4804dc547e320946158bf6874789789e4ab0a3e1ee8e75a20cf8c3079"
+        }
+      ]
+    },
+    {
+      "id": "base-ui-pristine-upstream-full-suite",
+      "type": "pristine-upstream",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "base-ui-pristine",
+      "evidenceOrigin": "upstream-suite",
+      "notes": "Requires 7775 passes in the pinned React unit environment. The same report must contain exactly 1317 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "execution": {
+        "kind": "vitest-full",
+        "inventory": "packages/base-ui/audit/pristine-runtime.json"
+      },
+      "files": [
+        {
+          "path": "packages/base-ui/audit/pristine-runtime.json",
+          "role": "support",
+          "sha256": "6558b01da4f3b1246a21ec27bf51f10cd699f36d21767a6b69bafcbe56e64c10"
+        },
+        {
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/audit/provenance.json",
+          "role": "support",
+          "sha256": "70f35f2c770c4ef482ef7439db0d87ae28598d38e9a401abe149a7b0cd8fa38c"
+        },
+        {
+          "path": "packages/base-ui/audit/parity-policy.json",
+          "role": "support",
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-runtime-inventories.mjs",
+          "role": "support",
+          "sha256": "9e114fdedab484b91a0ff7593ce0d43fe58f9d0f4007adee1ec90a7a1270d501"
+        },
+        {
+          "path": "scripts/react-parity/collect-vitest-tests.mjs",
+          "role": "support",
+          "sha256": "8098b81da15a053907212fba4a11f478a2af63d211c171a2588e1417f7aedb16"
+        },
+        {
+          "path": "packages/base-ui/audit/runtime-skip-policy.json",
+          "role": "support",
+          "sha256": "5901b513679395f5f7e134f96aa7c714f04e6ca8e9f308832f124d6099e35bc9"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-hook-order.ts",
+          "role": "support",
+          "sha256": "4cb606846eb6acaf140f496acf036ccea995c171a845cea3741932c03507c828"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.pristine.config.ts",
+          "role": "support",
+          "sha256": "107a8e432261e28c71f381ab3a3a25db698f8537a52db4db07c04bb25e075e44"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-pristine-config.mjs",
+          "role": "support",
+          "sha256": "e6cafdcd80742966b95733b2a786eb91b4d1907ef7f8f8a602f06ef36c18432c"
         }
       ]
     },
@@ -131,62 +213,340 @@
       "type": "adapted-octane",
       "oracle": "required",
       "environment": "workspace-node",
-      "project": "base-ui-upstream-adapted",
+      "project": "base-ui-adapted",
       "evidenceOrigin": "upstream-suite",
-      "notes": "Runs every collected adapted Accordion, Collapsible, and Tabs identity (currently 49 selected cases) and rejects inventory drift. This is not the full pinned upstream suite.",
+      "notes": "Requires 7757 passes in the adapted Octane unit environment. The same report must contain exactly 1335 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/base-ui/audit/adapted-runtime.json"
       },
       "files": [
         {
-          "path": "packages/base-ui/audit/upstream.lock.json",
-          "role": "support",
-          "sha256": "82937a5512e6a5520261f1604eb30f8830a0385fb65a021e28157b16dd4d758f"
-        },
-        {
           "path": "packages/base-ui/audit/adapted-runtime.json",
           "role": "support",
-          "sha256": "44f227cee8df2ed4d681caa04ea92c86c0346cb789f326296ee820bea8908027"
+          "sha256": "fd022b1a291fde6ccdbe17557b2d6397d10bddb9582f29501ff4624c0fcf1cec"
+        },
+        {
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/audit/provenance.json",
+          "role": "support",
+          "sha256": "70f35f2c770c4ef482ef7439db0d87ae28598d38e9a401abe149a7b0cd8fa38c"
+        },
+        {
+          "path": "packages/base-ui/audit/parity-policy.json",
+          "role": "support",
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
         },
         {
           "path": "packages/base-ui/scripts/build-runtime-inventories.mjs",
           "role": "support",
-          "sha256": "bf3265b3fe5b5a48b2451cb8458e5e6554c42183478e3c78f91f58f2bbf03cdf"
+          "sha256": "9e114fdedab484b91a0ff7593ce0d43fe58f9d0f4007adee1ec90a7a1270d501"
         },
         {
-          "path": "packages/base-ui/tests/upstream/accordion.test.ts",
+          "path": "scripts/react-parity/collect-vitest-tests.mjs",
+          "role": "support",
+          "sha256": "8098b81da15a053907212fba4a11f478a2af63d211c171a2588e1417f7aedb16"
+        },
+        {
+          "path": "packages/base-ui/audit/runtime-skip-policy.json",
+          "role": "support",
+          "sha256": "5901b513679395f5f7e134f96aa7c714f04e6ca8e9f308832f124d6099e35bc9"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-hook-order.ts",
+          "role": "support",
+          "sha256": "4cb606846eb6acaf140f496acf036ccea995c171a845cea3741932c03507c828"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.config.ts",
+          "role": "support",
+          "sha256": "3bdfcedc6b81a979ddcb9121b18e8044e590acd85cdcd7af90a62c10143dc76a"
+        },
+        {
+          "path": "packages/base-ui/tests/support/renderer.ts",
+          "role": "support",
+          "sha256": "4d8abde6fbd737a8042303c240130a4135cbc458b86aa58a6c37831967c875cb"
+        },
+        {
+          "path": "packages/base-ui/tests/support/test-utils.ts",
+          "role": "support",
+          "sha256": "303ea54d720a8a0ead111e595c07b09a08e153b2adc5a0b62b7b692a8612adaf"
+        }
+      ]
+    },
+    {
+      "id": "base-ui-pristine-browser-upstream-full-suite",
+      "type": "browser",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "base-ui-pristine-browser",
+      "notes": "Requires 8726 passes in the pinned React Chromium environment. The same report must contain exactly 380 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "execution": {
+        "kind": "vitest-full",
+        "inventory": "packages/base-ui/audit/pristine-browser-runtime.json",
+        "fileParallelism": false
+      },
+      "files": [
+        {
+          "path": "packages/base-ui/audit/pristine-browser-runtime.json",
+          "role": "support",
+          "sha256": "54686f568f704da39d8e8c43161ea4b428f0e4540f4be1bb989e1a958c863914"
+        },
+        {
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/audit/provenance.json",
+          "role": "support",
+          "sha256": "70f35f2c770c4ef482ef7439db0d87ae28598d38e9a401abe149a7b0cd8fa38c"
+        },
+        {
+          "path": "packages/base-ui/audit/parity-policy.json",
+          "role": "support",
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-runtime-inventories.mjs",
+          "role": "support",
+          "sha256": "9e114fdedab484b91a0ff7593ce0d43fe58f9d0f4007adee1ec90a7a1270d501"
+        },
+        {
+          "path": "scripts/react-parity/collect-vitest-tests.mjs",
+          "role": "support",
+          "sha256": "8098b81da15a053907212fba4a11f478a2af63d211c171a2588e1417f7aedb16"
+        },
+        {
+          "path": "packages/base-ui/audit/browser-runtime-skip-policy.json",
+          "role": "support",
+          "sha256": "0171c3e92181c0d45f4facc214630af8f5d2d68c0a1eb4371ee8bd36a4545fff"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-hook-order.ts",
+          "role": "support",
+          "sha256": "4cb606846eb6acaf140f496acf036ccea995c171a845cea3741932c03507c828"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.pristine.config.ts",
+          "role": "support",
+          "sha256": "107a8e432261e28c71f381ab3a3a25db698f8537a52db4db07c04bb25e075e44"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.pristine.browser.config.ts",
+          "role": "support",
+          "sha256": "70d88078b10d12c9d128488be3e730d6abcfd0c69ce9eab60868042879574215"
+        },
+        {
+          "path": "patches/@vitest__browser@4.1.10.patch",
+          "role": "support",
+          "sha256": "d32609637593fc211ed808df6fbea6cb1da80adb049c0b0752bda8e1586d0ae0"
+        },
+        {
+          "path": "patches/@vitest__browser-playwright@4.1.10.patch",
+          "role": "support",
+          "sha256": "1957634122dfa6f4790b66e73a42343637af36d3fb182eb25e07fa261dbc27dd"
+        },
+        {
+          "path": "patches/@vitest__mocker@4.1.10.patch",
+          "role": "support",
+          "sha256": "538740e541a5a8ef50611b521995775cac3031548f696745eb4b90a7bd659ca4"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-pristine-config.mjs",
+          "role": "support",
+          "sha256": "e6cafdcd80742966b95733b2a786eb91b4d1907ef7f8f8a602f06ef36c18432c"
+        }
+      ]
+    },
+    {
+      "id": "base-ui-adapted-browser-upstream-full-suite",
+      "type": "browser",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "base-ui-adapted-browser",
+      "notes": "Requires 8708 passes in the adapted Octane Chromium environment. The same report must contain exactly 398 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "execution": {
+        "kind": "vitest-full",
+        "inventory": "packages/base-ui/audit/adapted-browser-runtime.json",
+        "fileParallelism": false
+      },
+      "files": [
+        {
+          "path": "packages/base-ui/audit/adapted-browser-runtime.json",
+          "role": "support",
+          "sha256": "b36e2bd286b935c3543466db4f280fad7bfde93f76c3bad64320fa78bcc4e23a"
+        },
+        {
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/audit/provenance.json",
+          "role": "support",
+          "sha256": "70f35f2c770c4ef482ef7439db0d87ae28598d38e9a401abe149a7b0cd8fa38c"
+        },
+        {
+          "path": "packages/base-ui/audit/parity-policy.json",
+          "role": "support",
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-runtime-inventories.mjs",
+          "role": "support",
+          "sha256": "9e114fdedab484b91a0ff7593ce0d43fe58f9d0f4007adee1ec90a7a1270d501"
+        },
+        {
+          "path": "scripts/react-parity/collect-vitest-tests.mjs",
+          "role": "support",
+          "sha256": "8098b81da15a053907212fba4a11f478a2af63d211c171a2588e1417f7aedb16"
+        },
+        {
+          "path": "packages/base-ui/audit/browser-runtime-skip-policy.json",
+          "role": "support",
+          "sha256": "0171c3e92181c0d45f4facc214630af8f5d2d68c0a1eb4371ee8bd36a4545fff"
+        },
+        {
+          "path": "scripts/react-parity/base-ui-hook-order.ts",
+          "role": "support",
+          "sha256": "4cb606846eb6acaf140f496acf036ccea995c171a845cea3741932c03507c828"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.config.ts",
+          "role": "support",
+          "sha256": "3bdfcedc6b81a979ddcb9121b18e8044e590acd85cdcd7af90a62c10143dc76a"
+        },
+        {
+          "path": "packages/base-ui/tests/vitest.browser.config.ts",
+          "role": "support",
+          "sha256": "85efaa605c51c67de96730b839e8ed66e1feb2efb432da5f2b4adfb2cbf4e33f"
+        },
+        {
+          "path": "patches/@vitest__browser@4.1.10.patch",
+          "role": "support",
+          "sha256": "d32609637593fc211ed808df6fbea6cb1da80adb049c0b0752bda8e1586d0ae0"
+        },
+        {
+          "path": "patches/@vitest__browser-playwright@4.1.10.patch",
+          "role": "support",
+          "sha256": "1957634122dfa6f4790b66e73a42343637af36d3fb182eb25e07fa261dbc27dd"
+        },
+        {
+          "path": "patches/@vitest__mocker@4.1.10.patch",
+          "role": "support",
+          "sha256": "538740e541a5a8ef50611b521995775cac3031548f696745eb4b90a7bd659ca4"
+        },
+        {
+          "path": "packages/base-ui/tests/support/browser-renderer.ts",
+          "role": "support",
+          "sha256": "09a77ef4e0c0788619f985e2d8bedcc47aa945e00b5ba3369f81c325d35a78fb"
+        },
+        {
+          "path": "packages/base-ui/tests/support/renderer.ts",
+          "role": "support",
+          "sha256": "4d8abde6fbd737a8042303c240130a4135cbc458b86aa58a6c37831967c875cb"
+        },
+        {
+          "path": "packages/base-ui/tests/support/test-utils.ts",
+          "role": "support",
+          "sha256": "303ea54d720a8a0ead111e595c07b09a08e153b2adc5a0b62b7b692a8612adaf"
+        }
+      ]
+    },
+    {
+      "id": "base-ui-pristine-types",
+      "type": "pristine-types",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "base-ui-pristine-types",
+      "evidenceOrigin": "upstream-suite",
+      "notes": "Compiles every pinned upstream type-test file, preserving the positive assertions and negative controls.",
+      "execution": {
+        "kind": "typescript",
+        "compiler": "tsc",
+        "project": "packages/base-ui/tsconfig.pristine-specs.json",
+        "compilerBins": ["packages/base-ui/node_modules/typescript-native/bin/tsc"]
+      },
+      "files": [
+        {
+          "path": "packages/base-ui/tsconfig.pristine-specs.json",
           "role": "test",
-          "sha256": "8bf10bf123463efc2131d3e8f91c95a4100e6ffafae294666badb6b0db68dddb",
+          "sha256": "cd57cb4af1e95e3418a60112313576873b48f4dad37e1f8a5820bd723a215801",
           "cases": [
             {
-              "id": "adapted:base-ui-accordion-aria",
-              "testName": "renders correct ARIA attributes",
-              "fullName": "<Accordion.Root /> ARIA attributes renders correct ARIA attributes"
-            },
-            {
-              "id": "adapted:base-ui-accordion-default-value",
-              "testName": "prop: defaultValue \u2014 custom item value",
-              "fullName": "<Accordion.Root /> uncontrolled prop: defaultValue \u2014 custom item value"
+              "id": "types:base-ui-pristine-types",
+              "testName": "complete pristine @base-ui/react 1.8.0 type suite",
+              "fullName": "complete pristine @base-ui/react 1.8.0 type suite"
             }
           ]
         },
         {
-          "path": "packages/base-ui/tests/upstream/collapsible.test.ts",
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
+        }
+      ]
+    },
+    {
+      "id": "base-ui-adapted-types",
+      "type": "adapted-types",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "base-ui-adapted-types",
+      "evidenceOrigin": "upstream-suite",
+      "notes": "Compiles every pinned upstream type-test file, preserving the positive assertions and negative controls.",
+      "execution": {
+        "kind": "typescript",
+        "compiler": "tsrx-tsc",
+        "project": "packages/base-ui/tsconfig.adapted-specs.json"
+      },
+      "files": [
+        {
+          "path": "packages/base-ui/tsconfig.adapted-specs.json",
           "role": "test",
-          "sha256": "070afb0f80cb117dfcb28596d42e474d78afa493c1091e70e3646f29194c901d",
+          "sha256": "0346425a1454afb8c06ec466c882ac9762a6ab566f04539c9510528014b368e4",
           "cases": [
             {
-              "id": "adapted:base-ui-collapsible-aria",
-              "testName": "sets ARIA attributes",
-              "fullName": "<Collapsible.Root /> ARIA attributes sets ARIA attributes"
-            },
-            {
-              "id": "adapted:base-ui-collapsible-cancel",
-              "testName": "eventDetails.cancel() prevents opening while uncontrolled",
-              "fullName": "<Collapsible.Root /> BaseUIChangeEventDetails eventDetails.cancel() prevents opening while uncontrolled"
+              "id": "types:base-ui-adapted-types",
+              "testName": "complete adapted @base-ui/react 1.8.0 type suite",
+              "fullName": "complete adapted @base-ui/react 1.8.0 type suite"
             }
           ]
+        },
+        {
+          "path": "packages/base-ui/audit/upstream.lock.json",
+          "role": "support",
+          "sha256": "64d6ad040d0d5e0b30d59100dc4fd8bce22542aca4c171a4e9f4dba6471e6acf"
+        },
+        {
+          "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
+          "role": "support",
+          "sha256": "79137825282aa2732e2689566267f8105c250150d89172168f546f985a475602"
         }
       ]
     }
@@ -217,28 +577,266 @@
       "reviewCondition": "Review if Octane changes render-element or ref composition semantics."
     },
     {
-      "id": "unported-internal-hover",
-      "caseIds": ["differential:base-ui-tooltip-open"],
-      "upstreamResult": "Base UI includes private hover infrastructure used by upstream components.",
-      "octaneResult": "The private hover helper is not exposed or independently ported; public supported components use Octane-native behavior.",
-      "rationale": "Private upstream internals are not a public compatibility surface.",
-      "classification": "scope",
-      "consumerImpact": "Consumers cannot import undocumented Base UI hover internals from the Octane package.",
-      "migrationGuidance": "Use public component APIs or Octane's native hover primitives.",
-      "owner": "@octanejs/base-ui",
-      "reviewCondition": "Review if a public supported component requires the missing internal helper."
+      "id": "active-effect-commit-counts",
+      "caseIds": ["runtime:5733dce426f267ed"],
+      "upstreamResult": "The active tooltip consumers record 11 and 7 passive commits; the unrelated consumer remains at its three initial commits.",
+      "octaneResult": "Active consumers can commit a different number of times while finite layout cascades settle. The unrelated consumer retains exactly its three initial commits.",
+      "rationale": "Octane completes layout-driven updates before DOM observer delivery and does not promise React's incidental commit counts. The test retains its no-unrelated-update assertion and verifies active consumers update.",
+      "classification": "rendering",
+      "consumerImpact": "Effects in actively updating components may execute a different number of times. Unrelated delay-group consumers remain unaffected.",
+      "migrationGuidance": "Use effect dependencies and cleanup; depend on visible state and unrelated-consumer isolation instead of absolute active commit counts.",
+      "owner": "octane",
+      "reviewCondition": "Review if Octane changes layout cascade scheduling or commits updates to unrelated delay-group consumers."
     },
     {
-      "id": "number-field-interaction-gaps",
-      "caseIds": ["differential:base-ui-number-field"],
-      "upstreamResult": "Base UI NumberField includes ScrubArea and additional pointer and keyboard interaction behavior.",
-      "octaneResult": "The current Octane NumberField supports formatting and step controls but not ScrubArea or the complete interaction matrix.",
-      "rationale": "Those interaction surfaces have not yet been ported and must remain explicit gaps.",
-      "classification": "missing-surface",
-      "consumerImpact": "Consumers needing scrub gestures or the full upstream interaction matrix cannot migrate without adaptation.",
-      "migrationGuidance": "Use the supported input and stepper surface, or keep Base UI React for ScrubArea-dependent flows.",
+      "id": "strong-shared-layers",
+      "caseIds": [
+        "ordinary:base-ui-strong-shared-layers",
+        "ordinary:base-ui-strong-transition-status",
+        "ordinary:base-ui-strong-anchor-positioning"
+      ],
+      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements, platform checks, and the committed position into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
+      "octaneResult": "The declared shared modules use linked state, layout snapshots, external stores with server snapshots, initial values, and Octane's useLayoutEffect, which the Strong compiler checks.",
+      "rationale": "Base UI's shared layers become Strong so components can follow (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Transitions, positioning, list registration, and labelling keep their upstream results; state that followed a prop now changes in the same render instead of one commit later.",
+      "migrationGuidance": "No change for consumers.",
       "owner": "@octanejs/base-ui",
-      "reviewCondition": "Review when ScrubArea or the remaining NumberField interactions are implemented."
+      "reviewCondition": "Review when Strong mode's rules or the upstream shared hooks change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-shared-layers",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
+          "fullName": "@octanejs/base-ui — Menu behavior items: roving focus, typeahead and activation arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
+          "sha256": "0973ab7a065be2d5cc5becb38bc44f934deffc123229bef418a2367ec1c680b3"
+        },
+        {
+          "id": "ordinary:base-ui-strong-transition-status",
+          "path": "packages/base-ui/tests/collapsible-activity.test.ts",
+          "testName": "lets the animation run on an ordinary reopen that no activity hid",
+          "fullName": "Collapsible.Panel inside <Activity> lets the animation run on an ordinary reopen that no activity hid",
+          "sha256": "3af6ff84bf16a10528be9a0d59b42a56867e3ec3b049c75245a98b559e2844ca"
+        },
+        {
+          "id": "ordinary:base-ui-strong-anchor-positioning",
+          "path": "packages/base-ui/tests/browser/lazy-flip/lazy-flip.test.ts",
+          "testName": "keeps the flipped side when the filtered list would fit on the preferred side",
+          "fullName": "dev: combobox lazy flip keeps the flipped side when the filtered list would fit on the preferred side",
+          "sha256": "cd2f79af36f6eb79c2ccfc412ff9e398801eee055cc7a2518281a810f735f1b5"
+        }
+      ]
+    },
+    {
+      "id": "strong-components",
+      "caseIds": [
+        "ordinary:base-ui-strong-form-controls",
+        "ordinary:base-ui-strong-number-field",
+        "ordinary:base-ui-strong-tabs-scroll-area",
+        "ordinary:base-ui-strong-popup-hooks",
+        "ordinary:base-ui-strong-popup-interactions",
+        "ordinary:base-ui-strong-floating-tree",
+        "ordinary:base-ui-strong-floating-portal-delay",
+        "ordinary:base-ui-strong-popup-viewport",
+        "ordinary:base-ui-strong-menu",
+        "ordinary:base-ui-strong-select",
+        "ordinary:base-ui-strong-combobox",
+        "ordinary:base-ui-strong-navigation-menu",
+        "ordinary:base-ui-strong-drawer",
+        "ordinary:base-ui-strong-toast"
+      ],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render. Popup roots, the popup store utilities, and the menubar and context-menu listeners list dependency arrays that read refs, store state, or event-time values the effect does not use directly. The hover and list-navigation hooks list arrays that leave out the refs and instance fields their listeners read when they fire. useFloating writes its floating context into the floating tree after every commit, the focus manager reads its focus-target refs from effects whose arrays omit them, and its focus-return list is a reassigned module variable. FloatingPortal copies its container and portal node into state from a layout effect and a callback ref, and reads the rendered element's `id` with isValidElement. Each delay-group member keeps its instant phase in state that other members set from their layout effects. The popup viewport copies its content DOM after every commit and starts its morphing transition and content remount from layout effects that set state. The menu trigger sets its patient-click flag from a layout effect, and the submenu trigger lists its id and store as trigger-only dependencies. Select maps its hidden form inputs to JSX, suppresses hydration warnings on its hidden input, follows `alignItemWithTrigger` with a render-phase setter, and its popup and item effects read `store.state`. Combobox does the same with its hidden inputs and suppression, clears its highlighted chip with a render-phase setter, and spreads its synced values into a dependency array; Autocomplete seeds its value from a prop and clears its inline value from an effect that runs after the highlight it triggers. Navigation Menu resets its viewport's inert flag and its trigger's pointer type from effects, latches kept-mounted content into the portal with a render-phase setter, and its trigger's content observer and size sync read shared refs from effects whose arrays list the refs. Drawer keeps two stores in state whose setters it discards, resets its popup height from the measuring effect and its swipe state from the swipe area's reset effect, writes the swipe reset function to a ref during render, and its popup and viewport effects list store refs whose current elements they read. Toast's viewport maps its high-priority announcements to JSX and its window listeners read `store.state`, its mouse-leave flush runs as the effect callback itself, and a retained toast root resets its swipe state from its initializing layout effect.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs. Popup roots and hooks read event-time values through Effect Events, keep trigger-only inputs as explicit reads, and memoize forwarded store updates on their values. The hover and list-navigation hooks run their listener bodies as Effect Events that re-run on the values upstream's arrays list. The floating tree keeps each node's context by id and hands it to a node that registers later, so useFloating writes it only when the context changes. The focus manager's focus effects run as Effect Events, and its focus-return list is pruned in place. FloatingPortal reads its container and portal node with useLayoutSnapshot and the id from the mounted node. The delay group keeps which members are in the instant phase in a store that each member reads. The popup viewport follows the store from a subscription that copies the outgoing content when the trigger changes, measures the trigger offset, bumps the content key, and starts the transition frame. The menu root arms the patient-click flag in the store, with its timer, when a hover opens the menu, as Popover's store does, and the submenu trigger reads its id and store explicitly. Select renders its hidden form inputs as a keyed list, drops the no-op suppression, follows `alignItemWithTrigger` with linked state while unmounted, and reads store values through `store.select` in its effects. Combobox renders its hidden inputs as a keyed list, drops the suppression, clears its highlighted chip through linked state, and memoizes its synced values on their values; Autocomplete seeds its value with a lazy initializer, clears its inline value through linked state, and skips the automatic highlight that follows a controlled query change. Navigation Menu resets the inert flag and the pointer type, and latches kept-mounted content, through linked state; its content observer reads the content ref through an Effect Event, and its size sync runs as one on the values upstream's array lists. Drawer keeps its stores with useInitialValue, resets the popup height and the swipe state through linked state, writes the swipe reset function from a layout effect, and reads the store refs' current elements through Effect Events. Toast renders its announcements as a keyed list, reads the viewport through `store.select`, runs the mouse-leave flush as an Effect Event, and resets a retained root's swipe state through linked state keyed to the toast's lifecycle.",
+      "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount. Popup hover and list navigation attach and re-attach their listeners on the same changes as upstream. Nested menus and popovers find each other's floating context as before. Portals follow their container and tooltips in a delay group enter the instant phase as before. Popup viewports show the previous and next content during a trigger change as before, without copying the content DOM after every commit. A hover-opened menu still ignores a press within the patient-click window. A multiple Select submits the same hidden inputs, and its positioner and popup behave as before. Combobox and Autocomplete submit, highlight, and complete inline as before. A Navigation Menu's inline viewport turns inert when focus tabs out and clears it when another item opens, as before, now in the same render. A Drawer whose swipe area is disabled mid-gesture still ends the gesture and lets an outside press dismiss it. Toasts announce, swipe, and reset as before.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-form-controls",
+          "path": "packages/base-ui/tests/hydration.test.ts",
+          "testName": "hydrates native form inputs whose checked state the browser restored",
+          "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored",
+          "sha256": "e655dd2958eb0a39288624959a884304a17a78d81b735c67d7c67d94418fb413"
+        },
+        {
+          "id": "ordinary:base-ui-strong-number-field",
+          "path": "packages/base-ui/tests/number-field.test.ts",
+          "testName": "shows the controlled value again when a step after typing is ignored",
+          "fullName": "@octanejs/base-ui — NumberField native events shows the controlled value again when a step after typing is ignored",
+          "sha256": "0df47831af5e3dfc71331e4d271eb3e1c46b73e7cd8c4fbcc4a933bdf53c3ed7"
+        },
+        {
+          "id": "ordinary:base-ui-strong-tabs-scroll-area",
+          "path": "packages/base-ui/tests/tabs.test.ts",
+          "testName": "falls back when a reselected explicit default becomes disabled again",
+          "fullName": "@octanejs/base-ui — Tabs falls back when a reselected explicit default becomes disabled again",
+          "sha256": "3221908e2082fa586d6b8d1ab69a05e57f9c86f941151e26b68af8a15c1ad5e1"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-hooks",
+          "path": "packages/base-ui/tests/context-menu.test.ts",
+          "testName": "lets the browser context menu through once the menu is disabled",
+          "fullName": "@octanejs/base-ui — ContextMenu behavior lets the browser context menu through once the menu is disabled",
+          "sha256": "0f756fb0181d58e4d59c0c2309f713904e2f4a8b41167ba4b628965353356d40"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-interactions",
+          "path": "packages/base-ui/tests/popover-hover.test.ts",
+          "testName": "opens on hover once openOnHover is turned on after mount",
+          "fullName": "@octanejs/base-ui — Popover open-on-hover opens on hover once openOnHover is turned on after mount",
+          "sha256": "2fc5a273882f0df2efe7703b7c8f7798b11c7b00dceab2b6072b80db6e0dfeee"
+        },
+        {
+          "id": "ordinary:base-ui-strong-floating-tree",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "moves focus through a submenu opened from the keyboard",
+          "fullName": "@octanejs/base-ui — Menu behavior submenus moves focus through a submenu opened from the keyboard",
+          "sha256": "0973ab7a065be2d5cc5becb38bc44f934deffc123229bef418a2367ec1c680b3"
+        },
+        {
+          "id": "ordinary:base-ui-strong-floating-portal-delay",
+          "path": "packages/base-ui/tests/tooltip-delay-group.test.ts",
+          "testName": "opens the tooltip that takes over from an open one in the instant phase",
+          "fullName": "@octanejs/base-ui — Tooltip delay grouping opens the tooltip that takes over from an open one in the instant phase",
+          "sha256": "607cc7ca9888538ef853ccc116a956fbe5a6d8f639e9aa20d4fea47a664e1aa9"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-viewport",
+          "path": "packages/base-ui/tests/popover.test.ts",
+          "testName": "keeps the previous content beside the new content when the trigger changes",
+          "fullName": "@octanejs/base-ui — Popover behavior keeps the previous content beside the new content when the trigger changes",
+          "sha256": "3bec0ee7484d57b0a11df58a5be04055633754a12a453bb82d5eee4ad33e98f1"
+        },
+        {
+          "id": "ordinary:base-ui-strong-menu",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "keeps a hover-opened menu open when its trigger is pressed right away",
+          "fullName": "@octanejs/base-ui — Menu behavior keeps a hover-opened menu open when its trigger is pressed right away",
+          "sha256": "0973ab7a065be2d5cc5becb38bc44f934deffc123229bef418a2367ec1c680b3"
+        },
+        {
+          "id": "ordinary:base-ui-strong-select",
+          "path": "packages/base-ui/tests/select.test.ts",
+          "testName": "submits one hidden input per selected value and follows value changes",
+          "fullName": "@octanejs/base-ui — Select submits one hidden input per selected value and follows value changes",
+          "sha256": "aa4c26d95a5cbf9d85594e2d2c3252f08c18f50ba483e832bdc6636da6d4d749"
+        },
+        {
+          "id": "ordinary:base-ui-strong-combobox",
+          "path": "packages/base-ui/tests/combobox.test.ts",
+          "testName": "submits one hidden input per selected value and follows value changes",
+          "fullName": "@octanejs/base-ui — Combobox submits one hidden input per selected value and follows value changes",
+          "sha256": "fd2a7843af5173954e34f9979cc7e0e911aab2ee7f8d9fbb1b6592aa45503454"
+        },
+        {
+          "id": "ordinary:base-ui-strong-navigation-menu",
+          "path": "packages/base-ui/tests/navigation-menu.test.ts",
+          "testName": "makes an inline viewport inert when focus tabs out of it, until another item opens",
+          "fullName": "@octanejs/base-ui — Navigation Menu makes an inline viewport inert when focus tabs out of it, until another item opens",
+          "sha256": "8d698131a5a14d62208bd08cd148a00b3ee58f728faa0a540a5dc08a475ba3df"
+        },
+        {
+          "id": "ordinary:base-ui-strong-drawer",
+          "path": "packages/base-ui/tests/drawer.test.ts",
+          "testName": "lets an outside press dismiss a drawer whose swipe area was disabled mid-gesture",
+          "fullName": "@octanejs/base-ui — Drawer lets an outside press dismiss a drawer whose swipe area was disabled mid-gesture",
+          "sha256": "a359348403f69d41747b128e9d9704f7b945b1404bbccb75cbbb1098637b86a9"
+        },
+        {
+          "id": "ordinary:base-ui-strong-toast",
+          "path": "packages/base-ui/tests/toast.test.ts",
+          "testName": "clears the swipe state when a root is handed a different toast",
+          "fullName": "@octanejs/base-ui — Toast behavior clears the swipe state when a root is handed a different toast",
+          "sha256": "09b9116e992ebf642a04fe3be36653135e1a26665146d9dd9aa1a43bf41361cd"
+        }
+      ]
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-strong-popup-roots"],
+      "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",
+      "octaneResult": "Popup roots and triggers render directly, and each store selector subscribes through Octane's native useSyncExternalStore.",
+      "rationale": "The package is becoming a Strong package, so its modules must compile under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Roots and triggers render the same output and state; store subscriptions are per selector.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-popup-roots",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "sha256": "0973ab7a065be2d5cc5becb38bc44f934deffc123229bef418a2367ec1c680b3"
+        }
+      ]
+    },
+    {
+      "id": "render-function-only",
+      "caseIds": ["ordinary:base-ui-render-function-only"],
+      "upstreamResult": "`render` accepts a React element, which Base UI clones with `mergeProps(props, element.props)` and the element's own ref merged in, or a function that receives the props and state.",
+      "octaneResult": "`render` accepts only the function. An element throws in every build with an error that names the function form, and the render prop types exclude elements.",
+      "rationale": "Cloning an element needs `isValidElement` and `cloneElement`, which Strong mode rejects, and every component renders through `useRenderElement` (octanejs/octane#3259, decision D1).",
+      "classification": "rendering",
+      "consumerImpact": "`render={<a href=\"/x\" />}` throws. `render={(props) => <a {...props} href=\"/x\" />}` renders the same element, and `mergeProps(props, { ... })` keeps the element's handler, `className`, and `style` merging. An element's own ref is merged by the rendered component with `useMergedRefs`, or passed to the Base UI component's `ref`.",
+      "migrationGuidance": "Rewrite `render={<X a=\"1\" />}` as `render={(props) => <X {...props} a=\"1\" />}`, and use `mergeProps(props, { ... })` when the element sets event handlers, `className`, or `style`.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode admits merging props into a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-render-function-only",
+          "path": "packages/base-ui/tests/render-prop.test.ts",
+          "testName": "throws for an element and names the function form",
+          "fullName": "@octanejs/base-ui — render prop throws for an element and names the function form",
+          "sha256": "1dd69c17e2a869b8d44b2abb36f9b87e0fcee4dd768946bb360f61aaf3a7a9d9"
+        }
+      ]
+    },
+    {
+      "id": "toast-content-renderability",
+      "caseIds": ["ordinary:base-ui-toast-content-renderability"],
+      "upstreamResult": "Toast's Title, Description, and Action render when the element `useRenderElement` returns has renderable children, read with `isValidElement`. A `render` function that supplies its own children therefore makes an otherwise empty part render, and a styling-only `render` with empty content renders nothing.",
+      "octaneResult": "Each part renders when its resolved content is renderable: its `children`, or else the toast's `title`, `description`, or `actionProps.children`. What a `render` function supplies does not count.",
+      "rationale": "Strong mode rejects `isValidElement`, and has no way to inspect the element a `render` function returns (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "A part whose `render` function supplies its own children no longer renders for a toast with no content for that part. Every other case renders as before.",
+      "migrationGuidance": "Pass the content as the part's `children`, or set it on the toast as `title`, `description`, or `actionProps.children`, rather than supplying it only in a `render` function.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode admits inspecting a rendered element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-toast-content-renderability",
+          "path": "packages/base-ui/tests/toast.test.ts",
+          "testName": "renders a label or action part only for renderable content, whatever its render function supplies",
+          "fullName": "@octanejs/base-ui — Toast behavior renders a label or action part only for renderable content, whatever its render function supplies",
+          "sha256": "09b9116e992ebf642a04fe3be36653135e1a26665146d9dd9aa1a43bf41361cd"
+        }
+      ]
+    },
+    {
+      "id": "nested-drawer-resize",
+      "caseIds": ["ordinary:base-ui-nested-drawer-resize"],
+      "upstreamResult": "A drawer popup observes its own size while a nested drawer is present. `measureHeight` then keeps the stored height, or stores the popup's height once if none is stored yet. Each drawer's viewport is observed whether or not the drawer has snap points. React renders a state update from a ResizeObserver callback in a later task, so a nested drawer's new height reaches the parent popup after the browser's resize delivery has ended.",
+      "octaneResult": "A drawer popup does not observe its size while a nested drawer is present and a height is stored. A popup with no stored height stores its first height in the commit that applies the nested drawer's height, then stops observing. It measures and observes again once the nested drawer has gone. The viewport is observed only when the drawer has snap points. A nested drawer that resizes while open resizes its parent in the same delivery, and the browser reports no undelivered notifications.",
+      "rationale": "Octane commits a state update from a ResizeObserver callback in a microtask inside the browser's resize delivery (octanejs/octane#3492). The nested drawer's measured height then resizes the parent popup, and a viewport sized by that popup, in the same delivery. Both are shallower than the nested drawer, so the browser leaves their observations undelivered and reports `ResizeObserver loop completed with undelivered notifications`.",
+      "classification": "scheduling",
+      "consumerImpact": "None for layout: the parent follows the nested drawer in the same frame and publishes its own height when the nested drawer has gone. A nested drawer whose content resizes while open no longer raises a window error. A drawer with snap points whose viewport follows its popup's size still observes that viewport and can still raise the error; snap points are fractions of the viewport height, so they assume a viewport that does not follow the popup.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review if Octane commits ResizeObserver-driven updates outside the delivery, or upstream changes how a drawer measures itself while a nested drawer is open.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-nested-drawer-resize",
+          "path": "packages/base-ui/tests/browser/resize-observer/resize-observer.test.ts",
+          "testName": "resizes a parent drawer with its nested drawer without undelivered notifications",
+          "fullName": "dev: measured drawer layout resizes a parent drawer with its nested drawer without undelivered notifications",
+          "sha256": "f20de6238ead6332c6763a262e3df779aad394c4af532ff37ad1e364e68db325"
+        }
+      ]
     }
   ]
 }

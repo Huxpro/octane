@@ -11,10 +11,7 @@
     "integrity": "sha256:24ccd051d0e1945d76d7b005c1a90829e07a15303618b704e01fc918f59d22c9",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/intersection-observer/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -150,7 +147,7 @@
         {
           "path": "scripts/react-parity/intersection-observer-runtime-inventory.mjs",
           "role": "support",
-          "sha256": "405e1507c5b693e7c18bc647c0530520d00a07d2e0d54ea2416dd38db6b9116c"
+          "sha256": "23693a2796f25953de5b805812ec503551d4bbf1fecce645a0aa9c3b809ca465"
         },
         {
           "path": "scripts/react-parity/intersection-observer-upstream-lib.mjs",
@@ -245,7 +242,7 @@
         {
           "path": "scripts/react-parity/intersection-observer-runtime-inventory.mjs",
           "role": "support",
-          "sha256": "405e1507c5b693e7c18bc647c0530520d00a07d2e0d54ea2416dd38db6b9116c"
+          "sha256": "23693a2796f25953de5b805812ec503551d4bbf1fecce645a0aa9c3b809ca465"
         },
         {
           "path": "packages/intersection-observer/audit/upstream.lock.json",

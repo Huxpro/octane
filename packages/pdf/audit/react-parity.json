@@ -10,16 +10,9 @@
     "integrity": "sha256:afc69e121c7f845dbc6bf88e584c5a7a74154c3e2b89c35ce42b3b3bb93d86ce",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "insufficient"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "insufficient" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/pdf/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/pdf/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/pdf/tests/runtime"],
       "include": ["\\.test\\.ts$"],
@@ -37,9 +30,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -195,7 +188,7 @@
         {
           "path": "packages/pdf/typetests/adapted.test.tsrx",
           "role": "test",
-          "sha256": "5ac2315896c5ce3e3cb00aa286938b2a2163e87aef0d066ff8cd37e29a2fd1c0",
+          "sha256": "e2c2a21595432a68f82173320c8c28caf694297b1245f512be7da323c8c26795",
           "cases": [
             {
               "id": "types:pdf-adapted",

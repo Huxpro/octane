@@ -10,7 +10,7 @@ import { S, splitSlot } from '../internal';
 import { focusWithoutScrolling } from './focusWithoutScrolling';
 import { isFirefox, isIPad, isMac, isWebKit } from './platform';
 
-type DOMAttributes<T = Element> = Record<string, any>;
+type DOMAttributes<_T = Element> = Record<string, any>;
 
 interface Router {
 	isNative: boolean;
@@ -65,7 +65,7 @@ export function RouterProvider(props: RouterProviderProps): any {
 		S('RouterProvider:ctx'),
 	);
 
-	return createElement(RouterContext.Provider, { value: ctx, children });
+	return createElement(RouterContext, { value: ctx, children });
 }
 
 export function useRouter(): Router {
@@ -100,7 +100,12 @@ export function openLink(target: HTMLAnchorElement, modifiers: Modifiers, setOpe
 	// will prevent links with target="_blank" from opening. However, it does allow the event if the
 	// Command/Control key is held, which opens the link in a background tab. This seems like the best we can do.
 	// See https://bugzilla.mozilla.org/show_bug.cgi?id=257870 and https://bugzilla.mozilla.org/show_bug.cgi?id=746640.
-	if (isFirefox() && window.event?.type?.startsWith('key') && target.target === '_blank') {
+	if (
+		!isWebKit() &&
+		isFirefox() &&
+		window.event?.type?.startsWith('key') &&
+		target.target === '_blank'
+	) {
 		if (isMac()) {
 			metaKey = true;
 		} else {
@@ -200,8 +205,8 @@ export function useLinkProps(...args: any[]): LinkDOMProps {
 	const href = router.useHref(props?.href ?? '');
 	let linkProps: LinkDOMProps = {};
 	if (props) {
-		for (let key of ['href', 'target', 'rel', 'download', 'ping', 'referrerPolicy']) {
-			if (key in props) {
+		for (let key of ['href', 'target', 'rel', 'download', 'ping', 'referrerPolicy'] as const) {
+			if (key in props && props[key] !== undefined) {
 				(linkProps as any)[key] = key === 'href' ? href : (props as any)[key];
 			}
 		}

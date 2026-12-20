@@ -1,30 +1,42 @@
 // Ported from @tiptap/react 3.28.0 Context.tsx. Octane contexts intentionally
 // have no `.Consumer`; the compatibility component below implements the same
 // render-prop contract with useContext instead.
-import { isChildrenBlock, useMemo, type OctaneNode } from 'octane';
+import type { Editor } from '@tiptap/core';
+import { createContext, isChildrenBlock, useContext, useMemo, type OctaneNode } from 'octane';
 
-import { EditorContext, useCurrentEditor, type EditorContextValue } from './Context';
 import { EditorContent, type EditorContentProps } from './EditorContent.tsrx';
 import { useEditor, type UseEditorOptions } from './useEditor';
+
+/** The editor value shared by the legacy TipTap context API. */
+export type EditorContextValue = {
+	editor: Editor | null;
+};
+
+export const EditorContext = createContext<EditorContextValue>({
+	editor: null,
+});
+
+/** Read the editor from the nearest `EditorProvider` or `Tiptap` component. */
+export function useCurrentEditor(): EditorContextValue {
+	return useContext(EditorContext);
+}
 
 export interface EditorConsumerProps {
 	children: (value: EditorContextValue) => OctaneNode;
 }
 
-export type EditorContainerProps =
-	Omit<EditorContentProps, 'editor' | 'innerRef' | 'ref'> & {
-		editor?: never;
-		innerRef?: never;
-		ref?: never;
-	};
+export type EditorContainerProps = Omit<EditorContentProps, 'editor' | 'innerRef' | 'ref'> & {
+	editor?: never;
+	innerRef?: never;
+	ref?: never;
+};
 
-export type EditorProviderProps =
-	UseEditorOptions & {
-		children?: OctaneNode;
-		slotBefore?: OctaneNode;
-		slotAfter?: OctaneNode;
-		editorContainerProps?: EditorContainerProps;
-	};
+export type EditorProviderProps = UseEditorOptions & {
+	children?: OctaneNode;
+	slotBefore?: OctaneNode;
+	slotAfter?: OctaneNode;
+	editorContainerProps?: EditorContainerProps;
+};
 
 export function EditorConsumer(props: EditorConsumerProps): OctaneNode {
 	const value = useCurrentEditor();
@@ -49,13 +61,14 @@ export function EditorProvider(props: EditorProviderProps) @{
 		return null;
 	}
 
-	<EditorContext.Provider value={contextValue}>
+	<EditorContext value={contextValue}>
 		{slotBefore}
 		<EditorConsumer>
-			{({ editor: currentEditor }: EditorContextValue) =>
-				<EditorContent {...editorContainerProps} editor={currentEditor} />}
+			{({ editor: currentEditor }: EditorContextValue) => (
+				<EditorContent {...editorContainerProps} editor={currentEditor} />
+			)}
 		</EditorConsumer>
 		{children}
 		{slotAfter}
-	</EditorContext.Provider>
+	</EditorContext>
 }

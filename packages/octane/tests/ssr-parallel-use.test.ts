@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { evaluateCompiledFixtureCode } from './_server-fixture.js';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compile } from 'octane/compiler';
@@ -20,30 +21,7 @@ function evalModule(
 	file: string,
 	modules: Record<string, Record<string, any>> = {},
 ): Record<string, any> {
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane(?:\/server)?['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"];?/g,
-		(match: string, names: string, request: string) => {
-			if (modules[request] === undefined) return match;
-			return `const {${names.replace(/ as /g, ': ')}} = __modules[${JSON.stringify(request)}];`;
-		},
-	);
-	code = code.replace(
-		/export\s+(async\s+)?function\s+(\w+)/g,
-		(_m: string, asyncKeyword: string | undefined, name: string) =>
-			`__exports.${name} = ${asyncKeyword ?? ''}function ${name}`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	const fn = new Function(
-		'__rt',
-		'__exports',
-		'__modules',
-		code + `\nreturn __exports;\n//# sourceURL=${file}`,
-	);
-	return fn(RT, {}, modules);
+	return evaluateCompiledFixtureCode(code, file, 'server', modules);
 }
 
 function evalServer(
@@ -240,7 +218,7 @@ describe('SSR parallel use() — the server mirror', () => {
 		expect(ic).toBeGreaterThan(ib);
 	});
 
-	it('routes a batch-registered rejection to @catch', async () => {
+	it('reports a batch-registered rejection and leaves its boundary for a client render', async () => {
 		const mod = evalServer(
 			`export function Page(p) @{
 				<main>
@@ -255,12 +233,19 @@ describe('SSR parallel use() — the server mirror', () => {
 			}`,
 			'rej.tsrx',
 		);
-		const out = await prerender(mod.Page, {
-			make: (name: string) =>
-				name === 'b' ? Promise.reject(new Error('boom-' + name)) : Promise.resolve(name),
-		});
+		const onError = vi.fn();
+		const out = await prerender(
+			mod.Page,
+			{
+				make: (name: string) =>
+					name === 'b' ? Promise.reject(new Error('boom-' + name)) : Promise.resolve(name),
+			},
+			{ onError },
+		);
 		expect(out.html).toContain('caught: boom-b');
+		expect(out.html).not.toContain('<i>w</i>');
 		expect(out.html).not.toContain('class="ok"');
+		expect(onError).not.toHaveBeenCalled();
 	});
 
 	it('renderToString (single pass, no await) still shows @pending for a batched suspend', () => {

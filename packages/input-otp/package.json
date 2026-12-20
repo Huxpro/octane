@@ -1,10 +1,18 @@
 {
   "name": "@octanejs/input-otp",
-  "version": "0.0.13",
+  "version": "0.0.61",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
+  },
+  "octane": {
+    "hookSlots": {
+      "manual": [
+        "src/use-previous.ts",
+        "src/use-pwm-badge.ts"
+      ]
+    }
   },
   "description": "Accessible one-time password inputs for Octane, ported from input-otp 1.5.0.",
   "author": {
@@ -36,11 +44,10 @@
     "audit:verify": "node ../../scripts/react-parity/input-otp-check.mjs",
     "audit:negative-controls": "node ../../scripts/react-parity/input-otp-negative-controls.mjs",
     "test": "vitest run --root ../.. --project input-otp-pristine-browser && vitest run --root ../.. --project input-otp && vitest run --root ../.. --project input-otp-server && vitest run --root ../.. --project input-otp-browser && vitest run --root ../.. --project input-otp-differential",
-    "typecheck": "tsrx-tsc --noEmit -p typetests/tsconfig.json",
     "typecheck:pristine": "tsc --noEmit -p audit/type-probes/tsconfig.pristine.json"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@testing-library/react": "16.3.2",

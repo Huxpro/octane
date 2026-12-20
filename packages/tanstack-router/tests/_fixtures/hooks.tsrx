@@ -1,4 +1,5 @@
 import {
+	HeadContent,
 	createRouter,
 	createRootRoute,
 	createRoute,
@@ -73,7 +74,9 @@ function HomePage() @{
 		<button
 			class="go-items"
 			onClick={() => navigate({ to: '/items/i7', search: { tab: 'specs' } })}
-		>{'go'}</button>
+		>
+			{'go'}
+		</button>
 	</div>
 }
 
@@ -104,7 +107,7 @@ export function makeHooksRouter(initial: string) {
 		getParentRoute: () => itemsRoute,
 		path: '$id',
 		component: ItemPage,
-		validateSearch: (search: Record<string, unknown>) => ({ tab: search.tab as string ?? 'all' }),
+		validateSearch: (search: Record<string, unknown>) => ({ tab: (search.tab as string) ?? 'all' }),
 		loaderDeps: ({ search }: any) => ({ tab: search.tab }),
 		beforeLoad: () => ({ fromBeforeLoad: 'ctx-value' }),
 		loader: ({ params }: any) => 'loaded-' + params.id,
@@ -119,7 +122,7 @@ export function makeHooksRouter(initial: string) {
 		getParentRoute: () => rootRoute,
 		path: 'search',
 		component: SearchPage,
-		validateSearch: (s: Record<string, unknown>) => ({ q: s.q as string ?? '' }),
+		validateSearch: (s: Record<string, unknown>) => ({ q: (s.q as string) ?? '' }),
 	});
 
 	return createRouter({
@@ -129,5 +132,39 @@ export function makeHooksRouter(initial: string) {
 			searchRoute,
 		]),
 		history: createMemoryHistory({ initialEntries: [initial] }),
+	});
+}
+
+function HeadAssetRootLayout() @{
+	<>
+		<HeadContent />
+		<Outlet />
+	</>
+}
+
+function HeadAssetRouteA() @{
+	<main>{'Route A'}</main>
+}
+
+function HeadAssetRouteB() @{
+	<main>{'Route B'}</main>
+}
+
+export function makeHeadAssetRouter() {
+	const rootRoute = createRootRoute({ component: HeadAssetRootLayout });
+	const routeA = createRoute({
+		getParentRoute: () => rootRoute,
+		path: '/a',
+		component: HeadAssetRouteA,
+	});
+	const routeB = createRoute({
+		getParentRoute: () => rootRoute,
+		path: '/b',
+		component: HeadAssetRouteB,
+	});
+
+	return createRouter({
+		routeTree: rootRoute.addChildren([routeA, routeB]),
+		history: createMemoryHistory({ initialEntries: ['/a'] }),
 	});
 }

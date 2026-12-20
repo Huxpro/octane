@@ -28,6 +28,11 @@ import {
 } from './transport-codec.js';
 import { createLynxDeltaShadow, type LynxPreparedDeltaShadow } from './delta-shadow.js';
 import {
+	decodeLynxTransportValue,
+	encodeLynxTransportValue,
+	type LynxStructuredValue,
+} from './transport-codec.js';
+import {
 	applyLynxHostAttachments,
 	hasLynxCompactHandleSegment,
 	invalidateLynxClientContainer,
@@ -406,6 +411,7 @@ interface RunningBackgroundCall {
 }
 
 let NEXT_READY_REQUEST = 1;
+const READINESS_SIGNAL_DELAY_MS = 16;
 const MAX_DISPOSE_ATTEMPTS = 3;
 const MAX_QUEUED_THREAD_CALLS = 128;
 
@@ -537,7 +543,7 @@ export function createLynxBackgroundTransport(
 	let programManifestBatchPrepared = false;
 	let postFirstTreeLazyPublicInstances = false;
 	let deferredFirstTreeCapabilities: LynxMainThreadCapabilities | undefined;
-	let readinessRetrySent = false;
+	let readinessSignal: ReturnType<typeof setTimeout> | null = null;
 	let disposeDeferred: Deferred<void> | null = null;
 	let disposeIdentity: UniversalTransportIdentity | null = null;
 	let disposeAttempts = 0;
@@ -598,6 +604,9 @@ export function createLynxBackgroundTransport(
 					: 'Octane Lynx OL196',
 			);
 		}
+	};
+	const reportEncodingDiagnostic = (error: Error): void => {
+		report(error);
 	};
 
 	const reportEncodingDiagnostic = (error: Error): void => {
@@ -943,12 +952,19 @@ export function createLynxBackgroundTransport(
 		runningBackgroundCalls.clear();
 	};
 
+	const stopReadinessSignal = (): void => {
+		if (readinessSignal === null) return;
+		clearTimeout(readinessSignal);
+		readinessSignal = null;
+	};
+
 	const closeClientState = (
 		error: Error,
 		preserveDisposeResolution: boolean,
 		notifyMain = true,
 	): boolean => {
 		if (closedError !== null) return false;
+		stopReadinessSignal();
 		closeThreadCalls(error, notifyMain);
 		// Nothing will acknowledge a held native event once the transport closes.
 		dropDeferredNativeEvents();
@@ -972,6 +988,34 @@ export function createLynxBackgroundTransport(
 	const closeInternal = (error: Error, preserveDisposeResolution: boolean) => {
 		if (!closeClientState(error, preserveDisposeResolution)) return;
 		detachReceiver();
+	};
+
+	const sendReadinessSignal = (): void => {
+		readinessSignal = null;
+		if (closedError !== null || readyReceived || readyDeferred.settled) {
+			return;
+		}
+		try {
+			dispatch(readinessRequest);
+		} catch (error) {
+			closeInternal(report(error, 'Octane Lynx failed to signal main readiness.'), false);
+			return;
+		}
+		if (closedError === null && !readyReceived && !readyDeferred.settled) {
+			readinessSignal = setTimeout(sendReadinessSignal, READINESS_SIGNAL_DELAY_MS);
+		}
+	};
+
+	const startReadinessSignal = (): void => {
+		if (
+			closedError !== null ||
+			readyReceived ||
+			readyDeferred.settled ||
+			readinessSignal !== null
+		) {
+			return;
+		}
+		sendReadinessSignal();
 	};
 
 	const queuePageDestroyHandler = (): void => {
@@ -1124,7 +1168,7 @@ export function createLynxBackgroundTransport(
 
 	const handleReady = (message: LynxMainReadyReply) => {
 		if (message.request === LYNX_READY_ANNOUNCEMENT_REQUEST) {
-			if (readyReceived || readyDeferred.settled || readinessRetrySent) return;
+			if (readyReceived || readyDeferred.settled) return;
 			// Request 0 is only an availability hint. Re-send this transport's
 			// correlation ID so main can order queued page data before the reply.
 			readinessRetrySent = true;
@@ -1180,6 +1224,7 @@ export function createLynxBackgroundTransport(
 				((adoptingFirstTree && firstTreeProgramManifests) || initialAddressedProgramManifests),
 		);
 		readyReceived = true;
+		stopReadinessSignal();
 		readyDeferred.resolve(undefined);
 	};
 

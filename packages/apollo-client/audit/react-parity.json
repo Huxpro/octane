@@ -11,10 +11,7 @@
     "integrity": "sha256:d2f17af8384c1f572cb3133153fe292546f4bb2768afcf30cc02091990ee057f",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/apollo-client/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -75,12 +72,12 @@
         {
           "path": "packages/apollo-client/tests/_fixtures/upstream/ApolloProvider.tsrx",
           "role": "support",
-          "sha256": "50c8ee038a81f19899893d2383991df6449a8c79c81b66aeb8360bdf7e01f3d6"
+          "sha256": "8caef70b4b06afee716ddfb6cf5444485aa91cf2462cd37cc77593422354b34f"
         },
         {
           "path": "packages/apollo-client/tests/_fixtures/upstream/useApolloClient.tsrx",
           "role": "support",
-          "sha256": "93cbf6e91c2e506b32b4fc0c312c10393fb14d463a080768a0cd249544309df6"
+          "sha256": "524f284dc1b5ada7231aef0670871a70ba0787b2950e81749f00944002ba9f6f"
         },
         {
           "path": "packages/apollo-client/tests/conformance/test-setup.ts",
@@ -110,7 +107,7 @@
         {
           "path": "packages/apollo-client/audit/test-classifications.json",
           "role": "support",
-          "sha256": "118ca56781ad444a1782e54090deeb3ec3e6543641a564e626f79df9d55bde16"
+          "sha256": "f8d749988e159205365a693a7e1cf4d8f0eb711c53bfb5f905b8c215c1c1135b"
         }
       ]
     },
@@ -159,7 +156,7 @@
       "environment": "workspace-node",
       "project": "apollo-client-adapted-types",
       "evidenceOrigin": "repo-authored",
-      "notes": "Compiles the complete supported public declaration surface and rejects React type leakage.",
+      "notes": "Compiles the complete supported public declaration surface. Authored React import exclusion is checked separately in tests/conformance/exports.test.ts so Octane can resolve its own migration-type dependencies.",
       "execution": {
         "kind": "typescript",
         "compiler": "tsrx-tsc",
@@ -169,7 +166,7 @@
         {
           "path": "packages/apollo-client/audit/adapted-types.json",
           "role": "test",
-          "sha256": "105f55a1da9f5d99dcf1097956217c7ca792f8cd6aa436b48f0ddb8b598ab67b",
+          "sha256": "47bef10136a06ce3cf9380622b66e07819522e78666d0fac51ce02d19f75e32e",
           "cases": [
             {
               "id": "types:apollo-client-public-api",
@@ -184,14 +181,9 @@
           "sha256": "5de0d24928da2ddb261c10aaae92cad1c58e1d5447910b5ad037ecfe684a7e96"
         },
         {
-          "path": "packages/apollo-client/typetests/react-types-must-not-be-imported.d.ts",
-          "role": "support",
-          "sha256": "6d9b2a38662c8b7ad5dbcdc84373d4de8b888fb501a6afe6cced29ee115740b1"
-        },
-        {
           "path": "packages/apollo-client/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "6b5908080ce3c16de60f9688236d1570d3b66c88c3946ed16084ead57aa039fd"
+          "sha256": "31ee1ef9b6afc840720d7eb5b4a694b6b83095cc3a38c4d9262b8f473df16c42"
         }
       ]
     }

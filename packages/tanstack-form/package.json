@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-form",
-  "version": "0.0.41",
+  "version": "0.0.90",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -33,11 +33,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@octanejs/tanstack-store": "workspace:*",
-    "@tanstack/form-core": "catalog:default"
+    "@tanstack/form-core": "catalog:default",
+    "@tanstack/octane-store": "^0.13.0"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

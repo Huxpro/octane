@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/mobx",
-  "version": "0.1.28",
+  "version": "0.1.75",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -39,15 +39,14 @@
   "scripts": {
     "test": "vitest run --root ../.. --project mobx --project mobx-differential --project mobx-ssr"
   },
-  "dependencies": {
-    "mobx": "catalog:default"
-  },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "mobx": "^6.16.1",
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",
     "esbuild": "catalog:default",
+    "mobx": "catalog:default",
     "mobx-react-lite": "4.1.1",
     "octane": "workspace:*",
     "react": "catalog:default",

@@ -5,7 +5,8 @@
 // same partition: metadata renders into the head channel, the host body keeps
 // only its real children, and hydration adopts without mismatch warnings.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { createRoot, hydrateRoot, flushSync, resetFloatResourceState } from '../../src/index.js';
+import { createRoot, hydrateRoot, flushSync } from '../../src/index.js';
+import { resetFloatResourceState } from '../../src/internal/client.js';
 import * as ServerRT from 'octane/server';
 import { loadServerFixture } from '../_server-fixture.js';
 import { NestedHead, DeepNestedHead } from './_fixtures/nested-head.tsrx';
@@ -96,7 +97,7 @@ describe('nested-under-host document metadata', () => {
 		const r = await ServerRT.renderToString(srv.NestedHead, { title: 'Nested Title' });
 		// Land the head channel in the document head and the body in the container,
 		// the way a served page arrives.
-		const bodyStart = r.html.indexOf('<section');
+		const bodyStart = r.html.indexOf('<!--3-->');
 		document.head.insertAdjacentHTML('beforeend', r.html.slice(0, bodyStart));
 		container.innerHTML = r.html.slice(bodyStart);
 		hydrateRoot(container, NestedHead, { title: 'Nested Title' });

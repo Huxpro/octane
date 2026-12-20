@@ -227,9 +227,13 @@ describe('types mapping — template-directive keywords', () => {
 		code.slice(0, at).match(/<([A-Za-z$_][\w$]*)[^<]*$/)?.[1] ?? null;
 
 	it.each([
-		['@pending alone', '@try { <p>a</p> } @pending { <p>l</p> }', 'Suspense'],
-		['@catch alone', '@try { <p>a</p> } @catch (e) { <p>z</p> }', 'TsrxErrorBoundary'],
-		['both clauses', '@try { <p>a</p> } @pending { <p>l</p> } @catch (e) { <p>z</p> }', 'Suspense'],
+		['@pending alone', '@try { <p>a</p> } @pending { <p>l</p> }', '__Suspense'],
+		['@catch alone', '@try { <p>a</p> } @catch (e) { <p>z</p> }', '__TsrxErrorBoundary'],
+		[
+			'both clauses',
+			'@try { <p>a</p> } @pending { <p>l</p> } @catch (e) { <p>z</p> }',
+			'__Suspense',
+		],
 	])('resolves @try to the boundary it became — %s', (_label, body, expected) => {
 		const { source, code, mapping } = tryCase(body);
 		const pair = mapping.pairFromSource(source.indexOf('@try') + 1);
@@ -239,8 +243,8 @@ describe('types mapping — template-directive keywords', () => {
 	});
 
 	it.each([
-		['@pending', 'Suspense'],
-		['@catch', 'TsrxErrorBoundary'],
+		['@pending', '__Suspense'],
+		['@catch', '__TsrxErrorBoundary'],
 	])('resolves %s to the fallback it fills', (keyword, owner) => {
 		const { source, code, mapping } = tryCase(
 			'@try { <p>a</p> } @pending { <p>l</p> } @catch (e) { <p>z</p> }',
@@ -551,8 +555,13 @@ describe('client mapping — static template origins', () => {
 	// attributes and text have no map segment of their own. The compiler
 	// records their authored ranges out of band; without resolving those into
 	// the printed literal the whole static half of a component is unmappable.
+	// The trailing sibling keeps `</button>` in the template: the client leaves
+	// the close tags that end one to the parser.
 	const source = `export function App() @{
-	<button class="cta" type="submit">Increment</button>
+	<>
+		<button class="cta" type="submit">Increment</button>
+		<p>end</p>
+	</>
 }
 `;
 	const { code, mapping } = runtimeArtifact(source, 'client');
@@ -710,7 +719,7 @@ describe('Counter example — per-node mapping coverage', () => {
 		['element tag name', '<div class="demo"', 1, ['div']],
 		['its closing tag, which has its own authored range', '</div>', 2, ['div']],
 		['static attribute name', 'class="demo"', 1, ['class']],
-		['static attribute value, merged with the scoped class', 'demo"', 1, ['demo tsrx-e4a0861f']],
+		['static attribute value, merged with the scoped class', 'demo"', 1, ['demo tsrx-a975e8c3']],
 		['nested tag name', '<h2>', 1, ['h2']],
 		['its closing tag', '</h2>', 2, ['h2']],
 		['static text', 'Increment', 1, ['Increment']],
@@ -727,7 +736,7 @@ describe('Counter example — per-node mapping coverage', () => {
 		['the loop variable', '{item}', 1, ['item']],
 		// An event attribute name emits nothing of its own — the compiler claims
 		// it for the slot key the binding lowers to.
-		['an event attribute name', 'onClick', 1, ["'$$click'"]],
+		['an event attribute name', 'onClick', 1, ["'$oclick'"]],
 		// A directive resolves to its helper call AND every function it hoisted.
 		// A directive resolves to the helper call AND to every function it
 		// hoisted — both the declaration and the reference, so a click can land
@@ -743,7 +752,7 @@ describe('Counter example — per-node mapping coverage', () => {
 		['element tag name', '<div class="demo"', 1, ['div']],
 		['its closing tag', '</div>', 2, ['div']],
 		['static attribute name', 'class="demo"', 1, ['class']],
-		['static attribute value, merged with the scoped class', 'demo"', 1, ['demo tsrx-e4a0861f']],
+		['static attribute value, merged with the scoped class', 'demo"', 1, ['demo tsrx-a975e8c3']],
 		['nested tag name', '<h2>', 1, ['h2']],
 		['static text', 'Increment', 1, ['Increment']],
 		['tag inside an @if block', '<p class="hot"', 1, ['p']],
@@ -830,7 +839,7 @@ describe('Form actions example — attributes with no baked HTML', () => {
 			'disabled',
 			'disabled={status.pending}',
 			{
-				client: ['_$setBooleanAttributeIfChanged', "'disabled'"],
+				client: ['_$setBooleanAttribute', "'disabled'"],
 				server: ['_$ssrAttr', '"disabled"'],
 			},
 		],
@@ -863,15 +872,15 @@ describe('Form actions example — attributes with no baked HTML', () => {
 });
 
 // ── Props resolved as a GROUP rather than one call per attribute ─────────────
-// Two lowerings drop the authored name on the way out. A host with a spread, a
-// duplicate prop, or a value/defaultValue cascade routes every prop through one
-// commit-phase collector, `setHostPropSources(el, [[false, 'defaultValue', …]])`
-// — the per-source name literal is all that names each attribute. Server-side,
-// `<textarea>`/`<select>` value/defaultValue never serialize as attributes at
-// all: they become the content/projection call, which takes its writers
-// POSITIONALLY, so the helper alias is the only token there is. Reported as
-// hovering common controlled-form names lighting up nothing in the Compiled
-// pane.
+// A host with a spread, duplicate prop, or value/defaultValue cascade routes
+// its props through a grouped collector. Each source row's name literal names
+// the authored attribute; a direct control instead maps to its binding call.
+// Server-side, `<textarea>`/`<select>` values become content/projection calls
+// (in a module that imports `octane/signals`, signal-capable controls also emit
+// named writer records). Both are useful navigation targets. A textarea
+// cascade's two writers share one content call, so its names alias the same
+// output group. Every target must still resolve
+// back to the authored names instead of their value expressions.
 describe('grouped prop lowerings — commit sources and content positions', () => {
 	const SOURCE = `export default function App(props: {
 	rest: Record<string, unknown>;
@@ -905,8 +914,8 @@ describe('grouped prop lowerings — commit sources and content positions', () =
 			{ client: ["'value'"], server: ['_$ssrTextareaValue'] },
 		],
 		[
-			// Both writers feed ONE positional call on the server, so this name
-			// resolves through an alias onto the writer that anchors it.
+			// Both writers feed one positional call on the server, so this name
+			// aliases the controlled writer's content target.
 			'the default writer of a textarea cascade',
 			'defaultValue',
 			'{props.bio} defaultValue={',
@@ -936,6 +945,55 @@ describe('grouped prop lowerings — commit sources and content positions', () =
 			expect(pair!.source.map((range) => textAt(SOURCE, range))).toEqual([attr]);
 			// Which tokens, not how many: one attribute legitimately writes on both
 			// the mount and the update path.
+			expect([...new Set(pair!.output.map((range) => textAt(code, range)))].sort()).toEqual(
+				[...expected[mode]].sort(),
+			);
+			for (const range of pair!.output) {
+				expect(mapsBack(mapping, SOURCE, range.from + 1, attr)).toBe(true);
+			}
+		});
+	});
+});
+
+// A module that imports `octane/signals` keeps signal-capable controls: their
+// named writer records are navigation targets too, beside the content calls.
+describe('grouped prop lowerings — signal-capable controls', () => {
+	const SOURCE = `import 'octane/signals';
+export default function App(props: { bio: string; fallback: string; tone: string }) @{
+	<form>
+		<textarea value={props.bio} defaultValue={props.fallback} />
+		<select value={props.tone}><option value="a">A</option></select>
+	</form>
+}
+`;
+
+	type Row = [string, string, string, Record<'client' | 'server', string[]>];
+	const ROWS: Row[] = [
+		[
+			'the value writer of a textarea cascade',
+			'value',
+			'<textarea value={',
+			{ client: ["'value'"], server: ['"value"', '_$ssrTextareaValue'] },
+		],
+		[
+			'a select value driving option projection',
+			'value',
+			'<select value={',
+			{ client: ['_$bindSignalValue'], server: ['"value"', '_$ssrSelectScope'] },
+		],
+	];
+
+	describe.each([
+		['client', 'client' as const],
+		['server', 'server' as const],
+	])('%s output', (_label, mode) => {
+		const { code, mapping } = runtimeArtifact(SOURCE, mode);
+
+		it.each(ROWS)('resolves %s in both directions', (_name, attr, anchor, expected) => {
+			const at = SOURCE.indexOf(anchor) + anchor.indexOf(attr);
+			const pair = mapping.pairFromSource(at + 1);
+			expect(pair, `${attr} resolved to nothing`).not.toBeNull();
+			expect(pair!.source.map((range) => textAt(SOURCE, range))).toEqual([attr]);
 			expect([...new Set(pair!.output.map((range) => textAt(code, range)))].sort()).toEqual(
 				[...expected[mode]].sort(),
 			);

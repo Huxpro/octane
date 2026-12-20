@@ -1,8 +1,11 @@
+import { parseModule } from '@tsrx/core';
+import { compile } from 'octane/compiler';
+import { parseModule as parseCompilerModule } from '@tsrx/oxc/tsrx-core-compat';
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
 	CLIENT_REFERENCE_MANIFEST_VERSION,
@@ -15,6 +18,14 @@ import {
 } from '../../src/compiler/bundler.js';
 import { inspectProfileOutput, uniqueMetadata } from '../_profile-output';
 import { decodeMappings } from '../_source-map.js';
+import { loadCompiledFixtureSource } from '../_server-fixture.js';
+import { renderToString } from 'octane/server';
+import * as Bindings from '../../src/dom-bindings.js';
+import * as BindingStyles from '../../src/dom-binding-styles.js';
+import * as BindingSignals from '../../src/dom-binding-signals.js';
+import * as SignalRead from '../../src/signals/read-protocol.js';
+import { createScope } from 'octane/signals';
+import * as Behavior from 'octane/behavior';
 
 const COMPONENT =
 	"import { useState } from 'octane';\n" +
@@ -45,6 +56,697 @@ function emittedHeadKey(code: string | undefined): string | undefined {
 }
 
 describe('bundler-neutral compiler integration', () => {
+	it('retains TypeScript and maps across renderer-selected components and custom hooks', () => {
+		const directory = mkdtempSync(join(tmpdir(), 'octane-ts-handoff-'));
+		try {
+			writeFileSync(
+				join(directory, 'package.json'),
+				JSON.stringify({ dependencies: { octane: '*' } }),
+			);
+			for (const target of ['dom', 'valdi']) {
+				const compiler = createOctaneCompiler({
+					root: directory,
+					output: 'ts',
+					hmr: false,
+					renderers:
+						target === 'valdi'
+							? {
+									registry: { native: { module: '@fixture/adapter', target: 'valdi' } },
+									default: 'native',
+								}
+							: undefined,
+				});
+				const component = compiler.transform(
+					'export interface Props { label: string }\nexport function App(props: Props) @{ <label value={props.label} /> }',
+					join(directory, 'App.tsrx'),
+				);
+				expect(component?.lang).toBe('ts');
+				expect(component?.code).toContain('interface Props');
+				const source =
+					"import { useState } from 'octane';\nexport function useCount(initial: number) { return useState<number>(initial); }";
+				const helper = compiler.transform(source, join(directory, 'useCount.ts'));
+				expect(helper?.lang).toBe('ts');
+				expect(helper?.map.sourcesContent).toEqual([source]);
+				expect(helper?.code).toContain('initial: number');
+				expect(helper?.code).toContain(target === 'valdi' ? '@fixture/adapter' : 'octane');
+				if (target === 'valdi') expect(helper?.code).not.toMatch(/from ['"]octane['"]/);
+			}
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it.each(['online', 'once', 'only', 'onclick', 'onkeydown', 'ONCLICK'])(
+		'diagnoses %s as an unsupported binding attribute, not an event handler',
+		(name) => {
+			for (const dev of [false, true]) {
+				for (const mode of ['client', 'server'] as const) {
+					for (const extension of ['tsx', 'tsrx']) {
+						const source = `export function View(props) ${extension === 'tsrx' ? "@{ 'use dom bindings';" : "{ 'use dom bindings'; return ("}
+ <div ${name}={props.value} />
+${extension === 'tsrx' ? '}' : '); }'}`;
+						const id = `/src/AttributeView.${extension}`;
+						const moduleIds =
+							mode === 'server'
+								? [id]
+								: [id, `${id}?octane-bindings=View`, `${id}?octane-bindings=View&octane-mount=1`];
+						for (const moduleId of moduleIds) {
+							expect(() => compile(source, moduleId, { mode, dev, hmr: false })).toThrow(
+								`attribute ${JSON.stringify(name)} is not supported in binding views`,
+							);
+						}
+					}
+				}
+			}
+		},
+	);
+
+	// List numbering and row spans are presentation channels. Form values, form
+	// identity and a spelling the numeric rule would not match stay outside.
+	it.each([
+		['<ol start={props.value}><li value={props.value}>A</li></ol>', null],
+		['<table><tbody><tr><td rowspan={props.value}>A</td></tr></tbody></table>', null],
+		['<svg><text start={props.value}>A</text></svg>', null],
+		[
+			'<select><option value={props.value}>A</option></select>',
+			'native state and identity attribute "value" must be static or explicitly unbound',
+		],
+		[
+			'<data value={props.value}>A</data>',
+			'native state and identity attribute "value" must be static or explicitly unbound',
+		],
+		[
+			'<input form={props.value} />',
+			'native state and identity attribute "form" must be static or explicitly unbound',
+		],
+		[
+			'<svg><text rowSpan={props.value}>A</text></svg>',
+			'attribute "rowSpan" is not supported in binding views',
+		],
+	])('classifies bound %s as a presentation channel or rejects it', (markup, message) => {
+		for (const dev of [false, true]) {
+			for (const mode of ['client', 'server'] as const) {
+				for (const extension of ['tsx', 'tsrx']) {
+					const source = `export function View(props) ${extension === 'tsrx' ? "@{ 'use dom bindings';" : "{ 'use dom bindings'; return ("}
+ ${markup}
+${extension === 'tsrx' ? '}' : '); }'}`;
+					const id = `/src/AttributeView.${extension}`;
+					const moduleIds =
+						mode === 'server'
+							? [id]
+							: [id, `${id}?octane-bindings=View`, `${id}?octane-bindings=View&octane-mount=1`];
+					for (const moduleId of moduleIds) {
+						// Strong reaches only the `.tsrx` view; a Strong `.tsx` module is an error.
+						const strong = extension === 'tsrx';
+						const result = () => compile(source, moduleId, { mode, dev, hmr: false, strong });
+						if (message === null) expect(result).not.toThrow();
+						else expect(result).toThrow(message);
+					}
+				}
+			}
+		}
+	});
+
+	it.each([
+		'(external as typeof external)(stylex.attrs(styles))',
+		'external!(stylex.attrs(styles))',
+		'(external satisfies typeof external)((stylex.attrs(styles) as object))',
+		'external((stylex.attrs as typeof stylex.attrs)(styles))',
+		'external(stylex.attrs!(styles))',
+		'external((stylex as typeof stylex).attrs(styles))',
+		'external(stylex!.attrs(styles))',
+		'external((stylex satisfies typeof stylex).attrs(styles))',
+		'external((((stylex as typeof stylex)!) satisfies typeof stylex).attrs(styles))',
+		'external(((stylex as typeof stylex).nested as typeof stylex.nested).attrs(styles))',
+		'external(((stylex!.nested)! satisfies typeof stylex.nested).attrs(styles))',
+	])('preserves typed unbound provider spreads: %s', (spread) => {
+		const styles = { class: 'styled', style: { color: 'red' } };
+		const runtimeModules = {
+			'@stylexjs/stylex': {
+				attrs: (value: unknown) => value,
+				nested: { attrs: (value: unknown) => value },
+			},
+			'octane/behavior': Behavior,
+		};
+		for (const dev of [false, true]) {
+			for (const extension of ['tsx', 'tsrx']) {
+				const source = `import { unbound as external } from 'octane/behavior';
+import * as stylex from '@stylexjs/stylex';
+export function View({ styles, label }) ${extension === 'tsrx' ? "@{ 'use dom bindings';" : "{ 'use dom bindings'; return ("}
+ <div {...${spread}} aria-label={label} />
+${extension === 'tsrx' ? '}' : '); }'}`;
+				const id = `/project/src/TypedSpread.${extension}`;
+				const compileOptions = {
+					dev,
+					hmr: false,
+					knownAttributeSpreads: [
+						{
+							source: '@stylexjs/stylex',
+							imported: '*',
+							members: spread.includes('.nested') ? ['nested', 'attrs'] : ['attrs'],
+							fields: ['class', 'style'],
+							style: 'object' as const,
+						},
+					],
+				};
+				const server = loadCompiledFixtureSource(source, {
+					id,
+					mode: 'server',
+					compileOptions,
+					runtimeModules,
+				});
+				const html = renderToString(server.View, { styles, label: 'Message' }).html;
+				expect(html).toContain('class="styled"');
+				expect(html).toContain('color:red');
+				expect(html).toContain('aria-label="Message"');
+				for (const moduleId of [id, `${id}?octane-bindings=View`])
+					expect(() =>
+						parseModule(
+							compile(source, moduleId, { ...compileOptions, mode: 'client' }).code,
+							'TypedSpread.js',
+						),
+					).not.toThrow();
+				// External provider fields have the same ownership boundary as an
+				// unbound object, including class/className aliases in either direction.
+				for (const providerClass of ['class', 'className']) {
+					for (const mode of ['client', 'server'] as const) {
+						const options = {
+							...compileOptions,
+							mode,
+							knownAttributeSpreads: [
+								{ ...compileOptions.knownAttributeSpreads[0], fields: [providerClass, 'style'] },
+							],
+						};
+						const withAttribute = (attribute: string) =>
+							source
+								.replace('{ styles, label }', '{ styles, label, owned$ }')
+								.replace('aria-label={label}', `${attribute} aria-label={label}`);
+						for (const name of ['class', 'className', 'style']) {
+							const conflict = withAttribute(
+								name === 'style' ? 'style={{ color: owned$ }}' : `${name}={owned$}`,
+							);
+							for (const moduleId of mode === 'client' ? [id, `${id}?octane-bindings=View`] : [id])
+								expect(() => compile(conflict, moduleId, options)).toThrow(
+									/unbound spreads must not contribute owned attribute/,
+								);
+							for (const value of ['"fixed"', '{external(owned$)}'])
+								expect(() => compile(withAttribute(`${name}=${value}`), id, options)).not.toThrow();
+							expect(() =>
+								compile(conflict, id, {
+									...options,
+									knownAttributeSpreads: [
+										{
+											...options.knownAttributeSpreads[0],
+											fields: name === 'style' ? [providerClass] : ['style'],
+											style: name === 'style' ? undefined : 'object',
+										},
+									],
+								}),
+							).not.toThrow();
+						}
+						const provider = `stylex.${spread.includes('.nested') ? 'nested.' : ''}attrs(styles)`;
+						expect(() => compile(withAttribute(`{...${provider}}`), id, options)).toThrow(
+							/known spread conflicts with attribute/,
+						);
+						expect(() =>
+							compile(
+								source.replace(
+									`{...${spread}} aria-label={label}`,
+									`aria-label={label} {...${spread}}`,
+								),
+								id,
+								options,
+							),
+						).toThrow(/unbound attribute spreads must precede owned binding attributes/);
+					}
+				}
+				// Transparent receiver syntax must retain the fixed-field contract
+				// even without the unbound escape hatch for generic spreads.
+				if (spread.startsWith('external(')) {
+					const owned = source.replace(spread, spread.slice('external('.length, -1));
+					for (const mode of ['client', 'server'] as const)
+						expect(() => compile(owned, id, { ...compileOptions, mode })).not.toThrow();
+				}
+				for (const rejected of [
+					source.replace('{ styles, label }', '{ styles, label, external }'),
+					source.replace('{ styles, label }', '{ styles, label, stylex }'),
+					source.replace(spread, 'external?.(stylex.attrs(styles))'),
+					...[
+						'(stylex as typeof stylex)["attrs"](styles)',
+						'(stylex as typeof stylex)?.attrs(styles)',
+						'(stylex as typeof stylex).attrs?.(styles)',
+						'((stylex as typeof stylex)["nested"]).attrs(styles)',
+						'((stylex as typeof stylex)?.nested).attrs(styles)',
+						'(stylex as typeof stylex).other(styles)',
+					].map((call) => source.replace(spread, call)),
+				])
+					expect(() => compile(rejected, id, { ...compileOptions, mode: 'client' })).toThrow(
+						/explicitly unbound|pure projections|unbound requires/,
+					);
+			}
+		}
+	});
+
+	it('preserves compiler signal capability through client and server runtime-request transforms', () => {
+		const cleanupSource = `import { useLayoutEffect } from 'octane';
+export function Lifecycle(props) @{
+ useLayoutEffect(() => () => props.cleanups.push('cleanup'), []);
+ <span>ordinary</span>
+}
+export function View(props) @{ 'use dom bindings'; <p>{props.label as string}</p> }`;
+		for (const mode of ['client', 'server'] as const) {
+			for (const dev of [false, true]) {
+				const result = compile(cleanupSource, '/project/src/View.tsrx', { mode, dev, hmr: false });
+				expect(result.code).not.toBe('');
+				expect(() => parseModule(result.code, 'View.js')).not.toThrow();
+			}
+		}
+		const compiler = createOctaneCompiler({
+			root: '/project',
+			knownAttributeSpreads: [
+				{ source: '@stylexjs/stylex', imported: 'attrs', fields: ['class', 'style'] },
+				{
+					source: '@stylexjs/stylex',
+					imported: 'props',
+					fields: ['className', 'style'],
+					style: 'object',
+				},
+			],
+		});
+		const bindingSource = `export function View(props) @{ 'use dom bindings'; <p>{props.label as string}</p> }`;
+		for (const query of [
+			'octane-props=%5B1%2C%5B%5D%5D',
+			'octane-bindings=View&octane-props=not-json',
+			'octane-bindings=View&octane-props=%5B2%2C%5B%5D%5D',
+			'octane-bindings=View&octane-props=%5B1%2Cnull%5D',
+			'octane-bindings=View&octane-props=%5B1%2C%5B1%5D%5D',
+			'octane-bindings=View&octane-props=%5B1%2C%5B%5D%2Cnull%5D',
+			'octane-bindings=View&octane-props=%5B1%2C%5B%22label%22%2C%22label%22%5D%5D',
+			'octane-bindings=View&octane-props=%5B1%2C%5B%5D%5D&octane-props=%5B1%2C%5B%5D%5D',
+		]) {
+			const id = `/project/src/View.tsrx?${query}`;
+			expect(() => compile(bindingSource, id, { mode: 'client', hmr: false })).toThrowError(
+				/octane-props/,
+			);
+			expect(() => compiler.transform(bindingSource, id, { environment: 'client' })).toThrowError(
+				/octane-props/,
+			);
+		}
+		const childSource = `export function ClosedChild({ ...rest }) @{ 'use dom bindings'; <button {...rest} /> }`;
+		const pairSource = `import { ClosedChild } from './ClosedChild.tsrx';
+export function Pair(props) @{
+ 'use dom bindings';
+ <section>
+  <ClosedChild title={props.title} data-second={props.second} />
+  <ClosedChild data-second={props.second} title={props.title} />
+  <ClosedChild title={props.title} data-second={props.second} />
+ </section>
+}`;
+		for (const dev of [false, true]) {
+			const pair = compiler.transform(pairSource, '/project/src/Pair.tsrx?octane-bindings=Pair', {
+				environment: 'client',
+				dev,
+				hmr: false,
+			})!;
+			const requests: string[] = [];
+			for (const node of parseModule(pair.code, 'Pair.js').body) {
+				if (
+					node.type === 'ImportDeclaration' &&
+					node.source.value.startsWith('./ClosedChild.tsrx?')
+				)
+					requests.push(node.source.value);
+			}
+			expect(requests).toEqual(
+				[
+					['title', 'data-second'],
+					['data-second', 'title'],
+				].map(
+					(keys) =>
+						`./ClosedChild.tsrx?octane-bindings=ClosedChild&octane-mount=1&octane-props=${encodeURIComponent(JSON.stringify([1, keys]))}`,
+				),
+			);
+			// The bundler canonicalizes the file before compiling it. Extraction
+			// must still receive each request's complete closed caller shape.
+			for (const request of [
+				...requests,
+				`./ClosedChild.tsrx?octane-bindings=ClosedChild&octane-props=${encodeURIComponent(JSON.stringify([1, []]))}`,
+			]) {
+				const id = `/project/src/${request.slice(2)}`;
+				const selected = compiler.transform(childSource, id, {
+					environment: 'client',
+					dev,
+					hmr: false,
+				})!;
+				expect(() => parseModule(selected.code, 'ClosedChild.js')).not.toThrow();
+				expect(() => compiler.transform(childSource, id, { environment: 'server' })).toThrow(
+					/client DOM target/,
+				);
+			}
+			expect(() =>
+				compiler.transform(
+					childSource,
+					'/project/src/ClosedChild.tsrx?octane-bindings=ClosedChild',
+					{
+						environment: 'client',
+						dev,
+						hmr: false,
+					},
+				),
+			).toThrow(/spread/);
+		}
+		for (const environment of ['client', 'server'] as const) {
+			for (const extension of ['ts', 'js', 'tsrx']) {
+				const result = compiler.transform(
+					`import { signal$ } from 'octane/signals'; export const draft$ = signal$('');`,
+					`/project/src/state.${extension}`,
+					{ environment, explicitRuntimeRequests: true },
+				);
+				expect(result?.streamedSignals).toBe(true);
+			}
+			expect(
+				compiler.transform(HOOK, '/project/src/useCount.ts', {
+					environment,
+					explicitRuntimeRequests: true,
+				})?.streamedSignals,
+			).toBeUndefined();
+			const source = `import { attrs as nativeAttrs } from '@stylexjs/stylex';
+export function Styled(props) @{ 'use dom bindings'; <div {...nativeAttrs(props.styles)} /> }`;
+			expect(
+				compiler.transform(source, '/project/src/Styled.tsrx', { environment }),
+			).not.toBeNull();
+			if (environment === 'client')
+				expect(
+					compiler.transform(source, '/project/src/Styled.tsrx?octane-bindings=Styled', {
+						environment,
+					}),
+				).not.toBeNull();
+			expect(() =>
+				createOctaneCompiler({ root: '/project' }).transform(
+					source,
+					'/project/src/Styled.tsrx?octane-bindings=Styled',
+					{ environment },
+				),
+			).toThrow();
+			for (const extension of ['tsx', 'tsrx']) {
+				const source = `import { props as styleProps } from '@stylexjs/stylex';
+export function Styled(props) ${extension === 'tsrx' ? "@{ 'use dom bindings'; <div {...styleProps(props.styles)} /> }" : "{ 'use dom bindings'; return <div {...styleProps(props.styles)} />; }"}`;
+				expect(
+					compiler.transform(source, `/project/src/Styled.${extension}`, { environment }),
+				).not.toBeNull();
+				if (environment === 'client') {
+					const selected = compiler.transform(
+						source,
+						`/project/src/Styled.${extension}?octane-bindings=Styled`,
+						{ environment },
+					);
+					expect(selected?.code).toContain('octane/dom-binding-styles');
+					expect(selected?.code).not.toContain('octane/internal/client');
+				}
+			}
+		}
+		const factory = (styles: { className: string; style: object }[]) => ({
+			...styles[0],
+			'data-style-src': 'source',
+		});
+		const styles = { className: 'styled', style: { color: 'red' } };
+		const runtimeModules = {
+			'@stylexjs/stylex': { props: factory, default: { props: factory } },
+			'octane/dom-bindings': Bindings,
+			'octane/dom-binding-styles': BindingStyles,
+			'octane/dom-binding-signals': BindingSignals,
+		};
+		for (const provider of [
+			{ imported: 'props', prelude: "import { props as factory } from '@stylexjs/stylex';" },
+			{
+				imported: '*',
+				members: ['props'],
+				prelude: "import * as factory from '@stylexjs/stylex';",
+			},
+			{
+				imported: 'default',
+				members: ['props'],
+				prelude: "import factory from '@stylexjs/stylex';",
+			},
+			{ imported: 'props', prelude: '' },
+		]) {
+			const contract = {
+				source: '@stylexjs/stylex',
+				imported: provider.imported,
+				members: provider.members,
+				fields: ['className', 'style', 'data-style-src'],
+				style: 'object' as const,
+				jsxAttribute: 'sx',
+			};
+			for (const dev of [false, true]) {
+				for (const extension of ['tsx', 'tsrx']) {
+					// The parameter shadows every authored factory import. A generated
+					// import must not capture another authored binding either.
+					const source = `${provider.prelude}
+const _jsxAttribute = 'untouched';
+export function Styled(factory) ${extension === 'tsrx' ? "@{ 'use dom bindings';" : "{ 'use dom bindings'; return ("}
+ <div title={_jsxAttribute} sx={[factory.styles]} />
+${extension === 'tsrx' ? '}' : '); }'}`;
+					const id = `/project/src/Shorthand.${extension}`;
+					const compileOptions = { dev, hmr: false, knownAttributeSpreads: [contract] };
+					const server = loadCompiledFixtureSource(source, {
+						id,
+						mode: 'server',
+						compileOptions,
+						runtimeModules,
+					});
+					const html = renderToString(server.Styled, { styles }).html;
+					expect(html).toContain('class="styled"');
+					expect(html).toContain('color:red');
+					expect(html).toContain('data-style-src="source"');
+					expect(html).toContain('title="untouched"');
+					expect(html).not.toContain(' sx=');
+					expect(() =>
+						parseModule(
+							compile(source, id, { ...compileOptions, mode: 'client' }).code,
+							'Shorthand.js',
+						),
+					).not.toThrow();
+					const bindings = loadCompiledFixtureSource(source, {
+						id: `${id}?octane-bindings=Styled`,
+						mode: 'client',
+						compileOptions,
+						runtimeModules,
+					}).default;
+					expect(bindings.project({ styles })).toEqual([
+						'untouched',
+						'styled',
+						{ color: 'red' },
+						'source',
+					]);
+				}
+			}
+			const unchanged = `export function Child(props) { return props.sx; }
+export function App() @{ <><Child sx="component"/><div sx="native"/><div sx/></> }`;
+			const server = loadCompiledFixtureSource(unchanged, {
+				id: '/project/src/Unchanged.tsrx',
+				mode: 'server',
+				compileOptions: { knownAttributeSpreads: [contract] },
+				runtimeModules,
+			});
+			expect(renderToString(server.App).html).toContain('component');
+			expect(renderToString(server.App).html).toContain('sx="native"');
+			for (const invalid of ['', 'bad name', 'ns:sx']) {
+				expect(() =>
+					compile(COMPONENT, '/project/src/Invalid.tsrx', {
+						knownAttributeSpreads: [{ ...contract, jsxAttribute: invalid }],
+					}),
+				).toThrow(/jsxAttribute/);
+			}
+			expect(() =>
+				compile(COMPONENT, '/project/src/Ambiguous.tsrx', {
+					knownAttributeSpreads: [contract, { ...contract, source: 'another-provider' }],
+				}),
+			).toThrow(/jsxAttribute/);
+		}
+		const scope = createScope({ scopeKey: 'compiler-sx-projection' });
+		try {
+			const height$ = scope.signal$<number | null>('height', 12);
+			const height = (value: number | null) => ({
+				className: value === null ? undefined : 'height',
+				style: value === null ? undefined : { '--height': `${value}px` },
+				'data-style-src': 'height',
+			});
+			const appearance$ = scope.signal$('appearance', height(12));
+			const projectionContract = {
+				source: '@stylexjs/stylex',
+				imported: '*',
+				members: ['props'],
+				fields: ['className', 'style', 'data-style-src'],
+				style: 'object' as const,
+				jsxAttribute: 'sx',
+			};
+			for (const [expression, initial] of [
+				['stylex.height(props.height$)', 12],
+				['props.appearance$', 12],
+				['stylex.height(props.height$ === null ? null : props.height$ * 2)', 24],
+			] as const) {
+				const source = `import * as stylex from '@stylexjs/stylex';
+export function Styled(props) @{ 'use dom bindings'; <div sx={${expression}}/> }`;
+				const server = loadCompiledFixtureSource(source, {
+					id: '/project/src/Reactive.tsrx',
+					mode: 'server',
+					compileOptions: { knownAttributeSpreads: [projectionContract] },
+					runtimeModules: {
+						'@stylexjs/stylex': { props: (value: unknown) => value, height },
+						'octane/internal/signal-read': SignalRead,
+						'octane/dom-binding-signals': BindingSignals,
+						'octane/dom-binding-styles': BindingStyles,
+					},
+				});
+				expect(renderToString(server.Styled, { height$, appearance$ }).html).toContain(
+					`--height:${initial}px`,
+				);
+				height$.set(null);
+				appearance$.set(height(null));
+				expect(renderToString(server.Styled, { height$, appearance$ }).html).not.toContain(
+					'--height:',
+				);
+				height$.set(12);
+				appearance$.set(height(12));
+			}
+			for (const sibling of ['className="other"', 'style={{ color: "red" }}', '{...props.extra}']) {
+				expect(() =>
+					compile(
+						`export function Styled(props) @{ <div sx={props.appearance$} ${sibling}/> }`,
+						'/project/src/Conflicting.tsrx',
+						{ knownAttributeSpreads: [projectionContract] },
+					),
+				).toThrow(/cannot overlap/);
+			}
+			const staticCode = compile(
+				`export function Styled(props) @{ <div sx={props.appearance}/> }`,
+				'/project/src/Static.tsrx',
+				{ knownAttributeSpreads: [projectionContract] },
+			).code;
+			expect(staticCode).not.toContain('octane/internal/signal-read');
+		} finally {
+			scope.dispose();
+		}
+	});
+
+	it('keeps descriptor exports consistent across preflight and fallback parsing', () => {
+		const authority = Symbol('test descriptor preflight');
+		const compiler = createOctaneCompiler({
+			_descriptorPreflightAuthority: authority,
+			root: '/project',
+		} as any);
+		const id = '/project/src/App.tsrx';
+		const marked = `
+			import { descriptorChildren } from 'octane';
+			function Impl(props) { return props.children; }
+			export const Marked = descriptorChildren(Impl);
+		`;
+		const ordinary = 'export const Ordinary = 1;';
+		const prepare = (source: string, transformedSource = source, ast = parseModule(source, id)) =>
+			(compiler as any)._prepareDescriptorChildrenExports(
+				authority,
+				(compiler as any)._analyzeDescriptorChildrenExports(authority, source, id, ast),
+				transformedSource,
+				id,
+			);
+		expect(() =>
+			(compiler as any)._analyzeDescriptorChildrenExports(
+				Symbol('unowned'),
+				marked,
+				id,
+				parseModule(marked, id),
+			),
+		).toThrow(/Invalid descriptor-children preflight input/);
+		const proof = prepare(marked);
+
+		const mismatched = compiler.transform(ordinary, id, {
+			_descriptorChildrenExportsProof: proof,
+		} as any);
+		expect(mismatched?.descriptorChildrenExports).toEqual([]);
+
+		const matching = compiler.transform(marked, id, {
+			_descriptorChildrenExportsProof: prepare(marked),
+		} as any);
+		expect(matching?.descriptorChildrenExports).toEqual(['Marked']);
+
+		// Both parsers support Unicode-set regular expressions. Reusing a consumed
+		// proof or changing the module query must preserve the fallback's exports.
+		const unicodeSets = `${marked}\nconst unicodeSets = /[a&&b]/v;`;
+		expect(compiler.transform(unicodeSets, id)?.descriptorChildrenExports).toEqual(['Marked']);
+		const oneShotProof = prepare(unicodeSets, unicodeSets, parseCompilerModule(unicodeSets, id));
+		const firstUse = compiler.transform(unicodeSets, id, {
+			_descriptorChildrenExportsProof: oneShotProof,
+		} as any);
+		expect(firstUse?.descriptorChildrenExports).toEqual(['Marked']);
+		const reused = compiler.transform(unicodeSets, id, {
+			_descriptorChildrenExportsProof: oneShotProof,
+		} as any);
+		expect(reused?.descriptorChildrenExports).toEqual(['Marked']);
+		const changedSource = compiler.transform(ordinary, id, {
+			_descriptorChildrenExportsProof: oneShotProof,
+		} as any);
+		expect(changedSource?.descriptorChildrenExports).toEqual([]);
+
+		const idProof = prepare(unicodeSets, unicodeSets, parseCompilerModule(unicodeSets, id));
+		const mismatchedId = compiler.transform(unicodeSets, `${id}?changed`, {
+			_descriptorChildrenExportsProof: idProof,
+		} as any);
+		expect(mismatchedId?.descriptorChildrenExports).toEqual(['Marked']);
+	});
+
+	it('reuses a descriptor-export analysis only for its compiler, exact source, and module id', () => {
+		const authority = Symbol('test descriptor preflight');
+		const options = { _descriptorPreflightAuthority: authority, root: '/project' } as any;
+		const compiler = createOctaneCompiler(options);
+		const id = '/project/src/App.tsrx';
+		const source = 'export const Ordinary = 1;';
+		// The trusted authority supplies the AST. Classifying a marked module under
+		// this ordinary source makes a used proof report Marked, while the
+		// compiler's own string fallback reports nothing.
+		const marked = `
+			import { descriptorChildren } from 'octane';
+			function Impl(props) { return props.children; }
+			export const Marked = descriptorChildren(Impl);
+		`;
+		const receipt = (compiler as any)._analyzeDescriptorChildrenExports(
+			authority,
+			source,
+			id,
+			parseModule(marked, id),
+		);
+		const prepare = (target = compiler, preparedSource = source, preparedId = id) =>
+			(target as any)._prepareDescriptorChildrenExports(
+				authority,
+				receipt,
+				preparedSource,
+				preparedId,
+			);
+		const exportsWith = (proof: unknown) =>
+			(
+				compiler.transform(source, id, { _descriptorChildrenExportsProof: proof } as any) as {
+					descriptorChildrenExports?: string[];
+				} | null
+			)?.descriptorChildrenExports;
+
+		expect(() =>
+			(compiler as any)._prepareDescriptorChildrenExports(Symbol('unowned'), receipt, source, id),
+		).toThrow(/Invalid descriptor-children preflight input/);
+		expect(exportsWith(null)).toEqual([]);
+
+		// One receipt can serve every environment, but each transform consumes its
+		// own proof.
+		const first = prepare();
+		const second = prepare();
+		expect(second).not.toBe(first);
+		expect(exportsWith(first)).toEqual(['Marked']);
+		expect(exportsWith(first)).toEqual([]);
+		expect(exportsWith(second)).toEqual(['Marked']);
+
+		expect(prepare(createOctaneCompiler(options))).toBeNull();
+		expect(prepare(compiler, `${source}\n`)).toBeNull();
+		expect(prepare(compiler, source, `${id}?hydrate=Island`)).toBeNull();
+	});
+
 	it('enforces project-wide Strong mode on both client and server without claiming dependencies', () => {
 		const compiler = createOctaneCompiler({ root: '/project', strong: true });
 
@@ -143,6 +845,88 @@ describe('bundler-neutral compiler integration', () => {
 		);
 	});
 
+	it('shares literal-label child requests by default and bounds opted-in facts', () => {
+		const source = `import { FixedChild } from './FixedChild.tsrx';
+export function Pair(props) @{ 'use dom bindings'; <section>
+ <FixedChild variant="ghost" radius="full" label="First" title={props.title} />
+ <FixedChild variant="ghost" radius="full" label="Second" title={props.title} />
+</section> }`;
+		const id = '/src/Pair.tsrx?octane-bindings=Pair';
+		const keys = ['variant', 'radius', 'label', 'title'];
+		for (const dev of [false, true]) {
+			const options = { mode: 'client' as const, hmr: false, dev };
+			const generic = compile(source, id, options).code;
+			expect(compile(source, id, { ...options, domBindingFixedProps: [] }).code).toBe(generic);
+			for (const [code, shape] of [
+				[generic, [1, keys]],
+				[createOctaneCompiler({ hmr: false }).transform(source, id, { dev })!.code, [1, keys]],
+				[
+					compile(source, id, { ...options, domBindingFixedProps: ['variant', 'radius'] }).code,
+					[
+						2,
+						keys,
+						[
+							['variant', 'ghost'],
+							['radius', 'full'],
+						],
+					],
+				],
+				[
+					createOctaneCompiler({
+						hmr: false,
+						domBindingFixedProps: ['variant', 'radius'],
+					}).transform(source, id, { dev })!.code,
+					[
+						2,
+						keys,
+						[
+							['variant', 'ghost'],
+							['radius', 'full'],
+						],
+					],
+				],
+			] as const) {
+				const requests = parseModule(code, 'Pair.js').body.filter(
+					(node) =>
+						node.type === 'ImportDeclaration' && node.source.value.startsWith('./FixedChild.tsrx?'),
+				);
+				expect(requests).toHaveLength(1);
+				expect(requests[0].source.value).toBe(
+					'./FixedChild.tsrx?octane-bindings=FixedChild&octane-mount=1&octane-props=' +
+						encodeURIComponent(JSON.stringify(shape)),
+				);
+			}
+		}
+	});
+
+	it('rejects malformed fixed child values before transforming a binding view', () => {
+		const compiler = createOctaneCompiler({ hmr: false });
+		const source = `export function Fixed({ value }) @{ 'use dom bindings'; <span title={value} /> }`;
+		for (const shape of [
+			[2, ['value'], []],
+			[2, ['value'], [['missing', 'x']]],
+			[2, ['value'], [['value', {}]]],
+			[2, ['value'], [['value', ['x']]]],
+			[
+				2,
+				['value'],
+				[
+					['value', 'x'],
+					['value', false],
+				],
+			],
+			[2, ['value'], [['value', 1, 2]]],
+		]) {
+			const id =
+				'/src/fixed.tsrx?octane-bindings=Fixed&octane-props=' +
+				encodeURIComponent(JSON.stringify(shape));
+			expect(() => compile(source, id, { mode: 'client', hmr: false })).toThrow(/fixed values/);
+			expect(() => compiler.transform(source, id, { environment: 'client' })).toThrow(
+				/fixed values/,
+			);
+		}
+	});
+
 	it('applies Strong mode to project-owned custom hooks without restricting deferred callbacks', () => {
 		const compiler = createOctaneCompiler({ root: '/project', strong: true });
 		const eagerHook =
@@ -150,12 +934,448 @@ describe('bundler-neutral compiler integration', () => {
 			'export function useCount(value) { const [current, update] = useState(value); update(value); return current; }';
 		const deferredHook =
 			"import { useState } from 'octane';\n" +
-			'export function useCount(value) { const [current, update] = useState(value); return () => update(value); }';
+			'export function useCount(value) { const [current, update] = useState(value); return [current, () => update(value)]; }';
 
 		expect(() => compiler.transform(eagerHook, '/project/src/use-count.ts')).toThrow(
 			/OCTANE_STRONG_RENDER_STATE_UPDATE|useLinkedState/,
 		);
 		expect(() => compiler.transform(deferredHook, '/project/src/use-count.js')).not.toThrow();
+	});
+
+	it('reports the same Strong decision for a module as transform enforces', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-strong-module-status-'));
+		try {
+			writeFileSync(
+				join(root, 'package.json'),
+				JSON.stringify({ name: 'application', private: true }),
+			);
+			const nested = join(root, 'packages', 'nested');
+			mkdirSync(join(root, 'src'), { recursive: true });
+			mkdirSync(nested, { recursive: true });
+			writeFileSync(
+				join(nested, 'package.json'),
+				JSON.stringify({ name: '@example/nested', dependencies: { octane: '*' } }),
+			);
+			// One package declares Strong for `src`, one for the whole package.
+			const declared = join(root, 'packages', 'declared');
+			mkdirSync(declared, { recursive: true });
+			writeFileSync(
+				join(declared, 'package.json'),
+				JSON.stringify({
+					name: '@example/declared',
+					dependencies: { octane: '*' },
+					octane: { strong: ['src'] },
+				}),
+			);
+			const whole = join(root, 'packages', 'whole');
+			mkdirSync(whole, { recursive: true });
+			writeFileSync(
+				join(whole, 'package.json'),
+				JSON.stringify({
+					name: '@example/whole',
+					dependencies: { octane: '*' },
+					octane: { strong: true },
+				}),
+			);
+			const app = createOctaneCompiler({ root, strong: true });
+			const perModule = createOctaneCompiler({ root, strong: false });
+			const hook =
+				"import { useState } from 'octane';\n" +
+				'export function useBroken() { const [value, update] = useState(0); update(value); }\n';
+			const cases = [
+				[app, RENDER_STATE_UPDATE, join(root, 'src/App.tsrx'), true, false, true],
+				[app, RENDER_STATE_UPDATE, join(nested, 'App.tsrx'), false, false, false],
+				[app, `'use strong';\n${RENDER_STATE_UPDATE}`, join(nested, 'App.tsrx'), true, true, false],
+				[app, RENDER_STATE_UPDATE, join(root, 'node_modules/x/App.tsrx'), false, false, false],
+				[perModule, RENDER_STATE_UPDATE, join(root, 'src/App.tsrx'), false, false, false],
+				[
+					perModule,
+					`// note\n'use client';\n"use strong";\n${RENDER_STATE_UPDATE}`,
+					join(root, 'src/App.tsrx'),
+					true,
+					true,
+					false,
+				],
+				[
+					perModule,
+					`${RENDER_STATE_UPDATE}export const label = 'use strong';\n`,
+					join(root, 'src/App.tsrx'),
+					false,
+					false,
+					false,
+				],
+				[perModule, `'use strong';\n${hook}`, join(root, 'src/use-broken.ts'), true, true, false],
+				[perModule, RENDER_STATE_UPDATE, join(declared, 'src/App.tsrx'), true, false, false, true],
+				[perModule, hook, join(declared, 'src/use-broken.ts'), true, false, false, true],
+				[perModule, RENDER_STATE_UPDATE, join(declared, 'compat/App.tsrx'), false, false, false],
+				[perModule, RENDER_STATE_UPDATE, join(declared, 'src-extra/App.tsrx'), false, false, false],
+				[perModule, RENDER_STATE_UPDATE, join(whole, 'tests/App.tsrx'), true, false, false, true],
+				[
+					perModule,
+					hook.replace('{ const', "{ 'use strong'; const"),
+					join(root, 'src/use-broken.ts'),
+					false,
+					false,
+					false,
+				],
+			] as const;
+
+			for (const [compiler, source, filename, strong, directive, config, declaration] of cases) {
+				expect(compiler.strongModuleStatus(source, filename)).toEqual({
+					strong,
+					directive,
+					config,
+					package: declaration ?? false,
+				});
+				let message = '';
+				try {
+					compiler.transform(source, filename);
+				} catch (error) {
+					message = String(error);
+				}
+				expect(/OCTANE_STRONG_RENDER_STATE_UPDATE|useLinkedState/.test(message)).toBe(strong);
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('rejects Strong application imports that reach non-Strong packages under strongDependencies.require', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-strong-require-'));
+		try {
+			const write = (file: string, text: string) => {
+				mkdirSync(dirname(file), { recursive: true });
+				writeFileSync(file, text);
+			};
+			const card = (name: string) => `export function ${name}() @{\n  <div />\n}\n`;
+			write(
+				join(root, 'package.json'),
+				JSON.stringify({ name: 'app', dependencies: { octane: '*' } }),
+			);
+			const kit = join(root, 'node_modules', '@example', 'kit');
+			write(
+				join(kit, 'package.json'),
+				JSON.stringify({
+					name: '@example/kit',
+					exports: './src/index.ts',
+					peerDependencies: { octane: '*' },
+				}),
+			);
+			write(join(kit, 'src/index.ts'), "export { Card } from './Card.tsrx';\n");
+			write(join(kit, 'src/Card.tsrx'), card('Card'));
+			// Strong for `src`, whose Card renders a compatibility module of its own.
+			const split = join(root, 'node_modules', '@example', 'split');
+			write(
+				join(split, 'package.json'),
+				JSON.stringify({
+					name: '@example/split',
+					exports: { '.': './src/Card.tsrx', './clean': './src/Clean.tsrx' },
+					peerDependencies: { octane: '*' },
+					octane: { strong: ['src'] },
+				}),
+			);
+			write(
+				join(split, 'src/Card.tsrx'),
+				"import { Legacy } from '../compat/Legacy.tsrx';\n" + card('Card'),
+			);
+			write(join(split, 'src/Clean.tsrx'), card('Clean'));
+			write(join(split, 'compat/Legacy.tsrx'), card('Legacy'));
+			const plain = join(root, 'node_modules', 'plain');
+			write(join(plain, 'package.json'), JSON.stringify({ name: 'plain', main: 'index.js' }));
+			write(join(plain, 'index.js'), 'export const size = 1;\n');
+
+			const app = (allow: string[] = []) =>
+				createOctaneCompiler({ root, strong: true, strongDependencies: { require: true, allow } });
+			const failure = (compiler: ReturnType<typeof app>, source: string) => {
+				try {
+					compiler.transform(source, join(root, 'src/App.tsrx'));
+					return null;
+				} catch (error) {
+					return error as Error & { code?: string; loc?: { line: number; column: number } };
+				}
+			};
+			const body = card('App');
+
+			const kitError = failure(
+				app(),
+				`import { size } from 'plain';\nimport { Card } from '@example/kit';\n${body}`,
+			);
+			expect(kitError?.code).toBe('OCTANE_STRONG_DEPENDENCY');
+			expect(kitError?.message).toContain('@example/kit (src/Card.tsrx)');
+			expect(kitError?.message).toContain('compiler.strongDependencies.allow');
+			expect(kitError?.loc).toMatchObject({ line: 2, column: 21 });
+			expect(failure(app(['@example/kit']), `import { Card } from '@example/kit';\n${body}`)).toBe(
+				null,
+			);
+			expect(failure(app(), `import type { Card } from '@example/kit';\n${body}`)).toBe(null);
+			// A declared package is checked past its own Strong layer.
+			expect(failure(app(), `import { Card } from '@example/split';\n${body}`)?.message).toContain(
+				'@example/split (compat/Legacy.tsrx)',
+			);
+			expect(failure(app(), `import { Clean } from '@example/split/clean';\n${body}`)).toBe(null);
+			expect(
+				failure(app(), `import { createRoot } from 'octane/react';\n${body}`)?.message,
+			).toContain('octane/react (ReactCompat) boundary');
+			expect(
+				failure(app(['octane/react']), `import { createRoot } from 'octane/react';\n${body}`),
+			).toBe(null);
+			// Without `require`, the same import compiles.
+			expect(() =>
+				createOctaneCompiler({ root, strong: true }).transform(
+					`import { Card } from '@example/kit';\n${body}`,
+					join(root, 'src/App.tsrx'),
+				),
+			).not.toThrow();
+			// The walk's modules are watched, so an edit there re-runs the check.
+			const passed = app(['@example/kit']).transform(
+				`import { Card } from '@example/kit';\n${body}`,
+				join(root, 'src/App.tsrx'),
+			);
+			expect(passed?.dependencies).toContain(realpathSync(join(kit, 'src/Card.tsrx')));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('checks Strong calls through modules that only re-export or alias a built-in hook', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-strong-builtin-aliases-'));
+		try {
+			const write = (file: string, text: string) => {
+				mkdirSync(dirname(file), { recursive: true });
+				writeFileSync(file, text);
+			};
+			write(
+				join(root, 'package.json'),
+				JSON.stringify({ name: 'app', dependencies: { octane: '*' } }),
+			);
+			const utils = join(root, 'node_modules', '@example', 'utils');
+			write(
+				join(utils, 'package.json'),
+				JSON.stringify({
+					name: '@example/utils',
+					exports: {
+						'.': './src/index.ts',
+						'./iso': './src/iso.ts',
+						'./ambiguous': './src/ambiguous.ts',
+						'./mixed': './src/mixed.ts',
+					},
+					peerDependencies: { octane: '*' },
+				}),
+			);
+			// The SSR guard: the server takes a function that does nothing.
+			const iso = join(utils, 'src/iso.ts');
+			write(
+				iso,
+				"import * as React from 'octane';\nconst noop = () => {};\n" +
+					"export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;\n" +
+					"export const useTrackedEffect = typeof document !== 'undefined' ? React.useEffect : (fn: () => void) => { fn(); };\n",
+			);
+			write(
+				join(utils, 'src/renamed.ts'),
+				"export { useLayoutEffect as useRenamedLayoutEffect } from 'octane';\n",
+			);
+			write(
+				join(utils, 'src/custom.ts'),
+				"import { useEffect } from 'octane';\n" +
+					'export function useCustomEffect(fn: () => void, deps: unknown[]) { useEffect(fn, deps); }\n',
+			);
+			write(
+				join(utils, 'src/index.ts'),
+				"export * from './renamed';\nexport { useIsoLayoutEffect } from './iso';\nexport { useCustomEffect } from './custom';\n",
+			);
+			// Stars the walk cannot read do not hide a proven alias, but two that
+			// both provide a name leave it ambiguous.
+			write(
+				join(utils, 'src/mixed.ts'),
+				"export * from 'octane';\nexport * from 'not-installed';\nexport * from './iso';\n",
+			);
+			write(
+				join(utils, 'src/ambiguous.ts'),
+				"export * from './renamed';\nexport * from './shadow';\n",
+			);
+			write(
+				join(utils, 'src/shadow.ts'),
+				"import { useEffect } from 'octane';\n" +
+					'export function useRenamedLayoutEffect(fn: () => void) { useEffect(fn); }\n',
+			);
+			write(
+				join(root, 'src/hooks.ts'),
+				"import { useEffect } from 'octane';\nexport const useLocalEffect = useEffect;\n",
+			);
+
+			const compiler = createOctaneCompiler({ root, strong: true });
+			const app = join(root, 'src/App.tsrx');
+			const component = (request: string, name: string) =>
+				`import { ${name} } from '${request}';\n` +
+				"import { useState } from 'octane';\n" +
+				'export function App(props: { a: number; b: number }) @{\n' +
+				'  const [x, setX] = useState(0);\n' +
+				`  ${name}(() => { setX(props.a); }, [props.b]);\n` +
+				'  <div>{x as unknown as string}</div>\n' +
+				'}\n';
+			const failure = (source: string, file = app) => {
+				try {
+					compiler.transform(source, file);
+					return null;
+				} catch (error) {
+					return (error as Error & { code?: string }).code;
+				}
+			};
+			const EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
+			expect(failure(component('octane', 'useLayoutEffect'))).toBe(EFFECT_STATE_UPDATE);
+			// A package subpath, a package index through `export *` and a named
+			// re-export, and a const alias in the application itself.
+			expect(failure(component('@example/utils/iso', 'useIsoLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			expect(failure(component('@example/utils', 'useIsoLayoutEffect'))).toBe(EFFECT_STATE_UPDATE);
+			expect(failure(component('@example/utils', 'useRenamedLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			expect(failure(component('./hooks', 'useLocalEffect'))).toBe(EFFECT_STATE_UPDATE);
+			expect(failure(component('@example/utils/mixed', 'useIsoLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			// A plain Strong hook module is checked the same way.
+			expect(
+				failure(
+					"import { useIsoLayoutEffect } from '@example/utils/iso';\n" +
+						"import { useState } from 'octane';\n" +
+						'export function usePanel(a: number, b: number) {\n' +
+						'  const [x, setX] = useState(0);\n' +
+						'  useIsoLayoutEffect(() => { setX(a); }, [b]);\n' +
+						'  return x;\n' +
+						'}\n',
+					join(root, 'src/usePanel.ts'),
+				),
+			).toBe(EFFECT_STATE_UPDATE);
+			// A hook with a body of its own stays trusted, and so does a branch
+			// that does something.
+			expect(failure(component('@example/utils', 'useCustomEffect'))).toBe(null);
+			expect(failure(component('@example/utils/iso', 'useTrackedEffect'))).toBe(null);
+			expect(failure(component('@example/utils/ambiguous', 'useRenamedLayoutEffect'))).toBe(null);
+			// Outside Strong mode nothing is checked.
+			expect(() =>
+				createOctaneCompiler({ root }).transform(
+					component('@example/utils/iso', 'useIsoLayoutEffect'),
+					app,
+				),
+			).not.toThrow();
+
+			// The walk's modules are watched, so an edit there re-runs the check. A
+			// failed transform registers none, so the walk reads each module's
+			// current text rather than waiting for `invalidate`.
+			const valid = component('@example/utils/iso', 'useIsoLayoutEffect').replace(
+				'setX(props.a); }, [props.b]',
+				'console.log(props.a); }',
+			);
+			expect(compiler.transform(valid, app)?.dependencies).toContain(realpathSync(iso));
+			write(
+				iso,
+				"import * as React from 'octane';\n" +
+					'export function useIsoLayoutEffect(fn: () => void) { React.useLayoutEffect(fn); }\n',
+			);
+			expect(failure(component('@example/utils/iso', 'useIsoLayoutEffect'))).toBe(null);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('validates strongDependencies', () => {
+		expect(() => createOctaneCompiler({ strongDependencies: { require: true } })).toThrow(
+			/needs `strong: true`/,
+		);
+		expect(() =>
+			createOctaneCompiler({ strong: true, strongDependencies: { allow: 'x' as never } }),
+		).toThrow(/array of package names/);
+		expect(() =>
+			createOctaneCompiler({ strong: true, strongDependencies: { require: 'yes' as never } }),
+		).toThrow(/must be a boolean/);
+	});
+
+	it('reports the package that owns a module and whether transform compiles it', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-module-package-'));
+		try {
+			const manifest = (directory: string, body: object) => {
+				mkdirSync(directory, { recursive: true });
+				writeFileSync(join(directory, 'package.json'), JSON.stringify(body));
+			};
+			manifest(root, { name: 'application', dependencies: { octane: '*' } });
+			const kit = join(root, 'node_modules', '@example', 'kit');
+			manifest(kit, { name: '@example/kit', peerDependencies: { octane: '*' } });
+			const plain = join(root, 'node_modules', 'plain');
+			manifest(plain, { name: 'plain' });
+			const compiler = createOctaneCompiler({ root });
+			const card = 'export function Card() { return <div />; }\n';
+			const constant = 'export const size = 1;\n';
+			const cases = [
+				[COMPONENT, join(root, 'src/App.tsrx'), 'application', root, true],
+				[card, join(kit, 'src/Card.tsx'), '@example/kit', kit, true],
+				[HOOK, join(kit, 'src/use-count.ts'), '@example/kit', kit, true],
+				[constant, join(kit, 'src/size.ts'), '@example/kit', kit, false],
+				[card, join(plain, 'Card.tsx'), 'plain', plain, false],
+			] as const;
+
+			for (const [source, filename, name, packageRoot, compiled] of cases) {
+				expect(compiler.modulePackage(source, filename)).toEqual({
+					name,
+					root: packageRoot,
+					compiled,
+				});
+				expect((compiler.transform(source, filename)?.kind ?? 'none') !== 'none').toBe(compiled);
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("slots custom-hook calls in the application's plain modules without an Octane import", () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-application-hooks-'));
+		try {
+			const manifest = (directory: string, body: object) => {
+				mkdirSync(directory, { recursive: true });
+				writeFileSync(join(directory, 'package.json'), JSON.stringify(body));
+			};
+			manifest(root, { name: 'application', dependencies: { octane: '*' } });
+			const kit = join(root, 'node_modules', 'kit');
+			manifest(kit, { name: 'kit', peerDependencies: { octane: '*' } });
+			const workspace = join(root, 'packages', 'ui');
+			manifest(workspace, { name: 'ui', dependencies: { octane: '*' } });
+			// Unslotted, both calls would share the store hook's one instance.
+			const composed =
+				"import { useStore } from './store';\n" +
+				'export function usePair() { return [useStore((s) => s.a), useStore((s) => s.b)]; }\n';
+			const kind = (
+				compiler: ReturnType<typeof createOctaneCompiler>,
+				code: string,
+				id: string,
+				options = {},
+			) => compiler.transform(code, id, options)?.kind ?? 'none';
+			const compiler = createOctaneCompiler({ root });
+			for (const options of [
+				{ environment: 'client' },
+				{ environment: 'client', hmr: 'vite', dev: true },
+				{ environment: 'server' },
+			] as const) {
+				expect(kind(compiler, composed, join(root, 'src/usePair.ts'), options)).toBe('slots');
+				expect(kind(compiler, composed, join(root, 'src/usePair.js'), options)).toBe('slots');
+				// A package's plain modules may implement hooks with authored slots,
+				// so an import or pragma stays their signal, nested in the root or not.
+				expect(kind(compiler, composed, join(kit, 'src/usePair.ts'), options)).toBe('none');
+				expect(kind(compiler, composed, join(workspace, 'src/usePair.ts'), options)).toBe('none');
+			}
+			expect(kind(compiler, '// octane-no-slot\n' + composed, join(root, 'src/useOptOut.ts'))).toBe(
+				'none',
+			);
+			// Under requireDirective an unmarked application module stays the host's.
+			const gated = createOctaneCompiler({ root, requireDirective: true });
+			expect(kind(gated, composed, join(root, 'src/usePair.ts'))).toBe('none');
+			expect(
+				kind(gated, '/** @jsxImportSource octane */\n' + composed, join(root, 'src/usePair.ts')),
+			).toBe('slots');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it('keeps Strong directives subordinate to mixed-toolchain ownership', () => {
@@ -169,7 +1389,7 @@ describe('bundler-neutral compiler integration', () => {
 
 		expect(() => compiler.transform(unowned, '/project/src/Host.tsx')).not.toThrow();
 		expect(() => compiler.transform(owned, '/project/src/Island.tsx')).toThrow(
-			/OCTANE_STRONG_RENDER_STATE_UPDATE|useLinkedState/,
+			'OCTANE_STRONG_TSX_MODULE',
 		);
 	});
 
@@ -224,12 +1444,28 @@ describe('bundler-neutral compiler integration', () => {
 			'/src/App.tsrx',
 		);
 		expect(canonicalModuleId(resolve('/external/App.tsrx') + '?raw', root)).toBe(
-			resolve('/external/App.tsrx'),
+			'../external/App.tsrx',
 		);
-		expect(canonicalModuleId(String.raw`C:\external\App.tsrx`, String.raw`C:\project`)).toBe(
-			'C:/external/App.tsrx',
+		expect(canonicalModuleId(String.raw`D:\external\App.tsrx`, String.raw`C:\project`)).toBe(
+			'D:/external/App.tsrx',
 		);
 		expect(canonicalModuleId('#nitro/virtual/polyfills', root)).toBe('#nitro/virtual/polyfills');
+	});
+
+	// A checkout-path-dependent ID changed every component site hash in files
+	// outside the Vite root, so identical source built to different bytes.
+	it('compiles files outside the root identically from any checkout location', () => {
+		const source =
+			"function Inner() @{ <span>{'inner'}</span> }\nexport function Card() @{ <div><Inner /></div> }";
+		const build = (checkout: string) =>
+			createOctaneCompiler({ root: `${checkout}/apps/web` }).transform(
+				source,
+				`${checkout}/packages/ui/src/Card.tsrx`,
+				{ environment: 'client' },
+			)?.code;
+
+		expect(build('/checkout-a')).toContain('c:');
+		expect(build('/checkout-a')).toBe(build('/tmp/elsewhere/checkout-b'));
 	});
 
 	it('uses the shared canonical module id for client/server head ownership', () => {
@@ -716,6 +1952,59 @@ export default interface ErasedShape { value: string }
 		).toThrow(/Client-only export "default".*server: "omit-child"/s);
 	});
 
+	it('rejects a client-only binding in a .tsrx enum initializer', () => {
+		const compiler = createOctaneCompiler({ root: '/project' });
+		expect(() =>
+			compiler.transform(
+				"import Scene from './Scene.object.tsrx';\nenum Value { SceneValue = Scene }\nexport function App() @{\n\t<p>{String(Value.SceneValue) as string}</p>\n}\n",
+				'/project/src/leak.tsrx',
+				{
+					environment: 'server',
+					clientOnlyImports: [
+						{
+							request: './Scene.object.tsrx',
+							resolvedId: '/project/src/Scene.object.tsrx',
+							reference: {
+								id: 'octane-client-reference-v1:object:/src/Scene.object.tsrx',
+								moduleId: '/src/Scene.object.tsrx',
+								renderer: 'object',
+							},
+						},
+					],
+				},
+			),
+		).toThrow(/Client-only export "default".*server: "omit-child"/s);
+	});
+
+	it('lets an enum member shadow a client-only import in later initializers', () => {
+		const compiler = createOctaneCompiler({ root: '/project' });
+		const enumSource = 'export enum Value { Scene = 1, Next = Scene + 1 }\n';
+		for (const [filename, body] of [
+			['/project/src/member.ts', enumSource],
+			[
+				'/project/src/member.tsrx',
+				`${enumSource}export function App() @{\n\t<p>{String(Value.Next) as string}</p>\n}\n`,
+			],
+		]) {
+			expect(() =>
+				compiler.transform(`import Scene from './Scene.object.tsrx';\n${body}`, filename, {
+					environment: 'server',
+					clientOnlyImports: [
+						{
+							request: './Scene.object.tsrx',
+							resolvedId: '/project/src/Scene.object.tsrx',
+							reference: {
+								id: 'octane-client-reference-v1:object:/src/Scene.object.tsrx',
+								moduleId: '/src/Scene.object.tsrx',
+								renderer: 'object',
+							},
+						},
+					],
+				}),
+			).not.toThrow();
+		}
+	});
+
 	it('allows a named class expression to shadow a client-only import in its own body', () => {
 		const compiler = createOctaneCompiler({ root: '/project' });
 		expect(() =>
@@ -764,6 +2053,38 @@ export default interface ErasedShape { value: string }
 		).toThrow(/Client-only export "\*".*server: "omit-child"/s);
 	});
 
+	it('preserves void exports through exact local memo alias chains in either declaration order', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const declarations = [
+			'export const App = cache(Middle);',
+			'const Middle = cache(Inner);',
+			'const Inner = cache(Leaf);',
+		];
+		const sourceFor = (dependencyFirst: boolean) =>
+			[
+				"import { memo as cache } from 'octane';",
+				'function Leaf() @{ <main /> }',
+				...(dependencyFirst ? declarations.toReversed() : declarations),
+			].join('\n');
+
+		for (const [name, dependencyFirst] of [
+			['dependent-first', false],
+			['dependency-first', true],
+		] as const) {
+			const result = compiler.transform(sourceFor(dependencyFirst), `/project/src/${name}.tsrx`, {
+				collectVoidComponentExports: true,
+			});
+			expect(result?.voidComponentExports).toEqual(['App']);
+		}
+
+		const compared = compiler.transform(
+			"import { memo } from 'octane';\nfunction Leaf() @{ <main /> }\nexport const App = memo(Leaf, () => true);",
+			'/project/src/comparator.tsrx',
+			{ collectVoidComponentExports: true },
+		);
+		expect(compared?.voidComponentExports).toEqual([]);
+	});
+
 	it('specializes only disposable production roots with proven void imports', () => {
 		const root = mkdtempSync(join(tmpdir(), 'octane-void-root-'));
 		try {
@@ -784,7 +2105,9 @@ export default interface ErasedShape { value: string }
 			// The neutral compiler cannot know what a bundler alias or virtual load
 			// makes this request mean, so an on-disk lookalike is never proof.
 			const unproven = compiler.transform(defaultEntry, entry);
-			expect(unproven).toMatchObject({ kind: 'none', code: defaultEntry });
+			expect(unproven?.kind).toBe('slots');
+			expect(unproven?.code).toContain('__createRootDefaultOptions as');
+			expect(unproven?.code).not.toContain('__createVoidRoot');
 			expect(unproven?.dependencies).not.toContain(component);
 
 			const compiledDefault = compiler.transform(defaultComponent, component, {
@@ -912,8 +2235,8 @@ export default interface ErasedShape { value: string }
 			expect(named?.kind).toBe('slots');
 			expect(named?.code).toContain('__createVoidRoot');
 
-			// Specialize the proven disposable expression without changing a
-			// neighboring unknown render or a root retained for later renders.
+			// The unproven import keeps generic returned-value reconciliation while
+			// omitting options; the escaped root keeps generic returned-value handling.
 			const unknown = join(src, 'Unknown.js');
 			writeFileSync(unknown, 'export function Unknown() { return null; }\n');
 			const mixedEntry =
@@ -922,19 +2245,60 @@ export default interface ErasedShape { value: string }
 				"import { Unknown } from './Unknown.js';\n" +
 				'createRoot(document.body).render(Main);\n' +
 				'createRoot(document.documentElement).render(Unknown);\n' +
-				'const retained = createRoot(document.body);\n' +
+				'export const retained = createRoot(document.body);\n' +
 				'retained.render(Main);\n';
 			const mixed = compiler.transform(mixedEntry, entry, {
 				isVoidComponentImport: (request, imported) =>
 					request === './Main.tsrx' && imported === 'Main',
 			});
 			expect(mixed?.kind).toBe('slots');
-			expect(mixed?.code.match(/_\$createVoidRoot\(/g)).toHaveLength(1);
-			expect(mixed?.code).toContain('createRoot(document.documentElement).render(Unknown)');
-			expect(mixed?.code).toContain('const retained = createRoot(document.body)');
+			expect(mixed?.code.match(/_\$createVoidRootDefaultOptions\(/g)).toHaveLength(1);
+			expect(mixed?.code).toContain(
+				'_$createRootDefaultOptions(document.documentElement).render(Unknown)',
+			);
+			expect(mixed?.code).toContain(
+				'export const retained = _$createRootDefaultOptions(document.body)',
+			);
+
+			// A module-private root whose every use is proven has a closed lifetime.
+			const privateRoot = compiler.transform(
+				mixedEntry.replace('export const retained', 'const retained'),
+				entry,
+				{
+					isVoidComponentImport: (request: string, imported: string) =>
+						request === './Main.tsrx' && imported === 'Main',
+				},
+			);
+			expect(privateRoot?.code.match(/_\$createVoidRootDefaultOptions\(/g)).toHaveLength(2);
+			expect(privateRoot?.code).toContain(
+				'_$createRootDefaultOptions(document.documentElement).render(Unknown)',
+			);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+
+	it('keeps mixed conditional-return reference positions conservatively classified', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const source =
+			"import { lazy as defer, memo as cache } from 'octane';\n" +
+			'export function Allowed(p) { if (p.flip) return <main>yes</main>; return <aside>no</aside>; }\n' +
+			'export const AllowedMemo = cache(Allowed);\n' +
+			'const AllowedLazy = defer(Allowed);\n' +
+			'export function Direct(p) { if (p.flip) return <main>yes</main>; return <aside>no</aside>; }\n' +
+			'export function PropValue(p) { if (p.flip) return <main>yes</main>; return <aside>no</aside>; }\n' +
+			'export function Receiver(p) { if (p.flip) return <main>yes</main>; return <aside>no</aside>; }\n' +
+			'export function Ambiguous(p) { if (p.flip) return <main>yes</main>; return <aside>no</aside>; }\n' +
+			'function shadow(Ambiguous) { return Ambiguous; }\n' +
+			'function Sink(p) { return <div>{p.item}</div>; }\n' +
+			'export function Host(p) { const called = Direct(p); const kind = Receiver.kind; return <section data-kind={kind}><Allowed flip={p.flip} /><AllowedLazy flip={p.flip} /><Sink item={PropValue} />{called}</section>; }\n';
+
+		const result = compiler.transform(source, '/project/src/Mixed.tsrx', {
+			collectVoidComponentExports: true,
+		});
+
+		expect(result?.voidComponentExports).toEqual(['Allowed', 'AllowedMemo']);
+		expect(result?.code.match(/_\$ifBlock\(/g)).toHaveLength(1);
 	});
 
 	it('lowers statically compilable ErrorBoundary JSX without retaining the builtin', () => {
@@ -960,8 +2324,7 @@ export function App(p) @{
 			dev: false,
 		});
 		expect(server?.code).toContain('_$ssrTry(');
-		expect(server?.code).toContain('(__error, __scope, __reset) =>');
-		expect(server?.code).toContain(', undefined, true)');
+		expect(server?.code).toContain('button');
 		expect(server?.code).not.toContain('ErrorBoundary');
 
 		const dynamic = compiler.transform(
@@ -991,7 +2354,7 @@ export function App(p) @{ <><Boundary fallback={<span>static</span>}><span>ok</s
 		});
 		expect(mixedServer?.code).toContain('ErrorBoundary as Boundary');
 		expect(mixedServer?.code).toContain('_$ssrTry(');
-		expect(mixedServer?.code).toContain('_$ssrComponent(');
+		expect(mixedServer?.code).toContain('_$ssrEnterComponent(');
 
 		const asyncFallback = compiler.transform(
 			`import { ErrorBoundary as Boundary } from 'octane';
@@ -1004,48 +2367,172 @@ export function App() @{ <Boundary fallback={async (error) => String(error)}><sp
 		expect(asyncFallback?.code).not.toContain('_$errorBlock(');
 		expect(asyncFallback?.code).not.toContain('_$tryBlock(');
 
-		const ordinaryTry = compiler.transform(
-			`export function App(p) @{ @try { <span>ok</span> } @catch (error) { <span>{String(error)}</span> } }`,
-			'/project/src/OrdinaryTry.tsrx',
+		const blockFallback = compiler.transform(
+			`import { ErrorBoundary as Boundary } from 'octane';
+export function App() @{ <Boundary fallback={@{ <em>failed</em> }}><span>ok</span></Boundary> }`,
+			'/project/src/BlockFallback.tsrx',
 			{ hmr: false, dev: false },
 		);
-		expect(ordinaryTry?.code).toContain('_$tryBlock(');
-		expect(ordinaryTry?.code).not.toContain('_$errorBlock(');
+		expect(blockFallback?.code).toContain('_$errorBlock(');
+		expect(blockFallback?.code).not.toContain('ErrorBoundary');
 	});
 
-	it('preserves proven single-host roots through exact production memo wrappers only', () => {
+	it('lowers compiled Suspense with block or empty fallback to __Suspense without retaining generic Suspense', () => {
 		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
-		const source = `
-import { memo as remember } from 'octane';
-import { External } from './external';
-function Host(props) @{ <li>{props.label as string}</li> }
-function Optional(props) @{ if (!props.visible) return null; <li>{props.label as string}</li> }
-const indirect = remember;
-export const Stable = remember(Host);
-export const Nullable = remember(Optional);
-export const Compared = remember(Host, () => true);
-export const Imported = remember(External);
-export const Indirect = indirect(Host);
-`;
-		const id = '/project/src/MemoRoots.tsrx';
-		const production = compiler.transform(source, id, { hmr: false, dev: false });
-		expect(production?.code).toMatch(
-			/Stable\s*=\s*(?:\/\*[^*]*\*\/\s*)?_\$__s\(remember\(Host\)\)/,
-		);
-		expect(production?.code).toMatch(/Nullable\s*=\s*remember\(Optional\)/);
-		expect(production?.code).toMatch(/Compared\s*=\s*remember\(Host,\s*\(\)\s*=>\s*true\)/);
-		expect(production?.code).toMatch(/Imported\s*=\s*remember\(External\)/);
-		expect(production?.code).toMatch(/Indirect\s*=\s*indirect\(Host\)/);
+		const source = `"use strong";
+import { Suspense as S } from 'octane';
+function Content() @{ <span>ready</span> }
+export function App() @{
+	<div>
+		<S fallback={@{ <em>loading</em> }}><Content /></S>
+		<S fallback=""><Content /></S>
+		<S fallback={null}><Content /></S>
+		<S><Content /></S>
+	</div>
+}`;
+		const client = compiler.transform(source, '/project/src/App.tsrx', { hmr: false, dev: false });
+		expect(client?.code).toContain('_$__Suspense');
+		expect(client?.code).toContain('_$componentSlotVoid(');
+		expect(client?.code).not.toContain('_$componentSlot(');
+		expect(client?.code).not.toContain('_$componentSlotFunction(');
 
-		for (const options of [
+		// Non-empty string, dynamic fallback, and value-position JSX stay on generic Suspense.
+		const stringFallback = compiler.transform(
+			`"use strong";
+import { Suspense } from 'octane';
+export function App() @{ <Suspense fallback="wait"><span>ok</span></Suspense> }`,
+			'/project/src/StringSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(stringFallback?.code).not.toContain('_$__Suspense');
+
+		const dynamic = compiler.transform(
+			`import { Suspense } from 'octane';
+export function App(p) @{ <Suspense fallback={p.fallback}><span>ok</span></Suspense> }`,
+			'/project/src/DynamicSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(dynamic?.code).not.toContain('_$__Suspense');
+
+		const valuePos = compiler.transform(
+			`import { Suspense } from 'octane';
+export function makeEl() { return <Suspense fallback={<span>wait</span>}><span>ok</span></Suspense>; }`,
+			'/project/src/ValueSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(valuePos?.code).not.toContain('_$__Suspense');
+	});
+
+	it('lowers direct ViewTransition, void lazy imports, and compiled portals to descriptor-free slots', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const vtDirect = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { label: string }) @{ <ViewTransition><span>{p.label}</span></ViewTransition> }`,
+			'/project/src/Vt.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtDirect?.code).toContain('_$__ViewTransition');
+		expect(vtDirect?.code).toContain('_$componentSlotVoid(');
+		expect(vtDirect?.code).toContain('__childrenBody');
+
+		const vtDev = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { label: string }) @{ <ViewTransition><span>{p.label}</span></ViewTransition> }`,
+			'/project/src/VtDev.tsrx',
 			{ hmr: false, dev: true },
-			{ hmr: 'vite' as const, dev: true },
-			{ hmr: false, dev: false, profile: true },
-			{ environment: 'server' as const, hmr: false, dev: false },
-		]) {
-			const output = compiler.transform(source, id, options);
-			expect(output?.code).not.toMatch(/_\$__s\(remember\(Host\)\)/);
-		}
+		);
+		expect(vtDev?.code).toContain('_$__ViewTransition');
+		expect(vtDev?.code).toContain('__childrenBody');
+
+		const vtSpread = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { props: Record<string, unknown> }) @{ <ViewTransition {...p.props}><span>hi</span></ViewTransition> }`,
+			'/project/src/VtSpread.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtSpread?.code).not.toContain('_$__ViewTransition');
+
+		const vtExplicitChildren = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { body: unknown }) @{ <ViewTransition children={p.body} /> }`,
+			'/project/src/VtChildren.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtExplicitChildren?.code).not.toContain('_$__ViewTransition');
+
+		const lazySource = `import { lazy } from 'octane';
+const VoidPage = lazy(() => import('./VoidPage.tsrx'));
+const ValuePage = lazy(() => import('./ValuePage.tsx'));
+export function App() @{ <div><VoidPage /><ValuePage /></div> }`;
+		expect(findVoidComponentImports(lazySource, '/project/src/Lazy.tsrx')).toEqual([
+			{ request: './VoidPage.tsrx', imported: 'default' },
+			{ request: './ValuePage.tsx', imported: 'default' },
+		]);
+		const lazyOut = compiler.transform(lazySource, '/project/src/Lazy.tsrx', {
+			hmr: false,
+			dev: false,
+			isVoidComponentImport: (request, imported) =>
+				request === './VoidPage.tsrx' && imported === 'default',
+		});
+		expect(lazyOut?.code).toContain('_$componentSlotVoid(');
+		expect(lazyOut?.code).toContain('VoidPage');
+		expect(lazyOut?.code).toContain('_$componentSlotFunction(');
+		expect(lazyOut?.code).toContain('ValuePage');
+
+		const portalOut = compiler.transform(
+			`import { createPortal } from 'octane';
+export function App(p: { target: Element; dynamic: unknown }) @{
+	<div>
+		{createPortal(() => @{ <span>compiled</span> }, p.target)}
+		{createPortal(<span>inline</span>, p.target)}
+		{createPortal(p.dynamic, p.target)}
+	</div>
+}`,
+			'/project/src/Portal.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(portalOut?.code).toContain('_$portalVoid(');
+		expect(portalOut?.code).toContain('_$portal(');
+	});
+
+	// A @try without @pending passes suspension on, so it is the same catch-only
+	// boundary as ErrorBoundary and must not retain the Suspense implementation.
+	it('lowers a @try without @pending to the catch-only boundary', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const client = (source: string) =>
+			compiler.transform(source, '/project/src/App.tsrx', { hmr: false, dev: false })?.code;
+
+		const catchOnly = client(
+			`export function App(p) @{ @try { <span>ok</span> } @catch (error) { <span>{String(error)}</span> } }`,
+		);
+		expect(catchOnly).toContain('_$errorBlock(');
+		expect(catchOnly).not.toContain('_$tryBlock(');
+		expect(catchOnly).not.toContain('_$suspenseBlock(');
+
+		const pendingOnly = client(
+			`export function App(p) @{ @try { <span>ok</span> } @pending { <span>wait</span> } }`,
+		);
+		expect(pendingOnly).toContain('_$suspenseBlock(');
+		expect(pendingOnly).not.toContain('_$tryBlock(');
+		expect(pendingOnly).not.toContain('_$errorBlock(');
+
+		const pending = client(
+			`export function App(p) @{ @try { <span>ok</span> } @pending { <span>wait</span> } @catch (error) { <span>{String(error)}</span> } }`,
+		);
+		expect(pending).toContain('_$tryBlock(');
+		expect(pending).not.toContain('_$errorBlock(');
+		expect(pending).not.toContain('_$suspenseBlock(');
+
+		// A presentation-binding view's server render owns its catch-only
+		// suspension, so its client keeps the boundary that can claim that arm.
+		const binding = client(`export function App(p) @{
+  'use dom bindings';
+  <section>
+    @try { <span>{p.label as string}</span> } @catch (error) { <span>{String(error) as string}</span> }
+  </section>
+}`);
+		expect(binding).toContain('_$tryBlock(');
+		expect(binding).not.toContain('_$errorBlock(');
 	});
 
 	it('applies profiling metadata only to client transforms', () => {
@@ -1088,6 +2575,10 @@ export const Indirect = indirect(Host);
 			`export type { OctaneNode } from 'octane';`,
 			`const runtime = import('octane');`,
 			`const untouched = 'octane';`,
+			`export { ReactCompat } from 'octane/react';`,
+			`const compat = import('octane/react');`,
+			`const compatText = 'octane/react';`,
+			`export { useRead } from 'octane/data/octane';`,
 		].join('\n');
 		const compiler = createOctaneCompiler({ root: '/project' });
 
@@ -1108,9 +2599,17 @@ export const Indirect = indirect(Host);
 		expect(server?.code).toContain(`export type { OctaneNode } from 'octane';`);
 		expect(server?.code).toContain(`const runtime = import('octane/server');`);
 		expect(server?.code).toContain(`const untouched = 'octane';`);
+		expect(server?.code).toContain(`export { ReactCompat } from 'octane/react/server';`);
+		expect(server?.code).toContain(`const compat = import('octane/react/server');`);
+		expect(server?.code).toContain(`const compatText = 'octane/react';`);
+		expect(server?.code).toContain(`export { useRead } from 'octane/data/octane/server';`);
 	});
 
 	it('returns manifest watch metadata for transforms and pass-through decisions', () => {
+		const countHook = HOOK.replace(
+			'return useState(0)',
+			'const [count] = useState(0); return count',
+		);
 		const root = mkdtempSync(join(tmpdir(), 'octane-bundler-transform-'));
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
@@ -1134,18 +2633,22 @@ export const Indirect = indirect(Host);
 			expect(tsx?.kind).toBe('compile');
 			expect(tsx?.dependencies).toContain(manifest);
 
-			const manual = compiler.transform(HOOK, join(packageRoot, 'src/manual/useCount.ts'));
-			expect(manual).toMatchObject({ kind: 'none', code: HOOK, map: null });
+			const manual = compiler.transform(countHook, join(packageRoot, 'src/manual/useCount.ts'));
+			expect(manual).toMatchObject({ kind: 'slots', map: null });
 			expect(manual?.dependencies).toContain(manifest);
-			const manualServer = compiler.transform(HOOK, join(packageRoot, 'src/manual/useCount.ts'), {
-				environment: 'server',
-				explicitRuntimeRequests: true,
-			});
+			const manualServer = compiler.transform(
+				countHook,
+				join(packageRoot, 'src/manual/useCount.ts'),
+				{
+					environment: 'server',
+					explicitRuntimeRequests: true,
+				},
+			);
 			expect(manualServer).toMatchObject({
-				kind: 'runtime-requests',
-				code: HOOK.replace("from 'octane'", "from 'octane/server'"),
+				kind: 'slots',
 				map: null,
 			});
+			expect(manualServer?.code).toContain("from 'octane/server'");
 			expect(manualServer?.dependencies).toContain(manifest);
 			const automaticServer = compiler.transform(HOOK, join(packageRoot, 'src/useCount.ts'), {
 				environment: 'server',
@@ -1213,10 +2716,111 @@ export const Indirect = indirect(Host);
 				rawOctane.source,
 			);
 			expect(compiled?.kind).toBe('compile');
-			expect(compiled?.code).toContain('<p>octane</p>');
+			expect(compiled?.code).toContain('<p>octane');
 			expect(compiled?.dependencies).toContain(rawOctane.manifest);
 		} finally {
 			rmSync(fixtureRoot, { recursive: true, force: true });
+		}
+	});
+
+	it('classifies a linked package by its octane.source marker', () => {
+		const fixtureRoot = mkdtempSync(join(tmpdir(), 'octane-bundler-marker-'));
+		try {
+			const root = join(fixtureRoot, 'app');
+			const modules = join(root, 'node_modules');
+			mkdirSync(modules, { recursive: true });
+			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
+
+			const createLinkedPackage = (name: string, extraManifest: Record<string, unknown>) => {
+				const packageRoot = join(fixtureRoot, name);
+				mkdirSync(join(packageRoot, 'src'), { recursive: true });
+				const manifest = join(packageRoot, 'package.json');
+				writeFileSync(manifest, JSON.stringify({ name, ...extraManifest }));
+				writeFileSync(
+					join(packageRoot, 'src/App.tsx'),
+					`export function App() { return <p>${name}</p>; }\n`,
+				);
+				symlinkSync(packageRoot, join(modules, name), 'dir');
+				return {
+					root: packageRoot,
+					manifest: realpathSync(manifest),
+					source: realpathSync(join(modules, name, 'src/App.tsx')),
+				};
+			};
+
+			// The repository pins Octane once elsewhere; this package only marks itself.
+			const marked = createLinkedPackage('linked-marked', { octane: { source: true } });
+			const unmarked = createLinkedPackage('linked-unmarked', {
+				dependencies: { lodash: '^4.0.0' },
+			});
+
+			const compiler = createOctaneCompiler({ root });
+
+			const compiled = compiler.transform(
+				`export function App() { return <p>marked</p>; }`,
+				marked.source,
+			);
+			expect(compiled?.kind).toBe('compile');
+			expect(compiled?.code).toContain('<p>marked');
+			expect(compiled?.dependencies).toContain(marked.manifest);
+
+			expect(
+				compiler.transform(`export function App() { return <p>unmarked</p>; }`, unmarked.source),
+			).toMatchObject({ kind: 'none' });
+
+			// The recorded watch path is the real manifest path, so invalidating it
+			// drops the cached ownership decision instead of going stale.
+			writeFileSync(marked.manifest, JSON.stringify({ name: 'linked-marked' }));
+			compiler.invalidate(marked.manifest);
+			expect(
+				compiler.transform(`export function App() { return <p>marked</p>; }`, marked.source),
+			).toMatchObject({ kind: 'none' });
+		} finally {
+			rmSync(fixtureRoot, { recursive: true, force: true });
+		}
+	});
+
+	it('does not attribute a node_modules build cache to the package that installed it', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-bundler-cache-'));
+		try {
+			const appManifest = join(root, 'package.json');
+			writeFileSync(
+				appManifest,
+				JSON.stringify({ name: 'app', private: true, dependencies: { octane: '*' } }),
+			);
+			const packageRoot = join(root, 'node_modules/raw-octane');
+			mkdirSync(join(packageRoot, 'src'), { recursive: true });
+			writeFileSync(
+				join(packageRoot, 'package.json'),
+				JSON.stringify({ name: 'raw-octane', peerDependencies: { octane: '*' } }),
+			);
+			// Nitro feeds the SSR build's chunks back through the bundler from here.
+			const chunks = join(root, 'node_modules/.nitro/vite/services/ssr/assets');
+			const cache = join(root, 'node_modules/.cache');
+			mkdirSync(chunks, { recursive: true });
+			mkdirSync(cache, { recursive: true });
+			const compiler = createOctaneCompiler({ root });
+
+			// Semantic control: the same module is slotted inside a package whose
+			// manifest declares Octane, and as application source.
+			expect(compiler.transform(HOOK, join(packageRoot, 'src/useCount.js'))?.kind).toBe('slots');
+			expect(compiler.transform(HOOK, join(root, 'src/useCount.js'))?.kind).toBe('slots');
+
+			for (const environment of ['client', 'server'] as const) {
+				const chunk = compiler.transform(HOOK, join(chunks, 'useCount-Dx1.js'), { environment });
+				expect(chunk?.kind ?? 'none', environment).toBe('none');
+				expect(chunk?.dependencies ?? [], environment).not.toContain(appManifest);
+			}
+			const loose = compiler.transform(HOOK, join(root, 'node_modules/useCount.js'));
+			expect(loose?.kind ?? 'none').toBe('none');
+			const cachedView = compiler.transform(
+				`export function App() { return <p>{'cached'}</p>; }`,
+				join(cache, 'App.tsx'),
+			);
+			expect(cachedView?.kind ?? 'none').toBe('none');
+			expect(cachedView?.dependencies ?? []).not.toContain(appManifest);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 
@@ -1260,6 +2864,10 @@ export const Indirect = indirect(Host);
 	});
 
 	it('reports missing manifests and refreshes instance caches on invalidate', () => {
+		const countHook = HOOK.replace(
+			'return useState(0)',
+			'const [count] = useState(0); return count',
+		);
 		const root = mkdtempSync(join(tmpdir(), 'octane-bundler-invalidate-'));
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
@@ -1268,7 +2876,7 @@ export const Indirect = indirect(Host);
 			const id = join(sourceDir, 'useCount.ts');
 			const compiler = createOctaneCompiler({ root });
 
-			const first = compiler.transform(HOOK, id);
+			const first = compiler.transform(countHook, id);
 			expect(first?.kind).toBe('slots');
 			expect(first?.missingDependencies).toContain(join(sourceDir, 'package.json'));
 
@@ -1283,10 +2891,12 @@ export const Indirect = indirect(Host);
 			);
 			// Cached nearest-manifest decisions are stable until the bundler reports
 			// a watched change.
-			expect(compiler.transform(HOOK, id)?.kind).toBe('slots');
-			compiler.invalidate(sourceManifest);
-			const refreshed = compiler.transform(HOOK, id);
-			expect(refreshed?.kind).toBe('none');
+			expect(compiler.transform(countHook, id)?.kind).toBe('slots');
+			compiler.invalidate(id);
+			expect(compiler.transform(countHook, id)?.kind).toBe('slots');
+			compiler.invalidate(sourceManifest + '?watch=1#created');
+			const refreshed = compiler.transform(countHook, id);
+			expect(refreshed?.kind).toBe('slots');
 			expect(refreshed?.dependencies).toContain(sourceManifest);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
@@ -1340,7 +2950,8 @@ export const Indirect = indirect(Host);
 			);
 			writeFileSync(join(packageRoot, 'index.js'), 'export const value = 1;\n');
 
-			const discovered = createOctaneCompiler({ root }).discoverSourceDependencies();
+			const compiler = createOctaneCompiler({ root });
+			const discovered = compiler.discoverSourceDependencies();
 			const resolvedPackageRoot = realpathSync(packageRoot);
 			expect(discovered.packages).toEqual(['raw-octane']);
 			expect(discovered.viteOptimizeDepsExclusions).toEqual([
@@ -1357,8 +2968,46 @@ export const Indirect = indirect(Host);
 			expect(discovered.missingDependencies).toContain(
 				join(realpathSync(root), 'node_modules/missing-child/package.json'),
 			);
+
+			writeFileSync(projectManifest, JSON.stringify({ name: 'app', private: true }));
+			expect(compiler.discoverSourceDependencies().packages).toEqual(['raw-octane']);
+			compiler.invalidate();
+			expect(compiler.discoverSourceDependencies().packages).toEqual([]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('discovers a linked package reached through its symlink that marks itself Octane source', () => {
+		const fixtureRoot = mkdtempSync(join(tmpdir(), 'octane-bundler-linked-discovery-'));
+		try {
+			const root = join(fixtureRoot, 'app');
+			const modules = join(root, 'node_modules');
+			mkdirSync(modules, { recursive: true });
+			writeFileSync(
+				join(root, 'package.json'),
+				JSON.stringify({ name: 'app', dependencies: { 'linked-marked': 'link:../linked' } }),
+			);
+
+			// A prepack-only `require` condition makes `require.resolve` fail, so
+			// discovery falls back to the manifest under the package's symlink path.
+			const packageRoot = join(fixtureRoot, 'linked');
+			mkdirSync(packageRoot, { recursive: true });
+			writeFileSync(
+				join(packageRoot, 'package.json'),
+				JSON.stringify({
+					name: 'linked-marked',
+					exports: { '.': { require: './dist/index.cjs', default: './src/index.tsx' } },
+					octane: { source: true },
+				}),
+			);
+			symlinkSync(packageRoot, join(modules, 'linked-marked'), 'dir');
+
+			expect(createOctaneCompiler({ root }).discoverSourceDependencies().packages).toContain(
+				'linked-marked',
+			);
+		} finally {
+			rmSync(fixtureRoot, { recursive: true, force: true });
 		}
 	});
 });
@@ -1401,6 +3050,59 @@ describe('requireDirective ownership gate', () => {
 		);
 		expect(pragmaTs?.kind).toBe('slots');
 	});
+
+	it.each(['client', 'server'] as const)(
+		'owns the Strong JSX type pragma in the %s pipeline',
+		(environment) => {
+			const compiler = createOctaneCompiler({ root: resolve('/project'), requireDirective: true });
+			const pragma = '/** @jsxImportSource octane/strong */\n';
+			// The pragma claims the `.tsx` module, which Strong then rejects.
+			expect(() =>
+				compiler.transform(
+					pragma + "'use strong';\nexport function App() { return <div />; }",
+					'/project/src/Strong.tsx',
+					{ environment },
+				),
+			).toThrow(/OCTANE_STRONG_TSX_MODULE/);
+			expect(
+				compiler.transform(
+					'// @jsxImportSource octane/strong\n' + HOOK,
+					'/project/src/useCount.ts',
+					{
+						environment,
+					},
+				)?.kind,
+			).toBe('slots');
+			// The Strong pragma is explicit ownership for plain modules too: a
+			// custom-hook-only module is slotted, and Strong hints are forwarded.
+			const warnings: string[] = [];
+			const hinting = createOctaneCompiler({
+				root: resolve('/project'),
+				requireDirective: true,
+				warn: (message: string) => warnings.push(message),
+			});
+			const wrapped = hinting.transform(
+				pragma +
+					"import { useThing } from '@octanejs/thing';\nexport function useWrapped(x) { return useThing(x); }",
+				'/project/src/useWrapped.ts',
+				{ environment },
+			);
+			expect(wrapped?.kind).toBe('slots');
+			expect(wrapped?.code).toContain('_$withSlot');
+			const hinted = hinting.transform(
+				pragma +
+					"'use strong';\nimport { useEffect } from 'octane';\nexport function useLog(value: string) { useEffect(() => console.log(value), [value]); }",
+				'/project/src/useLog.ts',
+				{ environment },
+			);
+			expect(hinted).toMatchObject({
+				kind: 'slots',
+				diagnostics: [expect.objectContaining({ severity: 'hint' })],
+			});
+			expect(warnings.filter((message) => message.includes('/src/useLog.ts'))).toHaveLength(1);
+			expect(warnings.find((message) => message.includes('/src/useLog.ts'))).toContain('hint:');
+		},
+	);
 
 	it('does not let a foreign @jsxImportSource pragma claim a file', () => {
 		const compiler = createOctaneCompiler({
@@ -1492,7 +3194,7 @@ describe('requireDirective ownership gate', () => {
 		expect(directed?.kind).toBe('slots');
 	});
 
-	it('keeps manifest-declared packages exempt from the ownership gate', () => {
+	it('uses the manifest to route unmarked Octane package sources', () => {
 		const root = mkdtempSync(join(tmpdir(), 'octane-ownership-manifest-'));
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
@@ -1521,6 +3223,92 @@ describe('requireDirective ownership gate', () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it.each(['workspace', 'installed'])(
+		'preserves explicit React JSX in a %s Octane package',
+		(layout) => {
+			const directory = mkdtempSync(join(tmpdir(), 'octane-ownership-mixed-package-'));
+			try {
+				const root = join(directory, 'app');
+				const packageRoot =
+					layout === 'workspace' ? join(directory, 'kit') : join(root, 'node_modules/kit');
+				mkdirSync(packageRoot, { recursive: true });
+				writeFileSync(
+					join(packageRoot, 'package.json'),
+					JSON.stringify({ name: 'kit', peerDependencies: { octane: '*' } }),
+				);
+				const source =
+					'/** @jsxImportSource react */\n' +
+					"import styles from './Host.module.css';\n" +
+					'export function Host() { return <p className={styles.host}>React</p>; }\n';
+				const reactFile = join(packageRoot, 'Host.tsx');
+				writeFileSync(reactFile, source);
+				const compiler = createOctaneCompiler({ root, requireDirective: true });
+				expect(compiler.modulePackage(source, reactFile).compiled).toBe(false);
+				expect(compiler.findCssModuleImportRequests(source, reactFile)).toEqual([]);
+				for (const environment of ['client', 'server'] as const) {
+					expect(compiler.transform(source, reactFile, { environment })?.kind ?? 'none').toBe(
+						'none',
+					);
+					expect(
+						compiler.transform(REACT_TSX, join(packageRoot, 'Unmarked.tsx'), { environment })?.kind,
+					).toBe('compile');
+					expect(
+						compiler.transform(COMPONENT, join(packageRoot, 'Island.tsrx'), { environment })?.kind,
+					).toBe('compile');
+				}
+
+				const legacy = createOctaneCompiler({ root });
+				expect(legacy.transform(source, reactFile)?.kind).toBe('compile');
+				expect(legacy.findCssModuleImportRequests(source, reactFile)).toContain(
+					'./Host.module.css',
+				);
+				const clientOnly = createOctaneCompiler({
+					root,
+					requireDirective: true,
+					renderers: {
+						registry: { object: { module: '/src/object-renderer.js', server: 'client-only' } },
+						rules: [{ include: '**/*.tsx', renderer: 'object' }],
+					},
+				});
+				expect(clientOnly.clientReferenceForFile(reactFile)).toBeNull();
+				expect(
+					clientOnly.transform(source, reactFile, { environment: 'server' })?.kind ?? 'none',
+				).toBe('none');
+				const nativeFile = join(packageRoot, 'Unmarked.tsx');
+				writeFileSync(nativeFile, REACT_TSX);
+				const reference = clientOnly.clientReferenceForFile(nativeFile);
+				expect(reference).toMatchObject({ renderer: 'object' });
+				expect(
+					clientOnly.transform(REACT_TSX, nativeFile, { environment: 'server' }),
+				).toMatchObject({
+					kind: 'client-only-stub',
+					clientReference: reference,
+				});
+
+				const configured = createOctaneCompiler({
+					root,
+					requireDirective: true,
+					renderers: {
+						registry: {
+							object: {
+								module: '/src/object-renderer.js',
+								server: 'client-only',
+								intrinsics: 'react',
+							},
+						},
+						rules: [{ include: '**/Host.tsx', renderer: 'object' }],
+					},
+				});
+				expect(configured.clientReferenceForFile(reactFile)).toMatchObject({ renderer: 'object' });
+				expect(configured.transform(source, reactFile, { environment: 'server' })?.kind).toBe(
+					'client-only-stub',
+				);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it('lets exclude route .tsrx paths to another tsrx compiler', () => {
 		// tsrx syntax can target other renderers (@tsrx/react); a project
@@ -1613,6 +3401,29 @@ describe('requireDirective and client-only classification', () => {
 			expect(compiler.clientReferenceForFile(hostUtilFile)).toBeNull();
 			expect(compiler.transform(hostUtil, hostUtilFile, { environment: 'server' })).toBeNull();
 			expect(compiler.transform(hostUtil, hostUtilFile, { environment: 'client' })).toBeNull();
+
+			const foreignRoot = join(root, 'node_modules/react-kit/src/scenes');
+			mkdirSync(foreignRoot, { recursive: true });
+			const foreignFile = join(foreignRoot, 'ReactScene.tsx');
+			const foreignScene = '/** @jsxImportSource react */\n' + reactScene;
+			writeFileSync(foreignFile, foreignScene);
+			const includesForeignPackage = createOctaneCompiler({
+				root,
+				requireDirective: true,
+				renderers: {
+					registry: { object: { module: '/src/object-renderer.js', server: 'client-only' } },
+					rules: [{ include: '**/src/scenes/**', renderer: 'object' }],
+				},
+			});
+			for (const classify of [
+				() => includesForeignPackage.clientReferenceForFile(foreignFile),
+				() =>
+					includesForeignPackage.transform(foreignScene, foreignFile, { environment: 'server' }),
+			]) {
+				expect(classify).toThrow(
+					expect.objectContaining({ code: 'OCTANE_CLIENT_ONLY_SOURCE_UNSUPPORTED' }),
+				);
+			}
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

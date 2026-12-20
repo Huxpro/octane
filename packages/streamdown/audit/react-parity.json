@@ -11,21 +11,14 @@
     "integrity": "sha256:8dc9e1f04cda91beab7818cc11fd5cee8c5f316b84934686c892c8cfb9b808ac",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/streamdown/src"],
       "include": ["\\.(?:ts|tsrx)$"],
       "exclude": ["\\.d\\.ts$"]
     },
-    "tests": {
-      "roots": ["packages/streamdown/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "tests": { "roots": ["packages/streamdown/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -103,12 +96,12 @@
         {
           "path": "packages/streamdown/tests/_fixtures/markdown-parity.tsrx",
           "role": "support",
-          "sha256": "8f3b7a8ed0c06612e5bc8f003b6625379f704454a4bbcfd5e38b748096992d6f"
+          "sha256": "339d956035b8dbad159731e7d665c2e70f18eee7ea797a079d228bf6f621575d"
         },
         {
           "path": "packages/streamdown/tests/_fixtures/feature-parity.tsrx",
           "role": "support",
-          "sha256": "cb735a265140fa2e1c92b5476fef56acc12160cdefd1122e6aae3b776cd417c3"
+          "sha256": "756a10c710d88bc357d7748fcfca30ee4ce5631a106546d568f8989770f00f8a"
         },
         {
           "path": "packages/streamdown/tests/differential/_setup.ts",
@@ -118,12 +111,12 @@
         {
           "path": "packages/streamdown/audit/test-classifications.json",
           "role": "support",
-          "sha256": "18104fdd01f394934602244761ac0b736488a54786b5063cc9bca6e78be78464"
+          "sha256": "639f5aa856ff9bce0c96781b8a1442a865842fd619506b1611910e8387271a70"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/streamdown/audit/upstream-suite-artifacts.json",

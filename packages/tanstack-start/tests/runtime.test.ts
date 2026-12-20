@@ -1,4 +1,5 @@
-import { HYDRATION_RANGE_BOUNDARY, createRoot, drainPassiveEffects, flushSync } from 'octane';
+import { createRoot, flushSync } from 'octane';
+import { HYDRATION_RANGE_BOUNDARY, drainPassiveEffects } from 'octane/internal/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnyRouter } from '@tanstack/router-core';
 
@@ -44,8 +45,9 @@ function createMatchesStore(): TestMatchesStore {
 }
 
 function createRouter(store: TestMatchesStore): AnyRouter {
+	// router-core 1.171.34 renamed the match-id store `matchesId` → `ids`.
 	return {
-		stores: { matchesId: store },
+		stores: { ids: store },
 	} as unknown as AnyRouter;
 }
 

@@ -18,6 +18,7 @@ const TARGETS = [
 	{ name: 'react', directory: 'react' },
 	{ name: 'preact', directory: 'preact' },
 	{ name: 'solid', directory: 'solid' },
+	{ name: 'inferno', directory: 'inferno' },
 ];
 const iterations = Number.parseInt(process.argv[2] ?? '5', 10);
 
@@ -26,12 +27,15 @@ if (!Number.isSafeInteger(iterations) || iterations < 1) {
 }
 
 async function loadTarget(target) {
-	const directory = path.join(HERE, 'dist', target.name);
+	// Keep built entries under the fixture workspace so externalized framework
+	// packages resolve through streaming-ssr's declared dependencies.
+	const directory = path.join(FIXTURES, 'dist', 'backpressure', target.name);
 	await build({
 		root: path.join(FIXTURES, target.directory),
 		logLevel: 'warn',
 		build: { ssr: 'src/entry-server.ts', outDir: directory, emptyOutDir: true },
-		ssr: { noExternal: ['@tsrx/react'] },
+		// @tsrx/* runtime helpers are installed only under their fixtures, so bundle them in.
+		ssr: { noExternal: ['@tsrx/react', '@tsrx/solid'] },
 	});
 	return import(pathToFileURL(path.join(directory, 'entry-server.js')).href);
 }

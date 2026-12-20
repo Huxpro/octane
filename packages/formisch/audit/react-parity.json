@@ -10,10 +10,7 @@
     "integrity": "sha256:3f9c1c6da89473296033cc2701405080b2cb11478724bc7f045063ee618aaf57",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/formisch/src"],
@@ -37,9 +34,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -74,12 +71,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -129,12 +121,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -184,12 +171,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -239,12 +221,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -299,12 +276,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -354,12 +326,7 @@
         {
           "path": "scripts/react-parity/formisch-upstream-lib.mjs",
           "role": "support",
-          "sha256": "9fdc24895345a7001661fa3e32d5ea5aee33e06bc316a879492fd93fc874057e"
-        },
-        {
-          "path": "vitest.config.js",
-          "role": "support",
-          "sha256": "2f266b6620a5276cdc949c17e80694c9de1ae70b0afc32031ccf0ceb14768265"
+          "sha256": "1ef6c1226e742f8b1e38acd2ab3cef908a24b049e558a3debf216de3f17431dd"
         },
         {
           "path": "packages/formisch/audit/pristine-react-core-setup.ts",
@@ -417,7 +384,7 @@
         {
           "path": "scripts/react-parity/type-parity-lib.mjs",
           "role": "support",
-          "sha256": "ee82aa915902af6fd21def6305657a24b1f13b6fa346bd0e5d1706501cbbb093"
+          "sha256": "9f83a717a39e768d5f4a9200588cf6c1658e99624206699fb0eb21025b210dc4"
         }
       ]
     },
@@ -460,7 +427,7 @@
         {
           "path": "scripts/react-parity/type-parity-lib.mjs",
           "role": "support",
-          "sha256": "ee82aa915902af6fd21def6305657a24b1f13b6fa346bd0e5d1706501cbbb093"
+          "sha256": "9f83a717a39e768d5f4a9200588cf6c1658e99624206699fb0eb21025b210dc4"
         }
       ]
     },
@@ -493,7 +460,7 @@
         {
           "path": "packages/formisch/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "1312aa66085caf5617228b6080266599bc9cdec1e1f106896d2045d320f12128"
+          "sha256": "c84fd734b7c1b16524485ec42ed0814810719af2821c5210a89ba18bd214480b"
         },
         {
           "path": "packages/formisch/audit/type-parity.json",
@@ -503,7 +470,7 @@
         {
           "path": "scripts/react-parity/type-parity-lib.mjs",
           "role": "support",
-          "sha256": "ee82aa915902af6fd21def6305657a24b1f13b6fa346bd0e5d1706501cbbb093"
+          "sha256": "9f83a717a39e768d5f4a9200588cf6c1658e99624206699fb0eb21025b210dc4"
         }
       ]
     },
@@ -546,7 +513,7 @@
         {
           "path": "scripts/react-parity/type-parity-lib.mjs",
           "role": "support",
-          "sha256": "ee82aa915902af6fd21def6305657a24b1f13b6fa346bd0e5d1706501cbbb093"
+          "sha256": "9f83a717a39e768d5f4a9200588cf6c1658e99624206699fb0eb21025b210dc4"
         }
       ]
     },
@@ -579,7 +546,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/formisch/tests/differential/_setup.ts",

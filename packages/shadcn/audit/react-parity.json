@@ -3,12 +3,12 @@
   "schemaVersion": 1,
   "provenance": {
     "repo": "https://github.com/shadcn-ui/ui.git",
-    "version": "4baadbc6517070ae8f8feb2c97037adc2b305544 + shadcn@4.14.1",
-    "commit": "4baadbc6517070ae8f8feb2c97037adc2b305544",
+    "version": "7c9eaba1c0a6404c990c144a654792e3313c650d + shadcn@4.21.0",
+    "commit": "7c9eaba1c0a6404c990c144a654792e3313c650d",
     "sourceRoot": "apps/v4/registry",
     "testRoot": "apps/v4/registry (calendar.test.ts, config.test.ts); packages/shadcn/src; packages/shadcn/test/fixtures",
     "license": "MIT",
-    "integrity": "sha256:015a8c4972120e794fa648ef6604fdd0ff94d4748c9308b0cfe147c177b5df4a",
+    "integrity": "sha256:21e50e002f243fefc94f4a47cd66c0babf5041f2c69b8be34a18e89c9cf16523",
     "verification": "recorded-unverified"
   },
   "upstreamSuites": {
@@ -38,9 +38,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -56,7 +56,7 @@
         {
           "path": "packages/shadcn/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "fd1a2660f19696c297d9bab4d818b48ad9ea48e6d0537f23635d5d02be2419e4",
+          "sha256": "2ef9573e0120d88f1b773da6909552ac231e569632e159f645c29bd4f4ef4224",
           "cases": [
             {
               "id": "differential:shadcn-badge-runtime",
@@ -80,20 +80,20 @@
             },
             {
               "id": "differential:shadcn-dropdown-upstream",
-              "testName": "DropdownMenu (non-modal): open, toggle checkbox item, reopen, select item — byte-identical",
-              "fullName": "differential: @octanejs/shadcn vs curated shadcn references on React DropdownMenu (non-modal): open, toggle checkbox item, reopen, select item — byte-identical"
+              "testName": "DropdownMenu (non-modal): open, toggle checkbox item, reopen, select item \u2014 byte-identical",
+              "fullName": "differential: @octanejs/shadcn vs curated shadcn references on React DropdownMenu (non-modal): open, toggle checkbox item, reopen, select item \u2014 byte-identical"
             }
           ]
         },
         {
           "path": "packages/shadcn/tests/_fixtures/shadcn-diff/badge.tsrx",
           "role": "support",
-          "sha256": "7b893856183181b0568dd84d61dec58fe6a9210a36045ec98ab4d712ee1aea8b"
+          "sha256": "dd9ecd71e1083470161adcf4abb15e0fce52936cd6d60ec47fc5b838f6e777be"
         },
         {
           "path": "packages/shadcn/tests/_fixtures/shadcn-diff/button.tsrx",
           "role": "support",
-          "sha256": "00225797a73964d47e7650021f01566cee203364cc600aec459ed9f2247ab2cb"
+          "sha256": "8c1eed8ee6b64fe065a9a265f9809d4aeb05f8522f961a6f3e6793962a610a20"
         },
         {
           "path": "packages/shadcn/tests/_fixtures/shadcn-diff/dialog.tsrx",
@@ -103,17 +103,17 @@
         {
           "path": "packages/shadcn/tests/_fixtures/shadcn-diff/dropdown-menu.tsrx",
           "role": "support",
-          "sha256": "ebc8c0ce2b2765d1c898d50962f46121b89a89369d845c36e588dee32b71bc45"
+          "sha256": "58053d577e29c6727582b31e15f162e4942046298a90c6f4302344d7f5f68490"
         },
         {
           "path": "packages/shadcn/tests/_fixtures/shadcn-diff/tabs.tsrx",
           "role": "support",
-          "sha256": "bfba124a9f072477b668c83bc0137fe06f863160eb027bee2ab7c9df8b22e53b"
+          "sha256": "676d6173242b23fd1a1c94aec6b9ad47993e4cdb4f38a426b982e83a608a4900"
         },
         {
           "path": "packages/shadcn/tests/differential/_setup.ts",
           "role": "support",
-          "sha256": "2fcdbe409fb9c07c80c599297613c0fee6807c5b58b03c8fdeb720fd58ac962a"
+          "sha256": "58eb4bdcba11e19441a0eb83bf3ea7b5bddf86b514f1d9394e04268f010fd1a8"
         },
         {
           "path": "packages/shadcn/tests/differential/upstream/index.ts",
@@ -158,12 +158,95 @@
         {
           "path": "packages/shadcn/audit/test-classifications.json",
           "role": "support",
-          "sha256": "7f42c85513823d9ed516e46c2ea3d8e96ed449533f1c9cb2299eb451e76d9960"
+          "sha256": "396be46ecb983be6ebc2294a06a37eaf1a9d5df54bcff4998e68ef98a9773b27"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
+        }
+      ]
+    },
+    {
+      "id": "shadcn-base-ui-release-differential",
+      "type": "differential",
+      "oracle": "required",
+      "environment": "workspace-node",
+      "project": "shadcn-base-ui-differential",
+      "evidenceOrigin": "repo-authored",
+      "notes": "Three bounded same-fixture React/Octane comparisons using the release Base UI source, Nova stylesheet and Lucide icon transforms. Select and NavigationMenu compare portaled positioners and popup content after opening; Select also compares options and scroll buttons. See UPSTREAM.md for retained prior Radix lineage and full scope limits.",
+      "files": [
+        {
+          "path": "packages/shadcn/tests/differential/base-ui-latest.test.ts",
+          "role": "test",
+          "sha256": "b01f203ec57a9b2e4720f8ec3297b2e7efd15e4dbcb3fffa81da8d31a83d3c8a",
+          "cases": [
+            {
+              "id": "differential:shadcn-base-select",
+              "testName": "Select compares portaled group, options, scroll buttons and selection",
+              "fullName": "differential: shadcn 4.21 Base UI wrappers Select compares portaled group, options, scroll buttons and selection"
+            },
+            {
+              "id": "differential:shadcn-base-navigation-menu",
+              "testName": "NavigationMenu compares portaled content, links and Escape close",
+              "fullName": "differential: shadcn 4.21 Base UI wrappers NavigationMenu compares portaled content, links and Escape close"
+            },
+            {
+              "id": "differential:shadcn-base-scroll-area",
+              "testName": "ScrollArea preserves viewport content and horizontal scrollbar markup",
+              "fullName": "differential: shadcn 4.21 Base UI wrappers ScrollArea preserves viewport content and horizontal scrollbar markup"
+            }
+          ]
+        },
+        {
+          "path": "packages/shadcn/tests/differential/base-upstream/select.tsx",
+          "role": "support",
+          "sha256": "887cdc912a481c85ae067d776a6bc9bc1e0a3d21c711cd2cefc923666ada2b5b"
+        },
+        {
+          "path": "packages/shadcn/upstream/base/select.tsx",
+          "role": "support",
+          "sha256": "6348d30035b68867d5efffe9b0b1611718226bef9fdeef9554349d6b98252110"
+        },
+        {
+          "path": "packages/shadcn/tests/differential/base-upstream/navigation-menu.tsx",
+          "role": "support",
+          "sha256": "d2fa961e169c826afb1e2f9fc9d53e6b720b30209482531127bc01f429b28148"
+        },
+        {
+          "path": "packages/shadcn/upstream/base/navigation-menu.tsx",
+          "role": "support",
+          "sha256": "37074909a349319adc1f90ab122c46730103b5bf752915de27fb10ab25b90f65"
+        },
+        {
+          "path": "packages/shadcn/tests/differential/base-upstream/scroll-area.tsx",
+          "role": "support",
+          "sha256": "5241fa2511e76bd32f79fda767621441faf6342f7051cbcbbc314f13b540a872"
+        },
+        {
+          "path": "packages/shadcn/upstream/base/scroll-area.tsx",
+          "role": "support",
+          "sha256": "7e49845827447091a6493473779a05ba45cb8302e3703a6f9e4225dd6315cce2"
+        },
+        {
+          "path": "packages/shadcn/tests/_fixtures/shadcn-diff/base-ui-latest.tsrx",
+          "role": "support",
+          "sha256": "3a689e178baf5c024a72691c365d6fdd182566da555d50ee1d4061f49bec02f0"
+        },
+        {
+          "path": "packages/shadcn/tests/differential/_setup.ts",
+          "role": "support",
+          "sha256": "58eb4bdcba11e19441a0eb83bf3ea7b5bddf86b514f1d9394e04268f010fd1a8"
+        },
+        {
+          "path": "packages/shadcn/upstream/style-nova.css",
+          "role": "support",
+          "sha256": "5d5751579c015b61e77cf0822862a43ac79f3e6fed236a17624be8e6d1ebea1d"
+        },
+        {
+          "path": "packages/shadcn/audit/shadcn-4.21.0.json",
+          "role": "support",
+          "sha256": "4da160e4ba1df9223e3370569293cbffe922cfb57c600074a84a5ed49e829e1a"
         }
       ]
     }

@@ -13,43 +13,43 @@
  */
 
 import {
-	AriaToastProps,
-	AriaToastRegionProps,
+	type AriaToastProps,
+	type AriaToastRegionProps,
 	useToast,
 	useToastRegion,
 } from '../upstream-exports/react-aria/useToast';
 
 import { ButtonContext } from './Button';
 import {
-	ClassNameOrFunction,
-	ContextValue,
+	type ClassNameOrFunction,
+	type ContextValue,
 	DEFAULT_SLOT,
 	dom,
-	DOMRenderProps,
+	type DOMRenderProps,
 	Provider,
-	RenderProps,
-	StyleRenderProps,
+	type RenderProps,
+	type StyleRenderProps,
 	useContextProps,
 	useRenderProps,
 } from './utils';
 import { createPortal, isChildrenBlock } from 'octane';
 import { filterDOMProps } from '../upstream-exports/react-aria/filterDOMProps';
-import { forwardRefType, GlobalDOMAttributes } from '@react-types/shared';
+import type { GlobalDOMAttributes } from '@react-types/shared';
 import { mergeProps } from '../upstream-exports/react-aria/mergeProps';
 import {
-	QueuedToast,
+	type QueuedToast,
 	ToastQueue,
-	ToastState,
+	type ToastState,
 	useToastQueue,
 } from '../upstream-exports/react-stately/useToastState';
-import React, {
+import {
 	createContext,
-	ForwardedRef,
+	type ForwardedRef,
 	forwardRef,
-	HTMLAttributes,
-	JSX,
-	ReactElement,
-	ReactNode,
+	type HTMLAttributes,
+	type JSX,
+	type ReactElement,
+	type ReactNode,
 	useContext,
 } from '../compat/react';
 import { TextContext } from './Text';
@@ -142,7 +142,7 @@ const ToastRegion = /*#__PURE__*/ (forwardRef as any)(function ToastRegion<T>(
 	let DOMProps = filterDOMProps(props, { global: true });
 
 	let region = (
-		<ToastStateContext.Provider value={state}>
+		<ToastStateContext value={state}>
 			<dom.div
 				{...mergeProps(DOMProps, renderProps, regionProps, focusProps, hoverProps)}
 				dir={direction}
@@ -164,7 +164,7 @@ const ToastRegion = /*#__PURE__*/ (forwardRef as any)(function ToastRegion<T>(
 					props.children
 				)}
 			</dom.div>
-		</ToastStateContext.Provider>
+		</ToastStateContext>
 	);
 
 	return state.visibleToasts.length > 0 && portalContainer

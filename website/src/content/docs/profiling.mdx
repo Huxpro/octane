@@ -134,8 +134,8 @@ builds must have zero profiler code.
 
 `summary()` aggregates attempts, completed renders, bails, total and average
 self time, maximum inclusive time, queue delay, and dominant causes by
-component. `why()` returns recent events for a component name or stable
-component ID. `exportTrace()` produces Chrome Trace Event data that can be
+component. `why()` returns recent events for a component function, component name,
+or stable component ID. `exportTrace()` produces Chrome Trace Event data that can be
 loaded into Perfetto for offline analysis.
 
 The default buffer retains the newest 10,000 events. Pass `bufferSize` to
@@ -146,6 +146,212 @@ timestamps.
 `stop()` pauses event and clock collection without removing the
 instrumentation. Call `start()` to begin recording again, or call `clear()`
 followed by `start()` to begin a fresh session.
+
+<h2 id="main-thread-time">Main-thread time and long tasks</h2>
+
+Every development build times each delegated event handler, effect body and
+cleanup, and component render. When one call holds the main thread for more
+than 50 ms, the [Long Tasks API](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceLongTaskTiming)
+threshold, the console warns once for that call site:
+
+```text
+Octane: The `click` handler on <button> at src/Table.tsrx:42:8 in <Table> took 140 ms.
+The page cannot respond to input during a task over 50 ms. Make the work cheaper,
+split it up, or move it into a `module worker` block. This warns once per call site.
+```
+
+Times are self times: a call's own time, less the timed calls nested in it.
+A render that `flushSync` runs inside a handler, or a child component's render,
+counts once, against itself, so the warning names the code that did the work.
+Only synchronous work counts; an awaited continuation runs in a later task.
+
+A handler is located at its element, and a render at its component's
+declaration. An effect outside a profile build, and every effect cleanup, names
+its component and that component's declaration. Element children render inside
+the component that receives them, so the warning names them as the children of
+that component, located at the element that passes them. Code compiled without
+development metadata, such as a prebuilt package, has no location. The warning
+is silent when `NODE_ENV` is `test`, because a test environment's timings say
+nothing about a page's. Production builds contain none of this code. A
+production-mode profile build, such as `vite build --mode profile`, records
+these times in `profiler.timings()` without warning. It carries no development
+metadata, so its handler and render rows have no location, and the handlers of
+one event type share a row; effects and element children keep theirs.
+
+In a [Strong](/docs/strong-mode) module, the warning also says what to do. The
+compiler finds the largest stretch of the slow handler, effect or render that a
+`module worker` export could run. That stretch reads only values a structured
+clone copies: props, state, primitive event fields read up front, and module
+constants. It touches nothing that exists only on the page, such as the DOM,
+refs, setters or signals. It calls only functions that pass the same test, or
+a listed compute-heavy package. The warning names those lines and the export's
+parameters, and says whether moving them would help:
+
+```text
+Octane: The `input` handler on <textarea> at src/Editor.tsrx:31:2 in <Editor> took 90 ms.
+The page cannot respond to input during a task over 50 ms. The code at lines 34–35 in
+the `onInput` handler reads only `event.currentTarget.value`, and can move to a
+`module worker` export that takes `(value)`. A worker helps here: text costs little
+to copy, so the work outweighs the copy. The `octane_move_to_worker` tool in Octane's
+MCP server makes this move. This warns once per call site.
+```
+
+A worker pays for work that grows faster than its input, and for text and
+bytes, which cost little to send. Copying object rows to a worker costs the
+page more than one pass or a sort over them, so in that case the warning says a
+worker would not help. When a lookup nested in a loop makes the work quadratic,
+it suggests a `Set` or `Map` index. When a call reads a large collection and a
+small query, it suggests keeping the collection in the worker so each call
+sends only the query. The warning locates a handler by its element's line, and
+outside a profile build an effect by its component alone. So it explains a
+handler only when no other handler or spread shares that line, and an effect
+only when its component has one effect and no custom hooks. Production builds
+carry none of these notes.
+
+Where a worker helps, the move is mechanical, so the note offers it. The
+[MCP server's](/docs/cli#mcp)
+`octane_move_to_worker` tool takes the file, line and column the warning names.
+Editors call `moveToWorker(source, filename, offset)` from `octane/compiler`,
+which returns the same verdict with the edits. The move writes the stretch as
+an export of the file's `module worker` block, adding the block if the file has
+none, with the helpers and constants it reads, and calls the export in its
+place:
+
+- A handler becomes `async`. It calls `preventDefault()` and
+  `stopPropagation()` and reads the event's fields before the call, since
+  neither works once the handler awaits. Code that does not use the result
+  runs before the call too. When the same handler runs again before a call
+  resolves, only the latest call's result lands.
+- A `useEffect` passes an `AbortController`'s signal to the export, aborts it
+  from its cleanup, and ignores a result that arrives after that. A layout
+  effect has to finish before paint, so the move leaves it alone.
+- A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
+  which suspends until the export resolves. It suspends on every change of its
+  inputs, not only on the first render, so outside a transition the nearest
+  `Suspense` boundary shows its fallback each time while the call runs. The
+  original ran synchronously and never showed one.
+
+Where a worker would not help, the tool answers with the note instead and
+changes nothing. It also refuses a move that would change what the code does,
+such as an event decision that depends on the result, or code that waits for
+the result and reads a ref's `current`, a module `let` something assigns, or
+the scroll position or viewport size, which can change while the worker runs.
+Read the value into a `const` above the stretch first, and the move goes ahead.
+
+Profile builds also measure with `performance.now()` instead of the
+whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
+effect at its own line, and keep the times per call site. `timings()` returns
+them, most total time first:
+
+```js
+console.table(globalThis.__OCTANE_PROFILER__.timings());
+```
+
+Each row has the `kind` (`handler`, `effect`, `cleanup` or `render`), the
+event type, effect hook or component `name`, the owning `component`, its
+`source`, and its `calls`, `totalTime` and `maxTime` in milliseconds.
+`slowCalls` counts calls over 16 ms, a frame at 60 Hz, and `longTasks` the calls
+over 50 ms. `since` is the `performance.now()` at which the row began; a row that
+`clear()` or `bufferSize` dropped starts again with a new `since`. `clear()` resets the rows, and `bufferSize` bounds how many call
+sites are kept. The DevTools Profiler tab and the agent driver's `perf()` read
+the same rows. When a slow call can move off the main thread, see
+[worker modules](/docs/core-apis#when-to-use-worker-modules).
+
+<h2 id="engine-counters">Engine counters</h2>
+
+Beside component events, profile builds count the engine work around them:
+Blocks created and torn down, directive arms kept or replaced, boundaries
+falling back or catching, commits, and work thrown away by rollbacks. Counts are
+deterministic for a fixed build, fixture, and interaction, so they are useful
+for catching regressions that timing noise would hide.
+
+Use `profiler.counters()` for the current session totals; it is shorthand for
+`profiler.snapshot().counters`. To isolate one interaction, take snapshots
+before and after it and pass them to `diff()`:
+
+```js
+const profiler = globalThis.__OCTANE_PROFILER__;
+
+console.table(profiler.counters());
+
+const before = profiler.snapshot();
+// ...perform one interaction and wait for it to finish...
+const after = profiler.snapshot();
+console.table(profiler.diff(before, after).counters);
+```
+
+| Counter                                                                       | Unit                                                                                                                          |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `component.render`, `component.renderSuspended`, `component.renderErrored`    | Body invocations, and the subset unwound by suspension or error                                                               |
+| `component.bailout`, `component.renderPhaseReplay`                            | Skipped bodies, and retries after a render-phase update                                                                       |
+| `block.create`, `block.unmount`                                               | Full render Blocks allocated and torn down                                                                                    |
+| `block.lite.mount`, `block.lite.fallback`                                     | Lite component scopes allocated, and calls delegated to the full component path                                               |
+| `block.deopt`, `block.cacheHit`                                               | Descriptor reconciliations, and compiler regions skipped by their dependency cache                                            |
+| `arm.keep`, `arm.swap`, `arm.swapOffscreen`                                   | Existing arms rerendered, replaced, and replacements prepared offscreen; first mounts are not swaps                           |
+| `for.skip`                                                                    | List dependency-cache hits that enable survivor skips; the list can still reconcile                                           |
+| `for.empty.mount`, `for.empty.unmount`                                        | Empty arms created or removed by list evaluations                                                                             |
+| `list.reconcile`, `list.insert`, `list.remove`, `list.update`                 | Keyed diff passes (excluding direct first fills), row mount attempts, rows removed by a diff, and survivor update evaluations |
+| `list.move`, `list.lis`                                                       | Row ranges moved and longest-increasing-subsequence calculations; moves count rows, not DOM nodes                             |
+| `boundary.suspend`, `boundary.hold`, `boundary.retry`                         | Suspensions handled, attempts retaining visible content, and current thenables settling into a retry                          |
+| `boundary.fallback`, `boundary.reveal`, `boundary.catch`, `boundary.reset`    | Fallback/content/catch switches, and accepted explicit catch-reset requests                                                   |
+| `activity.hide`, `activity.show`                                              | Visibility changes of an existing Activity; initial hidden mounts are excluded                                                |
+| `viewTransition.flush`                                                        | View Transition flush attempts                                                                                                |
+| `scheduler.drain`, `flush.sync`, `flush.transition`, `flush.deferred`         | Queue passes, and flushes processing each priority; a mixed flush can count in several priorities                             |
+| `commit.root`, `commit.effects`                                               | Accepted root transactions, and effect-commit passes (including empty passes)                                                 |
+| `effect.run.insertion`, `effect.run.layout`, `effect.run.passive`             | Actual setup invocations, including callbacks that throw                                                                      |
+| `effect.cleanup.insertion`, `effect.cleanup.layout`, `effect.cleanup.passive` | Actual cleanup invocations, including deletion, Activity hide, and throwing callbacks                                         |
+| `ref.attach`, `ref.detach`                                                    | Individual callback/object ref writes; arrays count their members, and throwing callbacks count                               |
+| `rollback.root`, `rollback.journal`, `rollback.journalEntries`                | Rolled-back root attempts, nonempty journal rollbacks, and entries undone after the checkpoint                                |
+| `rollback.capture`, `rollback.transitionDiscarded`                            | Discarded speculative captures (once per capture), and discarded held root transitions                                        |
+| `rollback.renderInvalidated`, `rollback.hydration`, `row.park`                | Render invalidations, hydration undo attempts, and rows parked pending commit; parking is not rollback                        |
+| `task.post`, `suspend.throw`, `use.stratum`                                   | Host task posts, suspension sentinels created, and nonempty client `use()` batches evaluated                                  |
+| `cascade.layout`, `cascade.layoutDepth`                                       | Layout cascade passes, and the sum of their one-based depths                                                                  |
+
+Counters measure work attempted: a render that a later rollback discards still
+counts as a render. They are session totals, so they never shrink when the
+event buffer evicts old events; only `clear()` resets them. A counter that the
+installed renderer does not record is absent from the snapshot rather than
+zero.
+
+`diff()` throws instead of returning a misleading result when the two snapshots
+come from different counter schemas, builds, or renderer sets, when recording
+was stopped or cleared between them, or when they are passed in the wrong
+order.
+
+`profiler.getCommits()` returns `{ commits, dropped }`. Each retained record has
+an `id`, `attemptId`, `rootId`, `drainId`, recording `generation`, acceptance
+`time`, and `counters`. Commit IDs identify accepted root transactions, not
+scheduler drains: several roots can commit in one drain, while a synchronous
+mount can commit with `drainId: null`. A layout cascade can accept another root
+transaction. Rolled-back attempts remain in the session totals but never appear
+as accepted commits.
+
+Commit counters cover work inside that root transaction. Delayed effect setups
+and queued cleanups retain the transaction that queued them, so a later call to
+`getCommits()` can show more effect work on the same commit. Work outside a root
+transaction, such as posting an independent task or explicitly unmounting a root,
+is counted in session totals. Commit counters are therefore not a partition of
+all session counters. Returned records are copies, with no live application
+objects.
+
+`summary()` adds exclusive `counters` for each component: work while its own
+body was active, excluding nested component bodies. These include discarded
+attempts. Counters survive eviction of render events; timing columns still
+cover the retained events. `bufferSize` separately bounds events, commits, and
+component counter rows. Commit history reports the number evicted in `dropped`;
+summary rows report `truncated` when events or component rows have been evicted.
+`clear()` resets all three histories and totals. `stop()` freezes recording and
+ends pending attribution; `start()` resumes it without resetting totals.
+
+Counter schema 2 adds these engine families. Hook calls and hydration claim or
+mismatch counters are separate profiling milestones.
+
+Profile builds turn off the compiler optimizations that only production builds
+apply, as development builds do. Counter totals therefore describe that generic
+program rather than optimized production output; compare them between two
+profile builds of the same app. `block.cacheHit` also observes optimized
+dependencies compiled separately and run against a profiling runtime; ordinary
+profile compilation disables those compiler caches.
 
 <h2 id="reading-the-data">Reading the data</h2>
 
@@ -188,8 +394,11 @@ cascade cause.
 With profiling omitted or false, the compiler emits no component or hook
 metadata and the bundler specializes the runtime with profiling disabled. When
 application code does not explicitly import `octane/profiling`, normal
-production bundles can remove the recorder, track labels, clock reads, and
-profiling allocations.
+production bundles can remove the recorder, track labels, clock reads,
+counters, and profiling allocations. The Vite dev server serves Octane's
+runtime with the same branches and the recorder removed. Other unminified
+development output, such as Rspack's, keeps the disabled branches as dead code,
+but they never run.
 
 Profile builds keep a bounded buffer. By default events contain project-relative
 or package-relative source paths, component and hook names, timing, and outcome

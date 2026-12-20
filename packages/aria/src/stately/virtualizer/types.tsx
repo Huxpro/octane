@@ -12,7 +12,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Collection, Key } from '@react-types/shared';
+import type { Collection, Key } from '@react-types/shared';
 import { Layout } from './Layout';
 import { Rect } from './Rect';
 import { Size } from './Size';
@@ -21,6 +21,8 @@ export interface InvalidationContext<O = any> {
 	contentChanged?: boolean;
 	offsetChanged?: boolean;
 	sizeChanged?: boolean;
+	widthChanged?: boolean;
+	heightChanged?: boolean;
 	itemSizeChanged?: boolean;
 	layoutOptionsChanged?: boolean;
 	layoutOptions?: O;

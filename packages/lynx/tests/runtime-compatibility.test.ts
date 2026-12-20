@@ -23,7 +23,8 @@ const toolchain = JSON.parse(readFileSync(resolve(LYNX_ROOT, 'audit/toolchain.js
 	nativeSdk: { version: string };
 	packages: Array<{ name: string; version: string }>;
 };
-const universalCore = readFileSync(
+// Built-in use may move into shared helpers without changing the native contract.
+const universalCore = runtimeSourceGraph(
 	resolve(REPOSITORY_ROOT, 'packages/octane/src/universal-core.ts'),
 	'utf8',
 );
@@ -44,7 +45,12 @@ function runtimeSourceGraph(entry: string): { files: string[]; packages: string[
 		const source = readFileSync(filename, 'utf8');
 		const parsed = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
 		for (const statement of parsed.statements) {
-			if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly) continue;
+			if (ts.isImportDeclaration(statement)) {
+				if (statement.importClause?.isTypeOnly) continue;
+			} else if (ts.isExportDeclaration(statement)) {
+				if (statement.isTypeOnly) continue;
+			} else continue;
+			if (!statement.moduleSpecifier) continue;
 			if (!ts.isStringLiteral(statement.moduleSpecifier)) continue;
 			const request = statement.moduleSpecifier.text;
 			if (!request.startsWith('.')) {
@@ -213,6 +219,31 @@ describe('Lynx runtime compatibility evidence', () => {
 				'src/main-thread-implementation.ts',
 				'src/main-thread.ts',
 				'src/resource.ts',
+			],
+			packages: ['octane/internal/context', 'octane/internal/universal-children'],
+		});
+		expect(
+			runtimeSourceGraph(resolve(REPOSITORY_ROOT, 'packages/octane/src/internal/context.ts')),
+		).toEqual({
+			files: [
+				'../octane/src/context-identity.ts',
+				'../octane/src/function-cache.ts',
+				'../octane/src/internal/context.ts',
+				'../octane/src/universal-cache.ts',
+			],
+			packages: [],
+		});
+		expect(
+			runtimeSourceGraph(
+				resolve(REPOSITORY_ROOT, 'packages/octane/src/internal/universal-children.ts'),
+			),
+		).toEqual({
+			// Compiled universal output also imports the pure `__methodDep` helper here.
+			files: [
+				'../octane/src/has-own.ts',
+				'../octane/src/internal/universal-children.ts',
+				'../octane/src/method-dep.ts',
+				'../octane/src/universal-children.ts',
 			],
 			packages: [],
 		});

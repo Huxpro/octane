@@ -119,7 +119,7 @@ describe('Milestone 9 Lynx toolchain guard', () => {
 		expect(LYNX_TOOLCHAIN_LANES.minimum.packages['@rspack/core']).toBe('2.2.2');
 		expect(LYNX_TOOLCHAIN_LANES.minimum.packages['@lynx-js/types']).toBe('4.1.0');
 		expect(LYNX_TOOLCHAIN_LANES.minimum.elementTemplateTargetSdk).toBe('3.2');
-		expect(LYNX_TOOLCHAIN_LANES.minimum.packages.webpack).toBe('5.108.4');
+		expect(LYNX_TOOLCHAIN_LANES.minimum.packages.webpack).toBe('5.112.0');
 		expect(LYNX_TOOLCHAIN_LANES.current.packages['@rspack/core']).toBe('2.2.3');
 		expect(LYNX_TOOLCHAIN_LANES.current.packages['@lynx-js/types']).toBe('4.1.0');
 		expect(LYNX_TOOLCHAIN_LANES.current.packages['@rsbuild/core']).toBe('2.2.3');

@@ -11,10 +11,7 @@
     "integrity": "sha256:2d49ffe1a26427eb579201d574fa6a76903f8a15bae5b0bab20c434273ebc8bd",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/hook-form/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -97,7 +94,7 @@
         {
           "path": "scripts/react-parity/hook-form-upstream-lib.mjs",
           "role": "support",
-          "sha256": "037d1cd3bfe6e91a1ed479c977e525a484d308d68109181705b71e658fd9a77d"
+          "sha256": "2db8c3a241c70135c362fa16405621e9a9fc4fafba3c1b20be78f8f2e44fc5c5"
         },
         {
           "path": "packages/hook-form/audit/upstream-patches/tests/upstream/__snapshots__/useFieldArray.test.tsx.snap.patch",
@@ -247,7 +244,7 @@
         {
           "path": "packages/hook-form/audit/upstream-patches/tests/upstream/useForm/register.test.tsx.patch",
           "role": "support",
-          "sha256": "390f7b3e7a52452d586b89ae8a3687fc271a33e4285506de7c2a17a4c1a7a0e4"
+          "sha256": "685d3b7b14f2a8ff7ae31b2de3e14a0f900e379f54c4fcaf2b746c17c0b82835"
         },
         {
           "path": "packages/hook-form/audit/upstream-patches/tests/upstream/useForm/reset.test.tsx.patch",
@@ -393,7 +390,7 @@
         {
           "path": "scripts/react-parity/hook-form-types-lib.mjs",
           "role": "support",
-          "sha256": "c5743bb6e14d2b8ea50ea66d4876c890ce52b83eded2ff2e1d8bf2ad861fb469"
+          "sha256": "c659c4589b45b86d4b980d47b413d1c9e81fe2b409c576c4d1683ca8f5a9a82f"
         }
       ]
     },
@@ -475,8 +472,8 @@
           "cases": [
             {
               "id": "differential:register",
-              "testName": "register: typing \u2192 per-keystroke validation \u2192 submit \u2192 reset renders byte-identical",
-              "fullName": "differential: @octanejs/hook-form vs real react-hook-form register: typing \u2192 per-keystroke validation \u2192 submit \u2192 reset renders byte-identical"
+              "testName": "register: typing → per-keystroke validation → submit → reset renders byte-identical",
+              "fullName": "differential: @octanejs/hook-form vs real react-hook-form register: typing → per-keystroke validation → submit → reset renders byte-identical"
             },
             {
               "id": "differential:controller",
@@ -493,12 +490,12 @@
         {
           "path": "packages/hook-form/tests/_fixtures/forms.tsrx",
           "role": "support",
-          "sha256": "7ce8fcc9ff9cbd73b07a26a652cd149894781f67c25e5eccb0992115fab9bd03"
+          "sha256": "30fa8a645c974d45fb6ac23583633ee4e7fbc5f6ccc654e8efa6b0b104a9b145"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/hook-form/tests/differential/_setup.ts",

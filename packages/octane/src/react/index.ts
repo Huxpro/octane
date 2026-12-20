@@ -1,8 +1,24 @@
 'use client';
 
+declare const process: { env: { NODE_ENV?: string } };
+
+import { RENDERER_REGION_OWNER_TAG as RENDERER_REGION_OWNER } from '../runtime-tags.js';
+
+export { ReactCompat, ReactCompatDocument, ReactCompatInline } from './react-compat.js';
+export { createReactCompatHost } from './react-compat-host.js';
+export { bridgeReactContext } from './react-compat-shared.js';
+export type {
+	ReactCompatProps,
+	ReactCompatComponentProps,
+	ReactCompatClassComponentProps,
+	ReactHostedComponent,
+	ReactContextBridge,
+} from './react-compat-shared.js';
+
 /**
- * `octane/react` — host a compiled Octane subtree inside a real React 19 tree
- * through one compatibility component:
+ * `octane/react` — both directions of DOM interoperability. ReactCompat hosts
+ * real React components inside Octane (docs/react-compat.md). OctaneCompat
+ * hosts a compiled Octane subtree inside a real React 19 tree:
  *
  * ```tsx
  * import { OctaneCompat } from 'octane/react';
@@ -33,54 +49,66 @@
  * read whose default only React may supply), the §6.3 HostContextRequest
  * handshake retries with the authoritative value before paint.
  *
- * Phase status (§14): Phases 1–2 shipped (client shell + escape protocol +
- * transparent context). Not yet implemented:
- * - server rendering/hydration of islands (Phase 4) — under React SSR the
- *   host renders empty and the island mounts on the client;
- * - selective per-island event delegation (Phase 5) — hosted roots currently
- *   pay the normal `createRoot` delegation cost (see
- *   benchmarks/react-hosted-islands).
+ * The explicit `octane/react/server` entry renders either direction on the
+ * server; these client adapters hydrate its opaque hosts. Hosted roots pay
+ * normal createRoot delegation costs (benchmarks/react-hosted-islands and
+ * benchmarks/octane-hosted-react).
  */
 
 import * as React from 'react';
 import { hasOwnProp } from '../has-own.js';
+import { installHostedRefDriver } from '../runtime/drivers.js';
+import { RETAINED_HIDDEN_MODE, SUSPENSE_HIDDEN_MODE } from '../runtime/activity.js';
+import { createElementFromConfig, enableKeyedDescriptors } from '../runtime/elements.js';
+import { hasPendingSchedulerWork } from '../runtime/effects.js';
+import { attachLiveFragmentRef } from '../runtime/engine.js';
+import { discardSubtreeRefAttachesFrom, type FragmentInstance } from '../runtime/refs.js';
+import type { RefAttach } from '../runtime/types.js';
 import {
-	bindRendererRegionOwner,
+	Activity,
 	createContext as createOctaneContext,
-	createElement as createOctaneElement,
-	createHostContextRequest,
 	createRoot as createOctaneRoot,
 	hydrateRoot as hydrateOctaneRoot,
 	flushSync as octaneFlushSync,
+	use as octaneUse,
 	type ComponentBody,
 	type Context as OctaneContext,
 	type Root as OctaneRoot,
+	type RootOptions,
 } from '../index.js';
+import { bindRendererRegionOwner, createHostContextRequest } from '../runtime.js';
 import {
+	OCTANE_COMPAT_HOST_STYLE,
 	OPAQUE_HOST_SENTINEL,
 	OPAQUE_HOST_SENTINEL_COMMENT,
 	REACT_CONTEXT_TAG,
 	resolveHostedIsland,
-	type OctaneCompatComponentProps,
-	type OctaneCompatProps,
+	type OctaneCompatComponentProps as HostedComponentProps,
+	type OctaneCompatProps as HostedElementProps,
 	type TransportedChild,
 } from './shared.js';
 
-export type {
-	OctaneCompatComponentProps,
-	OctaneCompatProps,
-	OctaneHostedComponent,
-	OctaneReactComponent,
-	OctaneRenderedNode,
-} from './shared.js';
-import { drainPassiveEffects } from '../runtime.js';
+export type { OctaneHostedComponent, OctaneReactComponent, OctaneRenderedNode } from './shared.js';
+import { drainPassiveEffects, type Block } from '../runtime.js';
 import { readNearestProviderValue } from './fiber-adapter.js';
+import { reactResourceHints } from './resource-hints.js';
+
+interface ClientSignalOwnerOption {
+	/**
+	 * Borrow a signal owner for the browser root. Change the host's React key
+	 * to select a different owner. The caller disposes the owner.
+	 */
+	clientSignalOwner?: RootOptions['signalOwner'];
+}
+
+export interface OctaneCompatProps extends HostedElementProps, ClientSignalOwnerOption {}
+
+export type OctaneCompatComponentProps<P> = HostedComponentProps<P> & ClientSignalOwnerOption;
 
 // Structural bench/test hook (§13): provider walks happen only at discovery.
 export { __hostContextFiberWalks } from './fiber-adapter.js';
 
-/** Shared registry key the Octane runtime reads the owner bridge from. */
-const RENDERER_REGION_OWNER = Symbol.for('octane.renderer-region.owner');
+type Visibility = 'visible' | 'hidden' | typeof SUSPENSE_HIDDEN_MODE;
 
 interface PendingEpisode {
 	relay: Promise<void>;
@@ -111,29 +139,121 @@ interface ContextSnapshot {
 
 const EMPTY_SNAPSHOT: ContextSnapshot = { entries: [], values: [] };
 
+function refRoot(block: Block | null): Block | null {
+	while (block !== null && block.parentBlock !== null) block = block.parentBlock;
+	return block;
+}
+
+let skippedRefs: RefAttach[] | null = null;
+
+function retainSkippedRef(entry: RefAttach): boolean {
+	const root = refRoot(entry.block);
+	// Native visibility only marks child blocks. A retired root keeps this
+	// marker after its bridge registration is released.
+	if (root?.kind !== 'root' || !root.inactive) return false;
+	// Resolve a Fragment mount's live ref now, before a later render changes it.
+	const ref =
+		entry.ref === attachLiveFragmentRef ? (entry.el as FragmentInstance)._currentRef : entry.ref;
+	if (ref != null) (skippedRefs ??= []).push(ref === entry.ref ? entry : { ...entry, ref });
+	return true;
+}
+
+const hostedRefDriver: Parameters<typeof installHostedRefDriver>[0] = {
+	get skipped() {
+		return skippedRefs?.length ? skippedRefs : null;
+	},
+	*iterate(queue) {
+		let i = 0;
+		try {
+			while (i < queue.length) {
+				const entry = queue[i++];
+				if (!retainSkippedRef(entry)) yield entry;
+			}
+		} finally {
+			// Closing the iterator after a fatal callback still records the retired tail.
+			for (; i < queue.length; i++) retainSkippedRef(queue[i]);
+		}
+	},
+	discardSubtree(root, uncommitted) {
+		if (skippedRefs !== null) discardSubtreeRefAttachesFrom(skippedRefs, root, uncommitted);
+	},
+	finishRetirement(roots) {
+		if (skippedRefs === null || skippedRefs.length === 0) return;
+		skippedRefs = skippedRefs.filter((entry) => {
+			const root = refRoot(entry.block);
+			return root === null || !roots.includes(root);
+		});
+	},
+};
+
+interface EnvelopeProps {
+	body: ComponentBody;
+	bodyProps: unknown;
+	bodyKey: string | null;
+	mode: Visibility | typeof RETAINED_HIDDEN_MODE;
+}
+
+function sameIdentity(a: TransportedChild, b: TransportedChild): boolean {
+	return a.type === b.type && a.key === b.key;
+}
+
+/** The transported child as an ordinary value-position Octane element. */
+function transportedElement(props: EnvelopeProps): unknown {
+	// The transported key rides the octane element so a key change replaces the
+	// island subtree (octane's keyed identity semantics), never updates in place.
+	if (props.bodyKey !== null) enableKeyedDescriptors();
+	const config =
+		props.bodyKey === null
+			? props.bodyProps
+			: { ...(props.bodyProps as object), key: props.bodyKey };
+	return createElementFromConfig(undefined, props.body, config as never);
+}
+
 /**
  * Private hosted-root envelope. A plain function is a valid Octane component
  * body ("a component is any function"): it binds the owner bridge to the root,
  * then renders the transported child as an ordinary value-position component,
  * so the child itself stays an unmodified compiled Octane component.
  */
-function hostedRootEnvelope(props: {
-	body: ComponentBody;
-	bodyProps: unknown;
-	bodyKey: string | null;
-}): unknown {
+function hostedRootEnvelope(props: EnvelopeProps): unknown {
 	bindRendererRegionOwner(props);
-	// The transported key rides the octane element so a key change replaces the
-	// island subtree (octane's keyed identity semantics), never updates in place.
-	const config =
-		props.bodyKey === null
-			? props.bodyProps
-			: { ...(props.bodyProps as object), key: props.bodyKey };
-	return createOctaneElement(props.body, config as never);
+	// Octane's own Activity carries a React Activity or Suspense hide into the
+	// island: it disconnects effects, refs, and store subscriptions (a Suspense
+	// hide keeps passive effects) while keeping state and DOM.
+	// We wrap a validated component and the Activity sentinel. Descendants enable
+	// optional descriptor capabilities where they create their own descriptors.
+	return createElementFromConfig(undefined, Activity, {
+		// The renderer's hidden modes are private to this envelope.
+		mode: props.mode as 'hidden',
+		children: transportedElement(props),
+	});
+}
+
+/** A stage-local context whose value only React's committed render can supply. */
+const STAGE_UNRESOLVED = {};
+
+function StageReady(props: { marker: Promise<void> }): null {
+	octaneUse(props.marker);
+	return null;
+}
+
+/**
+ * A staged dry run renders the child, then a sentinel that always suspends on
+ * a fresh, already-resolved marker. The root attempt therefore rolls back: no
+ * DOM lands and no effect runs. Octane suspends once for every sibling of a
+ * stratum, so the marker alone means the child rendered without suspending,
+ * and a joined suspension retries once the child's own work settles.
+ */
+function stagedRootEnvelope(props: EnvelopeProps & { marker: Promise<void> }): unknown {
+	bindRendererRegionOwner(props);
+	return [
+		transportedElement(props),
+		createElementFromConfig(undefined, StageReady, { marker: props.marker }),
+	];
 }
 
 function reportHostedFault(error: unknown): void {
-	// Disposal is deferred past React's commit (see scheduleDisconnectCheck), so
+	// Disposal is deferred past React's commit, so
 	// a hosted cleanup fault cannot re-throw into React's commit-error path.
 	// Match React 19's own uncaught-error default.
 	if (typeof reportError === 'function') reportError(error);
@@ -155,6 +275,138 @@ function shallowEqualProps(a: Record<string, unknown>, b: Record<string, unknown
 }
 
 /**
+ * #2947: a new component type or key that arrives while the island is pending
+ * supersedes the old attempt without unmounting React's fallback. The wrapper
+ * suspends on this stage instead of the old relay, and the stage dry-runs the
+ * new child in a detached root until it renders without suspending. React then
+ * commits the new identity, and only that commit replaces the hosted child and
+ * retires the old episode. An aborted React render leaves just a dry run.
+ */
+class StagedIsland {
+	active = true;
+	readonly resourceHints = reactResourceHints;
+	status: 0 | 1 | 2 = 1; // ready, pending, error
+	payload: unknown; // relay promise, then null or the error
+	private resolve!: () => void;
+	private root: OctaneRoot | null = null;
+	private marker: Promise<void> | null = null;
+	private disposers = new Set<() => void>();
+
+	constructor(
+		private owner: HostedIslandController,
+		readonly child: TransportedChild,
+	) {
+		this.payload = new Promise<void>((done) => {
+			this.resolve = done;
+		});
+		// Dry runs never run inside React's render.
+		queueMicrotask(() => this.attempt());
+	}
+
+	/**
+	 * Stage-local React context mirrors, so a dry run never touches the live
+	 * island's registry. A value the host Fiber cannot supply counts as ready:
+	 * the committed root completes the §6.3 handshake before paint.
+	 */
+	private contexts = new Map<object, { mirror: OctaneContext<unknown>; value: unknown }>();
+
+	readContext<T>(context: OctaneContext<T>): T {
+		for (const entry of this.contexts.values()) {
+			if (entry.mirror !== context) continue;
+			if (entry.value === STAGE_UNRESOLVED) throw createHostContextRequest(this.marker!);
+			return entry.value as T;
+		}
+		return context.defaultValue;
+	}
+
+	resolveForeignContext(foreign: object): OctaneContext<any> | null {
+		if ((foreign as { $$typeof?: unknown }).$$typeof !== REACT_CONTEXT_TAG) return null;
+		let entry = this.contexts.get(foreign);
+		if (entry === undefined) {
+			const host = this.owner.host;
+			const boot = host === null ? null : readNearestProviderValue(host, foreign);
+			entry = {
+				mirror: createOctaneContext<unknown>(undefined),
+				value: boot?.found ? boot.value : STAGE_UNRESOLVED,
+			};
+			this.contexts.set(foreign, entry);
+		}
+		return entry.mirror;
+	}
+
+	routeError(error: unknown): boolean {
+		if (!this.active) return false;
+		this.settle(2, error);
+		return true;
+	}
+
+	routeSuspense(thenable: PromiseLike<unknown>): boolean {
+		if (!this.active) return false;
+		if (thenable === this.marker) {
+			this.settle(0, null);
+		} else {
+			const retry = () => this.attempt();
+			thenable.then(retry, retry);
+		}
+		return true;
+	}
+
+	registerDispose(dispose: () => void): () => void {
+		this.disposers.add(dispose);
+		return () => this.disposers.delete(dispose);
+	}
+
+	/** Retire the stage. Resolving wakes a React render still waiting on it. */
+	dispose(): void {
+		if (!this.active) return;
+		try {
+			const disposers = [...this.disposers];
+			this.disposers.clear();
+			for (const dispose of disposers) dispose();
+		} finally {
+			this.active = false;
+			this.root = null;
+			this.resolve();
+		}
+	}
+
+	private settle(status: 0 | 2, payload: unknown): void {
+		if (this.status !== 1) return;
+		this.status = status;
+		this.payload = payload;
+	}
+
+	private attempt(): void {
+		const host = this.owner.host;
+		if (this.status !== 1 || !this.owner.isStaging(this) || host === null) return;
+		if (this.root === null || this.disposers.size === 0) {
+			this.root = createOctaneRoot(host.ownerDocument.createElement(host.localName));
+		}
+		const root = this.root;
+		const props: Record<string, unknown> = {
+			body: this.child.type,
+			bodyProps: this.child.props,
+			bodyKey: this.child.key,
+			mode: 'visible',
+			marker: (this.marker = Promise.resolve()),
+		};
+		Object.defineProperty(props, RENDERER_REGION_OWNER, { value: this, enumerable: false });
+		try {
+			octaneFlushSync(() => root.render(stagedRootEnvelope as unknown as ComponentBody, props));
+		} catch (error) {
+			this.settle(2, error);
+		}
+		if (this.status !== 1) {
+			try {
+				this.dispose();
+			} catch (error) {
+				reportHostedFault(error);
+			}
+		}
+	}
+}
+
+/**
  * One controller per island: the React implementation of Octane's
  * renderer-region owner bridge plus the host lifecycle. Scalar ready-path
  * state only — episodes and error payloads are allocated lazily (§11).
@@ -162,6 +414,7 @@ function shallowEqualProps(a: Record<string, unknown>, b: Record<string, unknown
 class HostedIslandController {
 	// ── RendererRegionOwnerBridge ──────────────────────────────────────────
 	active = true;
+	readonly resourceHints = reactResourceHints;
 
 	// ── controller state ───────────────────────────────────────────────────
 	host: HTMLElement | null = null;
@@ -179,8 +432,11 @@ class HostedIslandController {
 	private identifierPrefix = '';
 	private committed: TransportedChild | null = null;
 	private episode: PendingEpisode | null = null;
-	private disposers = new Set<() => void>();
-	/** Bumped by every attachment signal; cancels a pending deferred dispose check. */
+	private staged: StagedIsland | null = null;
+	private disposers = new Map<() => void, Block>();
+	/** Exact roots marked during the current insertion cleanup, including late registrations. */
+	private retiringRoots: Block[] | null = null;
+	/** Positive while mounted. Cleanup negates the generation before deferring disposal. */
 	private lifecycleGeneration = 0;
 	private attemptSuspended = false;
 	private attemptErrored = false;
@@ -190,6 +446,15 @@ class HostedIslandController {
 	private hydrating = false;
 	/** A §6.3 handshake unwound the last attempt; the next commit retries the root. */
 	private pendingContextRetry = false;
+	/** How React hid the wrapper; the hosted Activity keeps that mode until the next commit. */
+	private visibility: Visibility = 'visible';
+	/** A disconnect awaits its microtask check; any commit cancels it. */
+	private requestedVisibility: Visibility | null = null;
+	/** The last insertion-phase child and snapshot, which a hide commit's microtask applies. */
+	private insertionChild: TransportedChild | null = null;
+	private insertionSnapshot: ContextSnapshot = EMPTY_SNAPSHOT;
+
+	constructor(private clientSignalOwner: RootOptions['signalOwner']) {}
 
 	// ── RendererRegionOwnerBridge ──────────────────────────────────────────
 
@@ -254,6 +519,26 @@ class HostedIslandController {
 		throw createHostContextRequest(request);
 	}
 
+	isStaging(stage: StagedIsland): boolean {
+		return this.staged === stage && this.lifecycleGeneration > 0 && !this.disposed;
+	}
+
+	/**
+	 * Render-phase: the stage a pending island waits on for a newly selected
+	 * child identity, or null when the ordinary commit path applies.
+	 */
+	stage(child: TransportedChild): StagedIsland | null {
+		const staged = this.staged;
+		if (staged !== null && sameIdentity(staged.child, child)) return staged;
+		// Any other render abandons the stage: it stops dry-running.
+		this.retireStage();
+		const committed = this.committed;
+		// A ready island takes a new identity through the ordinary commit.
+		if (committed === null || this.disposed || this.status === 0) return null;
+		if (sameIdentity(committed, child)) return null;
+		return (this.staged = new StagedIsland(this, child));
+	}
+
 	routeError(error: unknown): boolean {
 		// While disposing, the wrapper cannot be scheduled: decline so the
 		// cleanup fault re-throws synchronously out of the disposal frame.
@@ -315,8 +600,13 @@ class HostedIslandController {
 		return true;
 	}
 
-	registerDispose(dispose: () => void): () => void {
-		this.disposers.add(dispose);
+	registerDispose(dispose: () => void, root: Block): () => void {
+		installHostedRefDriver(hostedRefDriver);
+		this.disposers.set(dispose, root);
+		if (this.retiringRoots !== null) {
+			root.inactive = true;
+			this.retiringRoots.push(root);
+		}
 		this.rootLive = true;
 		return () => {
 			this.disposers.delete(dispose);
@@ -380,115 +670,216 @@ class HostedIslandController {
 
 	hostAttached(node: HTMLElement): void {
 		this.host = node;
-		this.lifecycleGeneration++;
 	}
 
-	/**
-	 * Host-ref detach: schedule the deferred hide/probe/unmount discriminator.
-	 * `host` is deliberately kept — a hidden island's ref detaches too, and a
-	 * pending-episode retry must still reach the (connected, display:none) host.
-	 */
 	hostDetached(): void {
-		this.scheduleDisconnectCheck();
-	}
-
-	passiveAlive(): void {
-		this.lifecycleGeneration++;
-	}
-
-	/**
-	 * Passive-effect cleanup is the deletion signal that still fires for HIDDEN
-	 * trees: React 19 hide destroys layout effects and detaches refs but leaves
-	 * passive effects connected, so deleting an already-hidden island fires only
-	 * this cleanup (Phase 0 signal matrix, §5 rule 7).
-	 */
-	passiveDetached(): void {
-		this.scheduleDisconnectCheck();
+		// Hiding detaches the ref. Keep the host for pending retries and republish on reveal.
+		this.attached = false;
 	}
 
 	/**
 	 * Layout-commit publish (§5 rule 4): synchronously finish the hosted Octane
 	 * commit before the wrapper's layout effect returns, so outer React layout
-	 * effects observe current island DOM. Bails when the parent re-render
-	 * changed nothing (§10 republish policy): the transported child element is
-	 * recreated every parent render, so `React.memo` cannot provide this bail.
+	 * effects observe current island DOM. Bails when `apply` reports no change
+	 * and the island is visible and settled.
 	 */
 	commit(child: TransportedChild, identifierPrefix: string, snapshot: ContextSnapshot): void {
 		if (this.disposed) return;
-		this.lifecycleGeneration++;
 		this.identifierPrefix = identifierPrefix;
-		const previous = this.committed;
-		// A child identity/key change replaces the island — and resets context
-		// discovery associated with the former tree (§10): the registry is
-		// monotonic only within one child identity.
-		if (previous !== null && (previous.type !== child.type || previous.key !== child.key)) {
-			this.entries = [];
-		}
-		const contextsChanged = this.publishSnapshots(snapshot);
-		const needsContextRetry = this.pendingContextRetry;
-		this.pendingContextRetry = false;
+		const changed = this.apply(child, snapshot);
+		// A layout commit means the wrapper is visible: cancel a pending hide and reveal.
+		const revealing = this.visibility !== 'visible';
+		this.visibility = 'visible';
+		this.requestedVisibility = null;
 		if (
-			!contextsChanged &&
-			!needsContextRetry &&
+			!changed &&
+			!revealing &&
 			this.attached &&
 			this.rootLive &&
 			this.status === 0 &&
-			this.episode === null &&
-			previous !== null &&
-			previous.type === child.type &&
-			previous.key === child.key &&
-			shallowEqualProps(previous.props, child.props)
+			this.episode === null
 		) {
 			return;
 		}
-		this.committed = child;
 		this.attached = true;
 		this.attachAndFlush();
 	}
 
-	private scheduleDisconnectCheck(): void {
-		const generation = ++this.lifecycleGeneration;
+	/**
+	 * Insertion-phase publish for a hidden island (#2738). React suppresses the
+	 * wrapper's layout effect while Activity hides it, yet still re-renders the
+	 * hidden subtree and commits its insertion effects, so a prop or context
+	 * change reaches the hosted tree here. The hosted Activity stays hidden, so
+	 * only Octane insertion effects run; layout, passive, and ref work waits for
+	 * reveal. React forbids updates from insertion effects, so a notification
+	 * raised by this flush is deferred to a microtask. A commit that also hides
+	 * the island runs this before the hide, so the hide's microtask applies the
+	 * saved child and snapshot after hiding the current one.
+	 */
+	publishHidden(child: TransportedChild, snapshot: ContextSnapshot): void {
+		this.insertionChild = child;
+		this.insertionSnapshot = snapshot;
+		if (this.visibility === 'visible' || this.status !== 0 || !this.rootLive) return;
+		if (this.lifecycleGeneration < 0 || !this.apply(child, snapshot)) return;
+		const notify = this.notify;
+		this.notify = () => queueMicrotask(notify);
+		try {
+			this.attachAndFlush();
+		} finally {
+			this.notify = notify;
+		}
+	}
+
+	/**
+	 * Records a committed child and context snapshot. Returns whether the hosted
+	 * root must re-render (§10 republish policy): the transported child element
+	 * is recreated every parent render, so `React.memo` cannot provide this bail.
+	 */
+	private apply(child: TransportedChild, snapshot: ContextSnapshot): boolean {
+		const previous = this.committed;
+		const sameChild = previous !== null && sameIdentity(previous, child);
+		// A child identity/key change replaces the island — and resets context
+		// discovery associated with the former tree (§10): the registry is
+		// monotonic only within one child identity.
+		if (previous !== null && !sameChild) {
+			this.entries = [];
+			// React committed the new identity: retire the stage and the old
+			// episode, so a late settlement neither retries nor reports.
+			this.retireStage();
+			const episode = this.episode;
+			this.episode = null;
+			this.status = 0;
+			this.payload = null;
+			episode?.resolve();
+		}
+		const contextsChanged = this.publishSnapshots(snapshot);
+		const needsContextRetry = this.pendingContextRetry;
+		this.pendingContextRetry = false;
+		this.committed = child;
+		return (
+			contextsChanged ||
+			needsContextRetry ||
+			!sameChild ||
+			!shallowEqualProps(previous!.props, child.props)
+		);
+	}
+
+	/**
+	 * Wrapper layout and passive cleanups. React runs the layout one on any hide,
+	 * a StrictMode probe, and deletion, and the passive one on all but a Suspense
+	 * hide, which keeps passive effects connected. The microtask runs after the
+	 * probe's layout re-setup (which cancels it) and after deletion's insertion
+	 * cleanup (which retires the root), so only a hide reaches the hosted
+	 * Activity: a passive cleanup upgrades the request to a full hide. A
+	 * Suspense hide the island's own relay caused is not one: its retry commits
+	 * Octane before React reveals (§7).
+	 */
+	disconnected(passive: boolean): void {
+		if (this.visibility === 'hidden' || this.root === null || this.lifecycleGeneration < 0) return;
+		const mode = passive ? 'hidden' : SUSPENSE_HIDDEN_MODE;
+		if (mode === this.visibility || (!passive && this.episode !== null)) return;
+		const queued = this.requestedVisibility !== null;
+		if (this.requestedVisibility !== 'hidden') this.requestedVisibility = mode;
+		if (queued) return;
 		queueMicrotask(() => {
-			if (this.disposed || generation !== this.lifecycleGeneration) return;
-			if (this.host !== null && this.host.isConnected) {
-				// React deletion removes the host within its commit; a still-connected
-				// host after the commit's microtasks is a hide (hidden content keeps
-				// its DOM under display:none), not an unmount. Preserve the hosted
-				// root, DOM, and state; the reveal's layout effect reattaches.
-				this.attached = false;
-				return;
-			}
+			const requested = this.requestedVisibility;
+			this.requestedVisibility = null;
+			if (requested === null || this.disposed || this.lifecycleGeneration < 0) return;
+			if (requested !== 'hidden' && this.episode !== null) return;
+			this.visibility = requested;
 			try {
-				this.dispose();
+				// Disconnect the current child first, as React does, then apply what the
+				// hiding commit changed: a replaced child is deleted after its hide.
+				// Only this first flush has unchanged inputs. Keep the normal render
+				// for queued updates. Passive effects drain independently, including
+				// those just queued by other islands in the same React commit.
+				const retain =
+					requested === 'hidden' &&
+					this.rootLive &&
+					this.status === 0 &&
+					this.episode === null &&
+					!this.pendingContextRetry &&
+					!hasPendingSchedulerWork(false);
+				this.attachAndFlush(retain ? RETAINED_HIDDEN_MODE : requested);
+				const child = this.insertionChild;
+				if (child !== null && this.status === 0 && this.apply(child, this.insertionSnapshot)) {
+					this.attachAndFlush();
+				}
 			} catch (error) {
 				reportHostedFault(error);
 			}
 		});
 	}
 
+	/** Insertion effects stay registered while React hides or probes the island. */
+	startLifetime(): () => void {
+		const previous = this.lifecycleGeneration;
+		const generation = Math.abs(previous) + 1;
+		this.lifecycleGeneration = generation;
+		if (previous < 0) {
+			for (const root of this.disposers.values()) root.inactive = false;
+			this.retiringRoots = null;
+		}
+		return () => {
+			if (generation !== this.lifecycleGeneration) return;
+			this.lifecycleGeneration = -generation;
+			// The current Octane effect may still return a cleanup. Skip pending setups
+			// for this host immediately, then dispose after that callback finishes.
+			const roots = (this.retiringRoots = [...this.disposers.values()]);
+			for (const root of roots) root.inactive = true;
+			queueMicrotask(() => {
+				if (this.disposed || this.lifecycleGeneration !== -generation) return;
+				try {
+					this.dispose();
+				} catch (error) {
+					reportHostedFault(error);
+				} finally {
+					this.retiringRoots = null;
+					hostedRefDriver.finishRetirement(roots);
+				}
+			});
+		};
+	}
+
+	private retireStage(): void {
+		const staged = this.staged;
+		this.staged = null;
+		staged?.dispose();
+	}
+
 	private dispose(): void {
 		if (this.disposed) return;
+		this.retireStage();
 		// `disposed` makes routeError/routeSuspense decline, while the bridge
 		// stays ACTIVE until Octane teardown finishes (§5 rule 8) so the
 		// runtime's teardown routing still consults it.
 		this.disposed = true;
 		try {
-			const disposers = [...this.disposers];
+			const disposers = [...this.disposers.keys()];
 			this.disposers.clear();
 			for (const dispose of disposers) dispose();
 		} finally {
 			this.active = false;
+			this.root = null;
+			this.clientSignalOwner = undefined;
 		}
 	}
 
 	// ── hosted root mechanics ──────────────────────────────────────────────
 
-	private envelopeProps(): Record<string, unknown> {
+	private rootOptions(): RootOptions {
+		const options: RootOptions = { identifierPrefix: this.identifierPrefix };
+		if (this.clientSignalOwner !== undefined) options.signalOwner = this.clientSignalOwner;
+		return options;
+	}
+
+	private envelopeProps(mode: EnvelopeProps['mode']): Record<string, unknown> {
 		const committed = this.committed!;
 		const props: Record<string, unknown> = {
 			body: committed.type,
 			bodyProps: committed.props,
 			bodyKey: committed.key,
+			mode,
 		};
 		Object.defineProperty(props, RENDERER_REGION_OWNER, {
 			value: this,
@@ -497,7 +888,10 @@ class HostedIslandController {
 		return props;
 	}
 
-	private attachAndFlush(): { suspended: boolean; errored: boolean } {
+	private attachAndFlush(mode: EnvelopeProps['mode'] = this.visibility): {
+		suspended: boolean;
+		errored: boolean;
+	} {
 		this.attemptSuspended = false;
 		this.attemptErrored = false;
 		if (this.host === null || this.committed === null || this.disposed) {
@@ -518,8 +912,8 @@ class HostedIslandController {
 					this.root = hydrateOctaneRoot(
 						host,
 						hostedRootEnvelope as unknown as ComponentBody,
-						this.envelopeProps(),
-						{ identifierPrefix: this.identifierPrefix },
+						this.envelopeProps(mode),
+						this.rootOptions(),
 					);
 				});
 			} finally {
@@ -530,11 +924,11 @@ class HostedIslandController {
 		if (this.root === null || !this.rootLive) {
 			// First attach, or the runtime unmounted the previous root after an
 			// initial routed failure — a React retry binds a fresh root (§5 rule 9).
-			this.root = createOctaneRoot(this.host, { identifierPrefix: this.identifierPrefix });
+			this.root = createOctaneRoot(this.host, this.rootOptions());
 		}
 		const root = this.root;
 		octaneFlushSync(() =>
-			root.render(hostedRootEnvelope as unknown as ComponentBody, this.envelopeProps()),
+			root.render(hostedRootEnvelope as unknown as ComponentBody, this.envelopeProps(mode)),
 		);
 		return { suspended: this.attemptSuspended, errored: this.attemptErrored };
 	}
@@ -543,14 +937,15 @@ class HostedIslandController {
 		// A settlement from a superseded episode or an unmounted island is a
 		// no-op. routeError supersedes the episode when a fault is staged, so a
 		// stale settlement can never clobber an error with a "ready" status.
-		if (this.disposed || this.episode !== episode) return;
+		if (this.lifecycleGeneration < 0 || this.episode !== episode) return;
 		// Retry Octane FIRST; React learns about readiness only after the hosted
 		// tree has committed (§7 — the Ripple lesson).
 		const result = this.attachAndFlush();
 		// Re-suspended: the same episode remains pending. Errored: routeError
 		// already superseded the episode, staged status 2, and resolved the relay
 		// so the wrapper wakes and throws into the nearest React error boundary.
-		if (result.suspended || result.errored) return;
+		// A layout effect in the retry can synchronously delete the React host.
+		if (this.lifecycleGeneration < 0 || result.suspended || result.errored) return;
 		this.episode = null;
 		this.status = 0;
 		this.payload = null;
@@ -558,6 +953,63 @@ class HostedIslandController {
 		drainPassiveEffects();
 		episode.resolve();
 	}
+}
+
+function createOctaneCompat(host: 'div' | 'span') {
+	function OctaneCompat<P>(props: OctaneCompatComponentProps<P>): React.ReactNode;
+	function OctaneCompat(props: OctaneCompatProps): React.ReactNode;
+	function OctaneCompat(
+		props: OctaneCompatProps | OctaneCompatComponentProps<unknown>,
+	): React.ReactNode {
+		const [controller] = React.useState(() => new HostedIslandController(props.clientSignalOwner));
+		// One stable invalidation per wrapper — a plain state bump (§5).
+		const [, bump] = React.useReducer((count: number) => count + 1, 0);
+		controller.notify = bump;
+
+		// Render-local transport: an aborted concurrent React render must never
+		// mutate the running Octane tree, so the island transport and context
+		// snapshot are captured here and published only from the committed layout
+		// effect below (§5 rules 4–5).
+		const child = resolveHostedIsland(props);
+		// Context reads replay during EVERY wrapper render — including one about
+		// to throw the relay/error — so React records the dependencies (§7 step 3).
+		const snapshot = controller.readReactSnapshots();
+		// SSR-stable island identifier prefix (§5 rule 2); Phase 4 pairs this with
+		// the hosted server renderer for hydration parity.
+		const identifierPrefix = React.useId();
+
+		// A new identity while pending waits on its own stage, not the old relay.
+		const gate = controller.stage(child) ?? controller;
+		if (gate.status === 2) throw gate.payload;
+		if (gate.status === 1) React.use(gate.payload as Promise<void>);
+
+		const [hostRef] = React.useState(() => (node: HTMLElement | null) => {
+			if (node !== null) controller.hostAttached(node);
+			else controller.hostDetached();
+		});
+		React.useLayoutEffect(() => {
+			controller.commit(child, identifierPrefix, snapshot);
+		});
+		React.useLayoutEffect(() => () => controller.disconnected(false), [controller]);
+		React.useEffect(() => () => controller.disconnected(true), [controller]);
+		React.useInsertionEffect(() => controller.startLifetime(), [controller]);
+		React.useInsertionEffect(() => controller.publishHidden(child, snapshot));
+
+		return React.createElement(host, {
+			'data-octane-compat': '',
+			className: props.hostClassName,
+			style: props.hostStyle ?? OCTANE_COMPAT_HOST_STYLE,
+			role: props.hostRole,
+			'aria-label': props.hostAriaLabel,
+			ref: hostRef,
+			// §9.3 opaque-host contract: the server writes real island HTML; the
+			// client ALWAYS supplies this stable frozen sentinel so React neither
+			// diffs nor clears the Octane-owned descendants — on any render, forever.
+			suppressHydrationWarning: true,
+			dangerouslySetInnerHTML: OPAQUE_HOST_SENTINEL,
+		});
+	}
+	return OctaneCompat;
 }
 
 /**
@@ -577,53 +1029,9 @@ class HostedIslandController {
  * boundaries, error boundaries, and event ancestors are the integration
  * surface; there is nothing to register.
  */
-export function OctaneCompat<P>(props: OctaneCompatComponentProps<P>): React.ReactNode;
-export function OctaneCompat(props: OctaneCompatProps): React.ReactNode;
-export function OctaneCompat(
-	props: OctaneCompatProps | OctaneCompatComponentProps<unknown>,
-): React.ReactNode {
-	const [controller] = React.useState(() => new HostedIslandController());
-	// One stable invalidation per wrapper — a plain state bump (§5).
-	const [, bump] = React.useReducer((count: number) => count + 1, 0);
-	controller.notify = bump;
-
-	// Render-local transport: an aborted concurrent React render must never
-	// mutate the running Octane tree, so the island transport and context
-	// snapshot are captured here and published only from the committed layout
-	// effect below (§5 rules 4–5).
-	const child = resolveHostedIsland(props);
-	// Context reads replay during EVERY wrapper render — including one about
-	// to throw the relay/error — so React records the dependencies (§7 step 3).
-	const snapshot = controller.readReactSnapshots();
-	// SSR-stable island identifier prefix (§5 rule 2); Phase 4 pairs this with
-	// the hosted server renderer for hydration parity.
-	const identifierPrefix = React.useId();
-
-	if (controller.status === 2) throw controller.payload;
-	if (controller.status === 1) React.use(controller.payload as Promise<void>);
-
-	const [hostRef] = React.useState(() => (node: HTMLDivElement | null) => {
-		if (node !== null) controller.hostAttached(node);
-		else controller.hostDetached();
-	});
-	React.useLayoutEffect(() => {
-		controller.commit(child, identifierPrefix, snapshot);
-	});
-	React.useEffect(() => {
-		controller.passiveAlive();
-		return () => controller.passiveDetached();
-	}, [controller]);
-
-	return React.createElement('div', {
-		'data-octane-compat': '',
-		ref: hostRef,
-		// §9.3 opaque-host contract: the server writes real island HTML; the
-		// client ALWAYS supplies this stable frozen sentinel so React neither
-		// diffs nor clears the Octane-owned descendants — on any render, forever.
-		suppressHydrationWarning: true,
-		dangerouslySetInnerHTML: OPAQUE_HOST_SENTINEL,
-	});
-}
+export const OctaneCompat = /* @__PURE__ */ createOctaneCompat('div');
+/** Host phrasing Octane content inside a span. */
+export const OctaneCompatInline = /* @__PURE__ */ createOctaneCompat('span');
 
 /** Server island markup present? (Anything beyond the client's own sentinel.) */
 function hasServerIslandMarkup(host: HTMLElement): boolean {

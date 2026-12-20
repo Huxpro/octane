@@ -6,11 +6,6 @@ import * as Octane from 'octane';
 
 export * from 'octane';
 
-// React permits `useRef<Element>(null)`. Octane has the same runtime shape but
-// infers the initializer literally, so expose the React-compatible overload at
-// this import boundary while keeping the call visible to the Octane compiler.
-export const useRef = Octane.useRef as <T>(initial: T | null) => { current: T };
-
 export type ForwardedRef<T> =
 	((instance: T | null) => void | (() => void)) | { current: T | null } | null;
 export type ReactNode = any;
@@ -29,10 +24,10 @@ export type MouseEvent<T = Element> = Omit<globalThis.MouseEvent, 'currentTarget
 	target: EventTarget & T;
 	nativeEvent: globalThis.MouseEvent;
 };
-export type HTMLAttributes<T = HTMLElement> = Record<string, any>;
-export type InputHTMLAttributes<T = HTMLInputElement> = Record<string, any>;
-export type LabelHTMLAttributes<T = HTMLLabelElement> = Record<string, any>;
-export type DOMAttributes<T = Element> = Record<string, any>;
+export type HTMLAttributes<_T = HTMLElement> = Record<string, any>;
+export type InputHTMLAttributes<_T = HTMLInputElement> = Record<string, any>;
+export type LabelHTMLAttributes<_T = HTMLLabelElement> = Record<string, any>;
+export type DOMAttributes<_T = Element> = Record<string, any>;
 export type MutableRefObject<T> = { current: T };
 export type RefObject<T> = { current: T };
 export type Ref<T> = ForwardedRef<T>;
@@ -82,7 +77,7 @@ export function forwardRef<T, P = Record<string, never>>(
 	return component;
 }
 
-const React = Object.assign({}, Octane, { forwardRef, useRef });
+const React = Object.assign({}, Octane, { forwardRef });
 
 namespace React {
 	export type ForwardedRef<T> = import('./react').ForwardedRef<T>;

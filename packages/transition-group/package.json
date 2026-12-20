@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/transition-group",
-  "version": "0.0.13",
+  "version": "0.0.59",
   "license": "BSD-3-Clause",
   "type": "module",
   "sideEffects": false,
@@ -47,13 +47,13 @@
     "upstream:check": "node ../../scripts/react-port/materialize.mjs run --check --package-dir .",
     "upstream:verify": "node ../../scripts/react-parity/react-transition-group-upstream.mjs",
     "parity:pristine-inventory": "node ../../scripts/react-parity/react-transition-group-pristine-runtime.mjs --write",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json && tsrx-tsc --noEmit -p typetests/tsconfig.json",
-    "test:type-parity": "tsc --noEmit -p upstream-types/tsconfig.json && tsrx-tsc --noEmit -p typetests/tsconfig.json",
+    "typecheck": "octane-tsc -p tsconfig.json -p typetests/tsconfig.json",
+    "test:type-parity": "tsc --noEmit -p upstream-types/tsconfig.json && octane-tsc -p typetests/tsconfig.json",
     "parity:types": "node ../../scripts/react-parity/react-transition-group-types.mjs",
     "parity:types:write": "node ../../scripts/react-parity/react-transition-group-types.mjs --write"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@babel/core": "^7.28.0",

@@ -84,7 +84,7 @@ export class ElementNode<T> {
 		return this.node as Mutable<CollectionNode<T>>;
 	}
 
-	setProps<E extends Element>(
+	setProps<_E extends Element>(
 		obj: { [key: string]: any },
 		ref: any,
 		CollectionNodeClass: CollectionNodeClass<any>,
@@ -437,6 +437,9 @@ export class Document<T, C extends BaseCollection<T> = BaseCollection<T>> {
 
 	subscribe(fn: () => void): () => boolean {
 		this.subscriptions.add(fn);
+		if (this.queuedRender) {
+			fn();
+		}
 		return (): boolean => this.subscriptions.delete(fn);
 	}
 

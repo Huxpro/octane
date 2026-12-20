@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/devtools",
-  "version": "0.0.35",
+  "version": "0.1.6",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,7 +11,10 @@
       "manual": [
         "src"
       ]
-    }
+    },
+    "strong": [
+      "src"
+    ]
   },
   "description": "Octane DevTools — a TanStack Devtools plugin exposing live Octane runtime diagnostics (component tree, state, profiler).",
   "author": {
@@ -45,7 +48,7 @@
     "@tanstack/devtools-event-client": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

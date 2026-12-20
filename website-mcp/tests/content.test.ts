@@ -10,13 +10,17 @@ import { DOCS, DOC_SLUGS, docBySlug } from '../src/content/docs.ts';
 import { BINDING_CATEGORIES, BINDING_STATUSES, resolveBinding } from '../src/content/bindings.ts';
 import { SKILLS, SKILL_NAMES } from '../src/content/skills.ts';
 import { LLMS_TXT, LLMS_FULL_TXT } from '../src/content/llms.ts';
+import { COMMUNITY_BINDING_GROUPS } from '../../website/src/content/community-bindings.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+const communitySearchNames = new Set(
+	COMMUNITY_BINDING_GROUPS.flatMap((group) => group.entries.flatMap((entry) => entry.searchNames)),
+);
 
 describe('docs snapshot', () => {
 	it('carries every website doc plus the repo deep dives', async () => {
 		const websiteDocs = (await readdir(join(repoRoot, 'website/src/content/docs'))).map((file) =>
-			file.replace(/\.mdx$/, ''),
+			file.replace(/\.mdx?$/, ''),
 		);
 		const snapshotWebsiteSlugs = DOCS.filter((doc) => doc.source === 'website').map(
 			(doc) => doc.slug,
@@ -25,6 +29,9 @@ describe('docs snapshot', () => {
 		expect(DOC_SLUGS).toContain('deferred-hydration-reference');
 		expect(DOC_SLUGS).toContain('ssr');
 		expect(DOC_SLUGS).toContain('differences-from-react-reference');
+		expect(DOC_SLUGS).toContain('data');
+		expect(DOC_SLUGS).toContain('data-reference');
+		expect(DOC_SLUGS).toContain('signals-reference');
 	});
 
 	it('serves substantial markdown with frontmatter stripped', () => {
@@ -78,6 +85,17 @@ describe('bindings snapshot', () => {
 		expect(resolveBinding('@tanstack/react-query')?.package).toBe('@octanejs/tanstack-query');
 		expect(resolveBinding('not-a-binding')).toBeUndefined();
 	});
+
+	it('keeps community projects outside the official binding snapshot', () => {
+		const officialPackageNames = [
+			...BINDING_CATEGORIES.flatMap((category) => category.packages),
+			...BINDING_STATUSES.map((status) => status.package),
+		];
+		for (const packageName of officialPackageNames) {
+			expect(packageName).toMatch(/^@octanejs\//);
+			expect(communitySearchNames.has(packageName)).toBe(false);
+		}
+	});
 });
 
 describe('skills snapshot', () => {
@@ -117,15 +135,75 @@ describe('llms text', () => {
 				'OCTANE_STRONG_RENDER_REF_WRITE',
 				'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL',
 				'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY',
+				'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION',
+				'OCTANE_STRONG_RETAINED_ROW_MUTATION',
+				'OCTANE_STRONG_RENDER_IMPURE_CALL',
+				'author assertion',
+				'unknown call',
+				'`use*`',
 				'useLinkedState',
 				'useCallback',
 				'useMemo',
 				'useEffectEvent',
-				'/docs/build-tools#strong-mode',
+				'useLazyRef',
+				'useLayoutSnapshot',
+				'useTrackedLayoutSnapshot',
+				'useInitialValue',
+				'strongDependencies',
+				'--strong-dependencies',
+				'OCTANE_STRONG_RENDER_REF_READ',
+				'OCTANE_STRONG_LOGICAL_JSX',
+				'OCTANE_STRONG_DERIVED_WRITE',
+				'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+				'OCTANE_STRONG_FOR_STATIC_ID',
+				'OCTANE_STRONG_DEPENDENCY',
+				'--strong-preview',
+				'--fix',
+				'/docs/strong-mode',
 			]) {
 				expect(strongGuide, marker).toContain(marker);
 			}
 		}
+
+		// The guide those summaries point at is served whole, every code included.
+		const strongMode = docBySlug('strong-mode')!;
+		expect(strongMode).toMatchObject({
+			source: 'website',
+			url: 'https://octanejs.dev/docs/strong-mode',
+		});
+		expect(strongMode.sections).toContainEqual(
+			expect.objectContaining({ id: 'strong-dependencies' }),
+		);
+		expect(strongMode.sections).toContainEqual(
+			expect.objectContaining({ id: 'diagnostic-reference' }),
+		);
+		expect(strongMode.markdown).toContain('<h4 id="octane-strong-render-ref-read">');
+		expect(LLMS_FULL_TXT).toContain(strongMode.markdown.trim());
+	});
+
+	it('documents module worker blocks in both agent summaries and Core APIs', () => {
+		for (const text of [LLMS_TXT, LLMS_FULL_TXT]) {
+			const workerGuide = text.split('## Worker modules\n')[1]?.split('\n## ')[0];
+			expect(workerGuide).toBeDefined();
+			for (const marker of [
+				'module worker {',
+				"from 'worker'",
+				'?octane-worker',
+				'octane/worker',
+				'WorkerCallContext',
+				'transfer(',
+				'pooled(',
+				'crossOriginIsolation',
+				'/docs/core-apis#worker-modules',
+			]) {
+				expect(workerGuide, marker).toContain(marker);
+			}
+		}
+
+		const coreApis = docBySlug('core-apis')!;
+		expect(coreApis.sections).toContainEqual(expect.objectContaining({ id: 'worker-modules' }));
+		expect(coreApis.markdown).toContain('module worker {');
+		expect(LLMS_FULL_TXT).toContain(coreApis.markdown.trim());
 	});
 
 	it('publishes core browser requirements in both agent summaries', () => {
@@ -175,7 +253,7 @@ describe('llms text', () => {
 		expect(LLMS_FULL_TXT).toContain(coreApis.markdown.trim());
 	});
 
-	it('lists the catalogued bindings package-for-package', () => {
+	it('lists the catalogued bindings package-for-package without duplicates', () => {
 		const bindingsGuide = LLMS_TXT.split(
 			'Bindings — reach for these when asked about the React equivalent:\n',
 		)[1]?.split('\n## Source')[0];
@@ -186,6 +264,21 @@ describe('llms text', () => {
 		);
 		const catalogued = BINDING_CATEGORIES.flatMap((category) => category.packages);
 		expect(new Set(mentioned)).toEqual(new Set(catalogued));
+		expect(mentioned).toHaveLength(new Set(mentioned).size);
+	});
+
+	it('does not list community projects in the llms binding inventory', () => {
+		const bindingsGuide = LLMS_TXT.split(
+			'Bindings — reach for these when asked about the React equivalent:\n',
+		)[1]?.split('\n## Source')[0];
+		expect(bindingsGuide).toBeDefined();
+		const mentioned = Array.from(
+			bindingsGuide!.matchAll(/`((?:@[a-z0-9-]+\/)?[a-z0-9-]+(?:\/[a-z0-9-]+)?)`/g),
+			(match) => match[1],
+		);
+		for (const packageName of mentioned) {
+			expect(communitySearchNames.has(packageName), packageName).toBe(false);
+		}
 	});
 
 	it('llms-full.txt extends llms.txt with the whole docs corpus', () => {

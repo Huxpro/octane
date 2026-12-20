@@ -8,21 +8,35 @@ import BuildTools from './docs/build-tools.mdx';
 import FrameworkIntegrations from './docs/framework-integrations.mdx';
 import Cli from './docs/cli.mdx';
 import CoreApis from './docs/core-apis.mdx';
+import Signals from './docs/signals.mdx';
+import Data from './docs/data.mdx';
+import Styling from './docs/styling.mdx';
 import TsrxVsTsx from './docs/tsrx-vs-tsx.mdx';
+import StrongMode from './docs/strong-mode.mdx';
+import CompilerDiagnostics from './docs/compiler-diagnostics.mdx';
 import DifferencesFromReact from './docs/differences-from-react.mdx';
 import Lynx from './docs/lynx.mdx';
 import ReactCompat from './docs/react-compat.mdx';
+import Storybook from './docs/storybook.mdx';
 import PublishingLibraries from './docs/publishing-libraries.mdx';
 import BrowserSupport from './docs/browser-support.mdx';
 import Bindings from './docs/bindings.mdx';
 import Profiling from './docs/profiling.mdx';
+import BestPractices from './docs/best-practices.md';
 import { docsMeta, type DocMeta, type DocSection } from './docs-meta.ts';
 
 export type { DocSection };
 
 export interface DocEntry extends DocMeta {
 	component: (props?: Record<string, unknown>) => unknown;
+	image: string;
 }
+
+const previews = import.meta.glob<string>('../../.doc-previews/*.png', {
+	eager: true,
+	import: 'default',
+	query: '?no-inline',
+});
 
 const components: Record<string, DocEntry['component']> = {
 	'quick-start': QuickStart,
@@ -30,10 +44,17 @@ const components: Record<string, DocEntry['component']> = {
 	'framework-integrations': FrameworkIntegrations,
 	cli: Cli,
 	'core-apis': CoreApis,
+	signals: Signals,
+	data: Data,
+	styling: Styling,
 	'tsrx-vs-tsx': TsrxVsTsx,
+	'strong-mode': StrongMode,
+	'compiler-diagnostics': CompilerDiagnostics,
+	'best-practices': BestPractices,
 	'differences-from-react': DifferencesFromReact,
 	lynx: Lynx,
 	'react-compat': ReactCompat,
+	storybook: Storybook,
 	profiling: Profiling,
 	'publishing-libraries': PublishingLibraries,
 	'browser-support': BrowserSupport,
@@ -42,8 +63,9 @@ const components: Record<string, DocEntry['component']> = {
 
 export const docs: DocEntry[] = docsMeta.map((meta) => {
 	const component = components[meta.slug];
-	if (!component) throw new Error(`docs-meta.ts entry '${meta.slug}' has no MDX import in docs.ts`);
-	return { ...meta, component };
+	if (!component)
+		throw new Error(`docs-meta.ts entry '${meta.slug}' has no document import in docs.ts`);
+	return { ...meta, component, image: previews[`../../.doc-previews/${meta.slug}.png`] };
 });
 
 export const docGroups = ['Start here', 'Learn Octane', 'Explore'].map((title) => ({

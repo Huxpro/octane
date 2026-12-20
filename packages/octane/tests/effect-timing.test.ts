@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { drainPassiveEffects, flushSync } from '../src/index.js';
+import { flushSync } from '../src/index.js';
+import { drainPassiveEffects } from '../src/internal/client.js';
+import { installTestClock } from 'octane/testing';
 import { mount, nextPaint, type MountResult } from './_helpers';
 import {
 	PhaseOrder,
@@ -8,9 +10,42 @@ import {
 	CoalescedPassiveArtifact,
 	ManyPassiveEffects,
 	PassiveBeforeCascadeRender,
+	LayoutBeforeObserver,
+	openLayoutPanel,
+	ReentrantPassiveEffect,
 } from './_fixtures/effect-timing.tsrx';
 
 describe('effect timing', () => {
+	it.each(['event', 'scheduled'])(
+		'commits %s layout-derived state before notifying DOM mutation observers',
+		async (mode) => {
+			const rendered = mount(LayoutBeforeObserver);
+			const panel = rendered.container.querySelector('[data-testid="panel"]') as HTMLElement;
+			const observedHeights: string[] = [];
+			let observed!: () => void;
+			const firstObservation = new Promise<void>((resolve) => {
+				observed = resolve;
+			});
+			const observer = new MutationObserver(() => {
+				if (panel.hasAttribute('data-open')) {
+					observedHeights.push(panel.style.height);
+					observed();
+				}
+			});
+			observer.observe(panel, { attributes: true });
+			try {
+				if (mode === 'event') rendered.container.querySelector('button')!.click();
+				else openLayoutPanel();
+				await firstObservation;
+				expect(observedHeights.length).toBeGreaterThan(0);
+				expect(observedHeights.every((height) => height === '160px')).toBe(true);
+			} finally {
+				observer.disconnect();
+				rendered.unmount();
+			}
+		},
+	);
+
 	it('phase order on mount: insertion → layout (sync) → passive (post-paint)', async () => {
 		const log: string[] = [];
 		const r = mount(PhaseOrder, { tick: 0, log });
@@ -43,20 +78,15 @@ describe('effect timing', () => {
 		r.unmount();
 	});
 
-	it('unmount destroys insertion+layout in declaration order sync; passive deferred', async () => {
-		// React's deletion contract (commitDeletionEffectsOnFiber): the deleted
-		// fiber's effect list is walked FORWARD (hook declaration order), firing
-		// insertion and layout destroys synchronously in their declared
-		// interleaving; passive destroys are deferred to the passive flush
-		// (commitPassiveUnmountEffects). The PhaseOrder fixture declares
-		// useEffect → useLayoutEffect → useInsertionEffect, so the sync walk
-		// yields layout → insertion, and the passive cleanup lands post-paint.
+	it('root unmount finishes insertion, layout, and passive cleanups before returning', async () => {
+		// Mutation cleanups run in declaration order; root unmount then drains
+		// deferred passive deletion work before returning.
 		const log: string[] = [];
 		const r = mount(PhaseOrder, { tick: 0, log });
 		await nextPaint();
 		log.length = 0;
 		r.unmount();
-		expect(log).toEqual(['lay:cleanup', 'ins:cleanup']);
+		expect(log).toEqual(['lay:cleanup', 'ins:cleanup', 'eff:cleanup']);
 		await nextPaint();
 		expect(log).toEqual(['lay:cleanup', 'ins:cleanup', 'eff:cleanup']);
 	});
@@ -82,8 +112,7 @@ describe('effect timing', () => {
 	});
 
 	it('eventually runs passive effects when a background tab receives no animation frame', async () => {
-		vi.useFakeTimers();
-		vi.stubGlobal('requestAnimationFrame', () => 0);
+		const clock = installTestClock();
 		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
 		let rendered: MountResult | undefined;
 		const log: string[] = [];
@@ -91,35 +120,111 @@ describe('effect timing', () => {
 			rendered = mount(PassiveDeferred, { tick: 0, log });
 			expect(log).toEqual(['layout']);
 
-			await vi.advanceTimersByTimeAsync(1_000);
+			// A hidden page draws no frame: the effect runs in the next task.
+			await clock.advance(0);
 
 			expect(log).toEqual(['layout', 'passive']);
 		} finally {
 			rendered?.unmount();
 			drainPassiveEffects();
 			visibility.mockRestore();
-			vi.unstubAllGlobals();
-			vi.useRealTimers();
+			clock.uninstall();
 		}
 	});
 
-	it('keeps visible-page passive effects deferred while waiting for the next paint', () => {
-		vi.useFakeTimers();
-		vi.stubGlobal('requestAnimationFrame', () => 0);
+	it('keeps visible-page passive effects deferred while waiting for the next paint', async () => {
+		const clock = installTestClock();
 		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
 		let rendered: MountResult | undefined;
 		const log: string[] = [];
 		try {
 			rendered = mount(PassiveDeferred, { tick: 0, log });
-			vi.advanceTimersByTime(50);
-
+			// No zero-delay delivery: a visible page waits for its next frame.
+			await clock.advance(0);
 			expect(log).toEqual(['layout']);
+
+			await clock.frame();
+			expect(log).toEqual(['layout', 'passive']);
 		} finally {
 			rendered?.unmount();
 			drainPassiveEffects();
 			visibility.mockRestore();
-			vi.unstubAllGlobals();
-			vi.useRealTimers();
+			clock.uninstall();
+		}
+	});
+
+	it('delivers later passive updates after an inline drain cancels an earlier delivery', async () => {
+		const clock = installTestClock();
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		let rendered: MountResult | undefined;
+		const log: string[] = [];
+		try {
+			rendered = mount(CoalescedPassiveArtifact, { label: 'a', log });
+			drainPassiveEffects();
+			rendered.update(CoalescedPassiveArtifact, { label: 'b', log });
+			await clock.advance(1_000);
+			expect(log).toEqual(['render:a', 'body:a', 'render:b', 'cleanup:a', 'body:b']);
+
+			rendered.update(CoalescedPassiveArtifact, { label: 'c', log });
+			await clock.advance(1_000);
+			expect(log).toEqual([
+				'render:a',
+				'body:a',
+				'render:b',
+				'cleanup:a',
+				'body:b',
+				'render:c',
+				'cleanup:b',
+				'body:c',
+			]);
+			expect(rendered.container.querySelector('[data-label="c"]')).not.toBeNull();
+			rendered.unmount();
+			await clock.advance(1_000);
+			expect(log.filter((entry) => entry === 'cleanup:c')).toEqual(['cleanup:c']);
+		} finally {
+			rendered?.unmount();
+			drainPassiveEffects();
+			visibility.mockRestore();
+			clock.uninstall();
+		}
+	});
+
+	it('delivers passive work scheduled by an effect that synchronously updates another root', async () => {
+		const clock = installTestClock();
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		let first: MountResult | undefined;
+		let second: MountResult | undefined;
+		const firstLog: string[] = [];
+		const secondLog: string[] = [];
+		try {
+			second = mount(CoalescedPassiveArtifact, { label: 'before', log: secondLog });
+			drainPassiveEffects();
+			first = mount(ReentrantPassiveEffect, {
+				tick: 0,
+				log: firstLog,
+				onEffect: () =>
+					second!.update(CoalescedPassiveArtifact, { label: 'after', log: secondLog }),
+			});
+			await clock.advance(1_000);
+			expect(firstLog).toEqual(['body:0']);
+			expect(secondLog).toEqual([
+				'render:before',
+				'body:before',
+				'render:after',
+				'cleanup:before',
+				'body:after',
+			]);
+			expect(second.container.querySelector('[data-label="after"]')).not.toBeNull();
+			first.unmount();
+			second.unmount();
+			expect(firstLog).toEqual(['body:0', 'cleanup:0']);
+			expect(secondLog.at(-1)).toBe('cleanup:after');
+		} finally {
+			first?.unmount();
+			second?.unmount();
+			drainPassiveEffects();
+			visibility.mockRestore();
+			clock.uninstall();
 		}
 	});
 
@@ -191,15 +296,14 @@ describe('effect timing', () => {
 		r.unmount();
 	});
 
-	it('within a single phase, cleanups fire in declaration order on unmount (deferred for passive)', async () => {
+	it('within a single phase, root unmount cleanups fire in declaration order', async () => {
 		// Mirrors React's per-fiber unmount-cleanup contract: the fiber's effect
 		// list is walked FORWARD on deletion (commitHookEffectListUnmount starts
 		// at firstEffect), so multiple effects in the same phase destroy in
 		// declaration order — first-declared cleanup runs first (per
 		// ReactHooksWithNoopRenderer-test.js "unmounts all previous effects
 		// before creating any new ones": Unmount A before Unmount B). These are
-		// passive effects, so the destroys fire in the deferred passive flush,
-		// not synchronously at unmount.
+		// passive effects, and root unmount drains their deletion phase before returning.
 		const log: string[] = [];
 		const r = mount(ManyPassiveEffects, { log });
 		await nextPaint();
@@ -207,7 +311,7 @@ describe('effect timing', () => {
 
 		log.length = 0;
 		r.unmount();
-		expect(log).toEqual([]);
+		expect(log).toEqual(['A:cleanup', 'B:cleanup', 'C:cleanup']);
 		await nextPaint();
 		expect(log).toEqual(['A:cleanup', 'B:cleanup', 'C:cleanup']);
 	});

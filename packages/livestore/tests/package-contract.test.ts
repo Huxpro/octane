@@ -1,10 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 import * as root from '@octanejs/livestore';
 import * as experimental from '@octanejs/livestore/experimental';
 
-const packagePath = resolve(process.cwd(), 'packages/livestore/package.json');
+const packagePath = resolve(import.meta.dirname, '../package.json');
+const octanePackagePath = resolve(import.meta.dirname, '../../octane/package.json');
 
 describe('published package contract', () => {
 	it('matches the pinned renderer surface at the root and experimental entry', () => {
@@ -37,9 +39,18 @@ describe('published package contract', () => {
 			'@livestore/framework-toolkit',
 			'@livestore/livestore',
 			'@livestore/utils',
-			'@opentelemetry/api',
 		]);
-		expect(manifest.peerDependencies).toEqual({ octane: 'workspace:*' });
+		// LiveStore's tracing reads the application's OpenTelemetry API, as in
+		// @livestore/react.
+		expect(manifest.peerDependencies['@opentelemetry/api']).toBe('^1.9.0');
+		expect(Object.keys(manifest.peerDependencies)).toEqual(['@opentelemetry/api', 'octane']);
+		expect(manifest.peerDependencies.octane).toMatch(/^workspace:\^/);
+		const { version } = JSON.parse(await readFile(octanePackagePath, 'utf8')) as {
+			version: string;
+		};
+		const range = manifest.peerDependencies.octane.replace(/^workspace:/, '');
+		expect(satisfies(version, range)).toBe(true);
+		expect(satisfies('0.1.50', range)).toBe(false);
 		expect(manifest.dependencies).not.toHaveProperty('react');
 		expect(manifest.devDependencies.react).toBe('catalog:livestore-react-oracle');
 		expect(manifest.devDependencies['@types/react']).toBe('catalog:livestore-react-oracle');

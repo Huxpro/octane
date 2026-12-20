@@ -30,9 +30,12 @@ The binding reuses Motion's framework-neutral animation engine and ports a bound
 | --- | --- | --- | --- |
 | `motion.<tag>` | `motion.<tag>` | Ported host-component factory | differential render/update case and conformance render/effects suites |
 | `AnimatePresence` | `AnimatePresence` | Ported with cleanup-before-detach divergence | `conformance/exit.test.ts` |
+| `useIsPresent` with retained keyed presence | `RetainedPresence` + `useIsPresent` | Explicit bounded Octane owner; ordinary `AnimatePresence` keeps its clone behavior | `conformance/retained-presence.test.ts` |
 | `MotionConfig` | `MotionConfig` | Ported default transition context | `conformance/config.test.ts` |
 | `useMotionValue`, `useMotionValueEvent` | same | Ported | curated upstream useMotionValue lane + conformance |
+| `useAnimationControls` | same | Octane hook and committed host lifecycle over `motion-dom` visual elements | `conformance/controller.test.ts` |
 | `useAnimate`, `useScroll`, `useTransform`, `useSpring` | same | Ported bounded forms | corresponding conformance suites |
+| `useInView` | same | Octane state and effect slots over Motion's `inView` | `conformance/useInView.test.ts` |
 | framework-neutral exports from `motion` | root re-exports | Reused unchanged | package dependency and typecheck |
 | Remaining React components and hooks | not exported | Explicit gaps | `status.json` notes |
 
@@ -49,4 +52,4 @@ This package records `upstreamSuites.runtime/types` as **present** (the pin cont
 
 The remaining upstream React/SSR/Cypress cases are present at the pin but not yet preserved or adapted here. `packages/motion/upstream/` holds the curated pin artifacts (`upstream:verify`).
 
-React materializes styles for an `initial`-only target while the current Octane binding does not. The bounded differential fixture therefore uses `initial={false}` and the package continues to avoid claiming complete React Motion parity. Known incompatibilities are recorded in `audit/react-parity.json` divergences (`motion-exit-cleanup-before-detach`, `motion-bounded-layout-flip`, `motion-bounded-layoutId`, `motion-initial-only-no-style-materialization`, `motion-zero-transform-serialization`).
+React materializes styles for an `initial`-only target while the current Octane binding does not. The bounded differential fixture therefore uses `initial={false}` and the package continues to avoid claiming complete React Motion parity. Known incompatibilities are recorded in `audit/react-parity.json` divergences (`motion-exit-cleanup-before-detach`, `motion-bounded-layout-flip`, `motion-bounded-layoutId`, `motion-initial-only-no-style-materialization`, `motion-zero-transform-serialization`, `motion-lazy-initial-false-first-frame`).

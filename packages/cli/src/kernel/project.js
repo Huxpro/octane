@@ -1,18 +1,34 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readJsonc } from './jsonc.js';
+
+/**
+ * Import a module as the project resolves it, so the CLI uses the project's
+ * installed packages rather than its own.
+ *
+ * @param {string} root
+ * @param {string} specifier
+ * @returns {Promise<any>}
+ */
+export async function importFromProject(root, specifier) {
+	const require = createRequire(path.join(root, 'noop.js'));
+	return import(pathToFileURL(require.resolve(specifier)).href);
+}
 
 const IGNORED_DIRS = new Set([
 	'node_modules',
 	'dist',
 	'build',
+	'out',
 	'.git',
 	'coverage',
 	'.next',
 	'.vercel',
 ]);
 const SOURCE_EXTENSIONS = new Set(['.tsrx', '.tsx', '.ts', '.jsx', '.js', '.mts', '.mjs']);
-const SOURCE_FILE_LIMIT = 5000;
+export const SOURCE_FILE_LIMIT = 5000;
 const EXTENDS_LIMIT = 10;
 
 const LOCKFILES = /** @type {const} */ ([
@@ -60,24 +76,26 @@ export function findRoot(cwd) {
 }
 
 /**
- * @param {string} root
  * @param {string} spec
  * @param {string} fromDir
  * @returns {string | null}
  */
-function resolveExtends(root, spec, fromDir) {
+function resolveExtends(spec, fromDir) {
 	if (spec.startsWith('.') || path.isAbsolute(spec)) {
 		const base = path.resolve(fromDir, spec);
 		if (existsSync(base) && !spec.endsWith('.json')) return path.join(base, 'tsconfig.json');
 		return existsSync(base) ? base : `${base}.json`;
 	}
-	const candidate = path.join(root, 'node_modules', spec);
-	if (existsSync(candidate)) {
-		return existsSync(path.join(candidate, 'tsconfig.json'))
-			? path.join(candidate, 'tsconfig.json')
-			: candidate;
+	for (let dir = fromDir; ; dir = path.dirname(dir)) {
+		const candidate = path.join(dir, 'node_modules', spec);
+		if (existsSync(candidate)) {
+			return existsSync(path.join(candidate, 'tsconfig.json'))
+				? path.join(candidate, 'tsconfig.json')
+				: candidate;
+		}
+		if (existsSync(`${candidate}.json`)) return `${candidate}.json`;
+		if (path.dirname(dir) === dir) return null;
 	}
-	return existsSync(`${candidate}.json`) ? `${candidate}.json` : null;
 }
 
 /**
@@ -112,7 +130,7 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 
 		const parent = config.extends;
 		if (typeof parent !== 'string') break;
-		current = resolveExtends(root, parent, path.dirname(current));
+		current = resolveExtends(parent, path.dirname(current));
 	}
 
 	return chain.length > 0 ? { path: file, config: merged, chain } : null;

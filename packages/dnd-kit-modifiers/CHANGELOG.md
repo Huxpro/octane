@@ -1,0 +1,700 @@
+# @octanejs/dnd-kit-modifiers
+
+## 0.0.27
+
+### Patch Changes
+
+- Updated dependencies [9df5be0]
+- Updated dependencies [757b984]
+- Updated dependencies [66977ba]
+- Updated dependencies [6c9097a]
+- Updated dependencies [6e4ca3f]
+- Updated dependencies [f74c078]
+- Updated dependencies [7ccdaf2]
+- Updated dependencies [713c9c3]
+- Updated dependencies [4dea5fe]
+- Updated dependencies [e6d2b81]
+- Updated dependencies [ce3c0e0]
+- Updated dependencies [40fef25]
+  - octane@0.42.0
+  - @octanejs/dnd-kit-core@0.0.27
+  - @octanejs/dnd-kit-utilities@0.0.27
+
+## 0.0.26
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+  - @octanejs/dnd-kit-core@0.0.26
+  - @octanejs/dnd-kit-utilities@0.0.26
+
+## 0.0.25
+
+### Patch Changes
+
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+  - @octanejs/dnd-kit-core@0.0.25
+  - @octanejs/dnd-kit-utilities@0.0.25
+
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+  - @octanejs/dnd-kit-core@0.0.24
+  - @octanejs/dnd-kit-utilities@0.0.24
+
+## 0.0.23
+
+### Patch Changes
+
+- Updated dependencies [fd3fa62]
+- Updated dependencies [3caf92b]
+- Updated dependencies [3bd668f]
+- Updated dependencies [ed88723]
+- Updated dependencies [159e971]
+- Updated dependencies [aebeeca]
+- Updated dependencies [7180895]
+- Updated dependencies [ffc7908]
+- Updated dependencies [6bef6fc]
+- Updated dependencies [716eee7]
+- Updated dependencies [e7aa04c]
+- Updated dependencies [207894a]
+- Updated dependencies [5755def]
+- Updated dependencies [61ae6e5]
+- Updated dependencies [7137c25]
+- Updated dependencies [124a766]
+- Updated dependencies [98ae3a9]
+- Updated dependencies [417968d]
+- Updated dependencies [2ecc291]
+- Updated dependencies [4da7395]
+- Updated dependencies [efdfd67]
+- Updated dependencies [9f344bd]
+- Updated dependencies [6dbf684]
+- Updated dependencies [61b0546]
+- Updated dependencies [148ec52]
+- Updated dependencies [67a77ee]
+- Updated dependencies [1829f39]
+- Updated dependencies [270436b]
+- Updated dependencies [3e3d1c1]
+- Updated dependencies [66e6d2d]
+- Updated dependencies [d32a9ed]
+- Updated dependencies [74efb61]
+- Updated dependencies [cb0e025]
+- Updated dependencies [95b0ab3]
+- Updated dependencies [6b4cda6]
+- Updated dependencies [249ce44]
+  - octane@0.38.0
+  - @octanejs/dnd-kit-core@0.0.23
+  - @octanejs/dnd-kit-utilities@0.0.23
+
+## 0.0.22
+
+### Patch Changes
+
+- Updated dependencies [4392cee]
+- Updated dependencies [00ccdc2]
+- Updated dependencies [9fcbff2]
+- Updated dependencies [117a556]
+- Updated dependencies [111e0d7]
+- Updated dependencies [752d0b3]
+- Updated dependencies [739e7de]
+- Updated dependencies [56e3b21]
+- Updated dependencies [91bddbb]
+- Updated dependencies [a72c279]
+- Updated dependencies [a72c279]
+  - octane@0.37.0
+  - @octanejs/dnd-kit-core@0.0.22
+  - @octanejs/dnd-kit-utilities@0.0.22
+
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+  - @octanejs/dnd-kit-core@0.0.21
+  - @octanejs/dnd-kit-utilities@0.0.21
+
+## 0.0.20
+
+### Patch Changes
+
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [830c318]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+  - @octanejs/dnd-kit-core@0.0.20
+  - @octanejs/dnd-kit-utilities@0.0.20
+
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+  - @octanejs/dnd-kit-core@0.0.19
+  - @octanejs/dnd-kit-utilities@0.0.19
+
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+  - @octanejs/dnd-kit-core@0.0.18
+  - @octanejs/dnd-kit-utilities@0.0.18
+
+## 0.0.17
+
+### Patch Changes
+
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+  - @octanejs/dnd-kit-core@0.0.17
+  - @octanejs/dnd-kit-utilities@0.0.17
+
+## 0.0.16
+
+### Patch Changes
+
+- Updated dependencies [2da5028]
+- Updated dependencies [26ab695]
+- Updated dependencies [35599c1]
+- Updated dependencies [95456af]
+- Updated dependencies [1100da2]
+- Updated dependencies [a3a30cd]
+- Updated dependencies [d1cf1c5]
+- Updated dependencies [5e0e039]
+- Updated dependencies [a893f98]
+  - octane@0.31.0
+  - @octanejs/dnd-kit-core@0.0.16
+  - @octanejs/dnd-kit-utilities@0.0.16
+
+## 0.0.15
+
+### Patch Changes
+
+- Updated dependencies [e3441b3]
+- Updated dependencies [ef3d4bd]
+- Updated dependencies [ef3d5b2]
+- Updated dependencies [6d770a9]
+- Updated dependencies [474ab8f]
+- Updated dependencies [2e9817f]
+- Updated dependencies [b804675]
+- Updated dependencies [07734ca]
+- Updated dependencies [ac471ad]
+- Updated dependencies [9427d0f]
+- Updated dependencies [40cfb0e]
+- Updated dependencies [ed339ed]
+- Updated dependencies [5dddd8b]
+- Updated dependencies [8e2c523]
+- Updated dependencies [485a1b8]
+- Updated dependencies [87f554f]
+- Updated dependencies [7610158]
+- Updated dependencies [f364aef]
+- Updated dependencies [2d573e4]
+- Updated dependencies [417c50d]
+- Updated dependencies [dd75681]
+- Updated dependencies [266ef48]
+- Updated dependencies [11cbcc0]
+- Updated dependencies [3a9b924]
+- Updated dependencies [7838acb]
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [7d026c4]
+- Updated dependencies [5aae7f4]
+- Updated dependencies [bc5996e]
+  - octane@0.30.0
+  - @octanejs/dnd-kit-core@0.0.15
+  - @octanejs/dnd-kit-utilities@0.0.15
+
+## 0.0.14
+
+### Patch Changes
+
+- Updated dependencies [abcc48e]
+- Updated dependencies [609e0cf]
+- Updated dependencies [d943556]
+- Updated dependencies [4756ada]
+- Updated dependencies [7878a61]
+- Updated dependencies [54776b8]
+- Updated dependencies [8c9aca3]
+- Updated dependencies [4004b66]
+- Updated dependencies [3f00b9f]
+- Updated dependencies [b5f4c04]
+  - octane@0.29.0
+  - @octanejs/dnd-kit-core@0.0.14
+  - @octanejs/dnd-kit-utilities@0.0.14
+
+## 0.0.13
+
+### Patch Changes
+
+- Updated dependencies [b81fa19]
+- Updated dependencies [036063e]
+- Updated dependencies [513a809]
+- Updated dependencies [7418b57]
+- Updated dependencies [e833687]
+- Updated dependencies [457ac5f]
+- Updated dependencies [3baf57f]
+- Updated dependencies [26cfcb9]
+- Updated dependencies [3435626]
+- Updated dependencies [199e5a5]
+- Updated dependencies [ca40c96]
+- Updated dependencies [1c253cb]
+  - octane@0.28.0
+  - @octanejs/dnd-kit-core@0.0.13
+  - @octanejs/dnd-kit-utilities@0.0.13
+
+## 0.0.12
+
+### Patch Changes
+
+- Updated dependencies [49c29fd]
+- Updated dependencies [022f8e2]
+- Updated dependencies [2e94006]
+  - octane@0.27.0
+  - @octanejs/dnd-kit-core@0.0.12
+  - @octanejs/dnd-kit-utilities@0.0.12
+
+## 0.0.11
+
+### Patch Changes
+
+- Updated dependencies [d0ad25e]
+- Updated dependencies [fd8f2a3]
+- Updated dependencies [604f4fc]
+- Updated dependencies [f5f036b]
+- Updated dependencies [a3cb80c]
+- Updated dependencies [82bf618]
+- Updated dependencies [7c4e749]
+  - octane@0.26.0
+  - @octanejs/dnd-kit-core@0.0.11
+  - @octanejs/dnd-kit-utilities@0.0.11
+
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [27d219c]
+- Updated dependencies [19d6c6f]
+- Updated dependencies [79df583]
+- Updated dependencies [cabb8a7]
+- Updated dependencies [5d2cfb1]
+- Updated dependencies [aa6d735]
+- Updated dependencies [1973a9d]
+- Updated dependencies [31d39db]
+- Updated dependencies [aae666f]
+  - octane@0.25.0
+  - @octanejs/dnd-kit-core@0.0.10
+  - @octanejs/dnd-kit-utilities@0.0.10
+
+## 0.0.9
+
+### Patch Changes
+
+- Updated dependencies [0a71dc2]
+- Updated dependencies [683ae6f]
+- Updated dependencies [2209592]
+- Updated dependencies [e5a7d65]
+- Updated dependencies [be45e99]
+- Updated dependencies [29a1fc2]
+- Updated dependencies [cdc0785]
+- Updated dependencies [b4485f6]
+- Updated dependencies [a9f89b6]
+- Updated dependencies [c9d063a]
+  - octane@0.24.0
+  - @octanejs/dnd-kit-core@0.0.9
+  - @octanejs/dnd-kit-utilities@0.0.9
+
+## 0.0.8
+
+### Patch Changes
+
+- Updated dependencies [18ceb2a]
+- Updated dependencies [0d388ad]
+- Updated dependencies [685e1a7]
+- Updated dependencies [adc43d2]
+- Updated dependencies [247be5a]
+- Updated dependencies [2277400]
+- Updated dependencies [591b885]
+- Updated dependencies [11a2e2c]
+- Updated dependencies [ebb5ca4]
+- Updated dependencies [d85efff]
+- Updated dependencies [6a1e0c4]
+- Updated dependencies [e4338ff]
+- Updated dependencies [eba13ee]
+- Updated dependencies [57c2638]
+- Updated dependencies [6d8e877]
+  - octane@0.23.0
+  - @octanejs/dnd-kit-core@0.0.8
+  - @octanejs/dnd-kit-utilities@0.0.8
+
+## 0.0.7
+
+### Patch Changes
+
+- Updated dependencies [a245b0c]
+- Updated dependencies [857b26e]
+- Updated dependencies [1c62ea0]
+- Updated dependencies [56d7687]
+- Updated dependencies [343bbec]
+- Updated dependencies [2aae6b0]
+- Updated dependencies [b6dbbe0]
+- Updated dependencies [dff5a90]
+- Updated dependencies [ad10124]
+- Updated dependencies [00e05f6]
+- Updated dependencies [1931c90]
+- Updated dependencies [c1788cc]
+  - octane@0.22.0
+  - @octanejs/dnd-kit-core@0.0.7
+  - @octanejs/dnd-kit-utilities@0.0.7
+
+## 0.0.6
+
+### Patch Changes
+
+- Updated dependencies [23c13d1]
+- Updated dependencies [03addab]
+- Updated dependencies [12dbf62]
+- Updated dependencies [5faf206]
+- Updated dependencies [e44f566]
+- Updated dependencies [1985ce9]
+- Updated dependencies [f94ced3]
+- Updated dependencies [40d070e]
+- Updated dependencies [249dce4]
+- Updated dependencies [e50b52b]
+- Updated dependencies [60dff19]
+- Updated dependencies [643f476]
+- Updated dependencies [1cd087c]
+- Updated dependencies [1ffb942]
+- Updated dependencies [e2beb61]
+- Updated dependencies [799c4d4]
+- Updated dependencies [494e47b]
+- Updated dependencies [2e1f7f1]
+  - octane@0.21.0
+  - @octanejs/dnd-kit-core@0.0.6
+  - @octanejs/dnd-kit-utilities@0.0.6
+
+## 0.0.5
+
+### Patch Changes
+
+- Updated dependencies [32e6a02]
+- Updated dependencies [dea55aa]
+- Updated dependencies [84cd776]
+- Updated dependencies [3735d72]
+- Updated dependencies [90721b3]
+- Updated dependencies [6c5c451]
+  - octane@0.20.0
+  - @octanejs/dnd-kit-core@0.0.5
+  - @octanejs/dnd-kit-utilities@0.0.5
+
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [aa7068e]
+- Updated dependencies [bdd71fa]
+- Updated dependencies [d3994e6]
+- Updated dependencies [801df5d]
+- Updated dependencies [82828d1]
+- Updated dependencies [a588f5d]
+- Updated dependencies [901e2c5]
+- Updated dependencies [1005f7d]
+- Updated dependencies [e452908]
+- Updated dependencies [51227c8]
+- Updated dependencies [d058a1c]
+- Updated dependencies [8274f84]
+- Updated dependencies [349a168]
+- Updated dependencies [f4f9658]
+- Updated dependencies [ecf05ed]
+- Updated dependencies [1247dfd]
+- Updated dependencies [6fd588c]
+- Updated dependencies [4f51cc8]
+- Updated dependencies [1950df7]
+- Updated dependencies [f35440d]
+- Updated dependencies [b1d701b]
+- Updated dependencies [69eafbb]
+- Updated dependencies [5fa8210]
+- Updated dependencies [cc568ff]
+- Updated dependencies [df79854]
+- Updated dependencies [1ada0a3]
+- Updated dependencies [28b5ebf]
+- Updated dependencies [aba2955]
+- Updated dependencies [523bf0e]
+- Updated dependencies [f5a9920]
+- Updated dependencies [d6b46e7]
+- Updated dependencies [489470f]
+- Updated dependencies [271454d]
+- Updated dependencies [10bf0fa]
+- Updated dependencies [bc63bc3]
+- Updated dependencies [4706e9c]
+- Updated dependencies [15c0987]
+- Updated dependencies [e811e62]
+- Updated dependencies [ff666bb]
+- Updated dependencies [6b8a3b3]
+- Updated dependencies [9c2054c]
+- Updated dependencies [ef249e7]
+- Updated dependencies [f16b371]
+- Updated dependencies [7cde992]
+  - octane@0.19.0
+  - @octanejs/dnd-kit-core@0.0.4
+  - @octanejs/dnd-kit-utilities@0.0.4
+
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [7a917ac]
+- Updated dependencies [14af2dc]
+- Updated dependencies [9507c7b]
+- Updated dependencies [7a0fa8a]
+- Updated dependencies [45536c1]
+- Updated dependencies [cb13e64]
+- Updated dependencies [9a756ff]
+- Updated dependencies [35f0615]
+- Updated dependencies [cd695f2]
+- Updated dependencies [229c9fa]
+- Updated dependencies [c6641b6]
+- Updated dependencies [a5b9bef]
+- Updated dependencies [ff21aac]
+- Updated dependencies [30acf9b]
+- Updated dependencies [01a68e4]
+- Updated dependencies [c3bea0c]
+- Updated dependencies [bbbb499]
+- Updated dependencies [c493477]
+- Updated dependencies [33224c9]
+- Updated dependencies [dd23f96]
+- Updated dependencies [cbadc1e]
+- Updated dependencies [13f4a75]
+- Updated dependencies [e6024c4]
+- Updated dependencies [36a0ac5]
+- Updated dependencies [116bb8c]
+- Updated dependencies [98de84e]
+- Updated dependencies [d2a12e2]
+- Updated dependencies [0b487b9]
+- Updated dependencies [69b5971]
+- Updated dependencies [79e59b7]
+- Updated dependencies [08c8f21]
+- Updated dependencies [52963f5]
+- Updated dependencies [7d04546]
+- Updated dependencies [0c0ab0d]
+- Updated dependencies [e43ef86]
+- Updated dependencies [46e438c]
+- Updated dependencies [235acdb]
+- Updated dependencies [4ae0559]
+- Updated dependencies [a60018e]
+- Updated dependencies [998ad73]
+- Updated dependencies [42d6270]
+- Updated dependencies [4abf364]
+- Updated dependencies [988a2d0]
+- Updated dependencies [7240091]
+- Updated dependencies [3158125]
+- Updated dependencies [6fe9c4e]
+- Updated dependencies [598df83]
+- Updated dependencies [173a573]
+- Updated dependencies [6921d3d]
+- Updated dependencies [09160df]
+- Updated dependencies [db22792]
+- Updated dependencies [aa67310]
+- Updated dependencies [84ae971]
+- Updated dependencies [f3e22ba]
+- Updated dependencies [b117586]
+- Updated dependencies [92ad772]
+- Updated dependencies [296e948]
+  - octane@0.18.0
+  - @octanejs/dnd-kit-core@0.0.3
+  - @octanejs/dnd-kit-utilities@0.0.3
+
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [bf398e2]
+- Updated dependencies [cd974fa]
+- Updated dependencies [61e724f]
+- Updated dependencies [3c4f5ad]
+- Updated dependencies [ac86023]
+- Updated dependencies [3dc24cf]
+- Updated dependencies [5add880]
+- Updated dependencies [75bcd35]
+- Updated dependencies [5af6e70]
+- Updated dependencies [f925209]
+- Updated dependencies [6512e48]
+- Updated dependencies [4258cf5]
+- Updated dependencies [343be9a]
+- Updated dependencies [792af47]
+- Updated dependencies [a2fa609]
+- Updated dependencies [1325880]
+- Updated dependencies [0fda24c]
+- Updated dependencies [5a5aa6c]
+- Updated dependencies [3975992]
+- Updated dependencies [7db3f95]
+- Updated dependencies [1868a5b]
+- Updated dependencies [e821117]
+- Updated dependencies [6fa5f7f]
+- Updated dependencies [435bdac]
+- Updated dependencies [67298b5]
+- Updated dependencies [4b64604]
+- Updated dependencies [b244f8c]
+- Updated dependencies [c9bcc4f]
+- Updated dependencies [909a2ed]
+- Updated dependencies [613a05a]
+- Updated dependencies [acadce2]
+- Updated dependencies [2c9d3e3]
+- Updated dependencies [04b73de]
+- Updated dependencies [898c502]
+- Updated dependencies [0d65190]
+- Updated dependencies [3778ae7]
+- Updated dependencies [64d779e]
+- Updated dependencies [ecd6844]
+- Updated dependencies [5450451]
+- Updated dependencies [d5d6be8]
+- Updated dependencies [26b65e9]
+- Updated dependencies [21f3bbf]
+- Updated dependencies [b42faf3]
+- Updated dependencies [3378352]
+- Updated dependencies [ad6cb45]
+- Updated dependencies [2060f37]
+- Updated dependencies [895fc94]
+  - octane@0.17.0
+  - @octanejs/dnd-kit-core@0.0.2
+  - @octanejs/dnd-kit-utilities@0.0.2
+
+## 0.0.1
+
+### Patch Changes
+
+- d6f5536: Add Octane ports of the legacy dnd kit API, one package per upstream package: `@octanejs/dnd-kit-core` (`@dnd-kit/core` 6.3.1), `@octanejs/dnd-kit-sortable` (`@dnd-kit/sortable` 10.0.0), `@octanejs/dnd-kit-modifiers` (`@dnd-kit/modifiers` 9.0.0), `@octanejs/dnd-kit-utilities` (`@dnd-kit/utilities` 3.2.2), and `@octanejs/dnd-kit-accessibility` (`@dnd-kit/accessibility` 3.1.1). They cover `DndContext`, `DragOverlay`, `useDraggable`/`useDroppable`, the sensors and collision algorithms, `SortableContext`/`useSortable` with the sorting strategies and `arrayMove`, the `restrictTo*` and snap modifiers, and the `CSS`/DOM helpers. One difference from React: sensor activator handlers receive the native DOM event, because Octane has no synthetic events.
+
+  The binding catalog maps each `@dnd-kit/*` package to its port, so `@octanejs/codemod` and `octane bindings` resolve them.
+- Updated dependencies [d6f5536]
+  - @octanejs/dnd-kit-core@0.0.1
+  - @octanejs/dnd-kit-utilities@0.0.1

@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, hydrateRoot } from 'octane';
-import { settle } from '../_helpers';
+import { outliveSubscriptionSync, settle } from '../_helpers';
 import { PreloadedApp, createPreloadedStore, preloadedApi } from '../ssr/_fixtures/preloaded.tsrx';
 
 const SERVER_HTML =
-	'<!--[--><!--[--><p id="preloaded-result">result=server-value:fulfilled</p><!--]--><!--]-->';
+	'<!--3--><!--[--><!--[--><p id="preloaded-result">result=server-value:fulfilled</p><!--]--><!--]-->';
 
 function expandCountedMarkers(html: string): string {
 	return html.replace(/<!--([\[\]])([1-9]\d*)-->/g, (whole, marker: string, raw: string) => {
@@ -28,6 +28,8 @@ afterEach(() => {
 	error.mockRestore();
 	container.remove();
 });
+
+afterAll(outliveSubscriptionSync);
 
 describe('@octanejs/redux-toolkit hydration', () => {
 	it('adopts preloaded query output and subscribes it to cache updates', async () => {

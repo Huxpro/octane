@@ -141,7 +141,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -152,7 +152,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Disallow major and minor bumps in changesets
+      - name: Validate changeset bump types
         run: pnpm changeset:check
 
       # Check the complete workspace before Changesets starts. npm publishing is
@@ -174,15 +174,16 @@ jobs:
       - name: Publish to npm
         id: changesets
         if: steps.npm_release.outputs.needs_publish == 'true'
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           # changesets/action pushes every package tag concurrently when it also
           # creates GitHub releases. Large releases can overwhelm GitHub's ref
           # transaction hook, so the reconciliation step below owns both.
-          createGithubReleases: false
-          publish: pnpm changeset:publish
+          create-github-releases: false
+          push-git-tags: false
+          github-token: ${{ github.token }}
+          publish-script: pnpm changeset:publish
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           # npm trusted publishing via OIDC (id-token: write) — no NPM_TOKEN.
           PNPM_CONFIG_PROVENANCE: true
           NPM_CONFIG_PROVENANCE: true

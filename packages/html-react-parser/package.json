@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/html-react-parser",
-  "version": "0.0.3",
+  "version": "0.0.49",
   "description": "Octane binding for html-react-parser 6.1.7.",
   "license": "MIT",
   "type": "module",
@@ -34,7 +34,7 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --config vitest.config.js --project html-react-parser",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json && tsrx-tsc --noEmit -p tsconfig.tests.json"
+    "typecheck": "octane-tsc -p tsconfig.json -p tsconfig.tests.json"
   },
   "dependencies": {
     "domhandler": "6.0.1",
@@ -43,7 +43,7 @@
     "style-to-js": "2.0.2"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "octane": "workspace:*",

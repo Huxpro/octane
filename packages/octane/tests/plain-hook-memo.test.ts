@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mount } from './_helpers';
-import { loadPlainHookFixtureSource } from './_server-fixture';
+import { flushSync } from 'octane';
+import { slotHooks } from '../src/compiler/slot-hooks.js';
+import { act, flushEffects, mount } from './_helpers';
+import { loadCompiledFixtureSource, loadPlainHookFixtureSource } from './_server-fixture';
 
 describe('memo hooks in plain modules', () => {
 	for (const inlineHookMemo of [false, true]) {
@@ -13,7 +15,8 @@ describe('memo hooks in plain modules', () => {
 
 		it(`keeps repeated custom-hook calls independent and their getters live (inline=${inlineHookMemo})`, () => {
 			const { App } = load(`
-				import { createElement, useCallback, useMemo, useState, withSlot } from 'octane';
+				import { createElement, useCallback, useMemo, useState } from 'octane';
+				import { withSlot } from 'octane/internal/client';
 				const leftSlot = Symbol('left');
 				const rightSlot = Symbol('right');
 				interface Counter { value: number; }
@@ -55,6 +58,91 @@ describe('memo hooks in plain modules', () => {
 			root.click('#right');
 			expect(root.find('#right').textContent).toBe('11.0');
 			root.unmount();
+		});
+
+		it(`keeps memo values and stable getters through queued updates and an awaiting Action (inline=${inlineHookMemo})`, async () => {
+			const { App } = load(`
+				import { createElement, useMemo, useReducer, useState, useTransition } from 'octane';
+				export function App(props) {
+					const [value, setValue, getValue] = useState(undefined);
+					const [total, dispatch, getTotal] = useReducer(
+						(previous, action) => action === 'clear' ? undefined : (previous ?? 0) + action,
+						undefined,
+					);
+					const memo = useMemo(() => ({ value, total }), [value, total]);
+					const [pending, start] = useTransition();
+					props.observe({ memo, setValue, getValue, dispatch, getTotal, start });
+					return createElement('p', null, [String(value), String(total), String(pending)].join('|'));
+				}
+			`);
+			let controls!: {
+				memo: { value: number | undefined; total: number | undefined };
+				setValue: (value: undefined | ((previous: number | undefined) => number)) => void;
+				getValue: () => number | undefined;
+				dispatch: (action: number | 'clear') => void;
+				getTotal: () => number | undefined;
+				start: (action: () => Promise<void>) => void;
+			};
+			let finish!: () => void;
+			const waiting = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			const props = {
+				observe: (next: typeof controls) => {
+					controls = next;
+				},
+			};
+			const root = mount(App, props);
+			try {
+				const first = controls;
+				expect(root.find('p').textContent).toBe('undefined|undefined|false');
+				flushSync(() => {
+					controls.setValue((previous) => (previous ?? 0) + 1);
+					controls.setValue((previous) => (previous ?? 0) + 2);
+					controls.dispatch(4);
+					controls.dispatch(5);
+					expect(first.getValue()).toBe(3);
+					expect(first.getTotal()).toBe(9);
+				});
+				expect(root.find('p').textContent).toBe('3|9|false');
+				expect(controls.getValue).toBe(first.getValue);
+				expect(controls.getTotal).toBe(first.getTotal);
+				expect(controls.memo).toEqual({ value: 3, total: 9 });
+				expect(controls.memo).not.toBe(first.memo);
+				const committed = controls.memo;
+				root.update(App, props);
+				expect(controls.memo).toBe(committed);
+				await act(() =>
+					controls.start(async () => {
+						controls.setValue(undefined);
+						controls.dispatch('clear');
+						await waiting;
+					}),
+				);
+				expect(root.find('p').textContent).toBe('3|9|true');
+				expect(first.getValue()).toBeUndefined();
+				expect(first.getTotal()).toBeUndefined();
+				expect(controls.memo).toBe(committed);
+				await act(async () => {
+					finish();
+					await waiting;
+				});
+				expect(root.find('p').textContent).toBe('undefined|undefined|false');
+				expect(controls.getValue).toBe(first.getValue);
+				expect(controls.getTotal).toBe(first.getTotal);
+				expect(controls.memo).toEqual({ value: undefined, total: undefined });
+				flushSync(() => {
+					controls.setValue((previous) => (previous ?? 0) + 1);
+					controls.dispatch(2);
+				});
+				expect(root.find('p').textContent).toBe('1|2|false');
+				expect(first.getValue()).toBe(1);
+				expect(first.getTotal()).toBe(2);
+			} finally {
+				finish();
+				await act(() => {});
+				root.unmount();
+			}
 		});
 
 		it(`preserves short-circuit and nested argument evaluation order (inline=${inlineHookMemo})`, () => {
@@ -242,7 +330,8 @@ describe('memo hooks in plain modules', () => {
 		it(`retains manual slots and the omitted-dependency runtime behavior (inline=${inlineHookMemo})`, () => {
 			const { App } = load(
 				`
-				import { createElement, useCallback, useMemo, withSlot } from 'octane';
+				import { createElement, useCallback, useMemo } from 'octane';
+				import { withSlot } from 'octane/internal/client';
 				const leftSlot = Symbol('left');
 				const rightSlot = Symbol('right');
 				const valueSlot = Symbol('value');
@@ -282,10 +371,54 @@ describe('memo hooks in plain modules', () => {
 			root.unmount();
 		});
 
+		it(`compares a dependency the factory reassigns by the value it had first (inline=${inlineHookMemo})`, () => {
+			const { App } = load(`
+				import { createElement, useMemo } from 'octane';
+				export function App(props) {
+					let count = props.count;
+					const bump = () => { count += 1; };
+					const value = useMemo(() => { props.record(count); bump(); return count; }, [count]);
+					return createElement('p', null, String(value));
+				}
+			`);
+			const computed: number[] = [];
+			const props = { count: 1, record: (value: number) => computed.push(value) };
+			const root = mount(App, props);
+			root.update(App, props);
+			expect(root.html()).toBe('<p>2</p>');
+			expect(computed).toEqual([1]);
+			root.update(App, { ...props, count: 2 });
+			expect(root.html()).toBe('<p>3</p>');
+			expect(computed).toEqual([1, 2]);
+			root.unmount();
+		});
+
+		it(`names the memo hook a manual module calls without a slot (inline=${inlineHookMemo})`, () => {
+			const { App } = load(
+				`
+				import { createElement, useCallback, useMemo } from 'octane';
+				export function App(props) {
+					const value = props.callback
+						? useCallback(() => props.value, [props.value])()
+						: useMemo(() => props.value, [props.value]);
+					return createElement('p', null, String(value));
+				}
+			`,
+				true,
+			);
+			expect(() => mount(App, { value: 1, callback: false })).toThrow(
+				/useMemo was called without a hook slot/,
+			);
+			expect(() => mount(App, { value: 1, callback: true })).toThrow(
+				/useCallback was called without a hook slot/,
+			);
+		});
+
 		it(`retains a previous manual memo when a replacement throws (inline=${inlineHookMemo})`, () => {
 			const { App } = load(
 				`
-				import { createElement, useMemo, withSlot } from 'octane';
+				import { createElement, useMemo } from 'octane';
+				import { withSlot } from 'octane/internal/client';
 				const caller = Symbol('caller');
 				const valueSlot = Symbol('value');
 				function useValue(value) {
@@ -312,7 +445,8 @@ describe('memo hooks in plain modules', () => {
 		it(`caches every return value with Object.is dependency semantics (inline=${inlineHookMemo})`, () => {
 			const { App, missValue } = load(
 				`
-				import { createElement, puMiss, useMemo, withSlot } from 'octane';
+				import { createElement, useMemo } from 'octane';
+				import { puMiss, withSlot } from 'octane/internal/client';
 				const caller = Symbol('caller');
 				const valueSlot = Symbol('value');
 				function useValue(dep, value, record) {
@@ -344,6 +478,174 @@ describe('memo hooks in plain modules', () => {
 			expect(root.html()).toBe('<p>miss</p>');
 			expect(observed.at(-1)).toBe(miss);
 			expect(computed).toEqual([undefined, null, miss]);
+			root.unmount();
+		});
+
+		it(`lowers memos in a module whose template literals, switch, and catch print through a parent (inline=${inlineHookMemo})`, () => {
+			const source = `
+				import * as Octane from 'octane';
+				import { createElement, useMemo, useState } from 'octane';
+				function format(kind: string, count: number): string {
+					switch (kind) {
+						case 'raw':
+							return String.raw\`\\n\${count}\`;
+						default:
+							try {
+								return \`\${kind}:\\t\${\`[\${count}]\`}\`;
+							} catch {
+								return 'unreachable';
+							}
+					}
+				}
+				export function App(props) {
+					const [count, setCount] = useState(1);
+					const label = useMemo(() => ({ text: format(props.kind, count) }), [props.kind, count]);
+					const increment = Octane.useCallback(() => setCount((value) => value + 1), []);
+					props.observe(label, increment);
+					return createElement('button', { onClick: increment }, label.text);
+				}
+			`;
+			// Only the inline tier reprints the Program, so only it returns a source map.
+			expect(slotHooks(source, 'plain-hook-memo.ts', { inlineHookMemo })?.map != null).toBe(
+				inlineHookMemo,
+			);
+			const { App } = load(source);
+			const observed: Array<[{ text: string }, () => void]> = [];
+			const props = { kind: 'plain', observe: (...values: any[]) => observed.push(values as any) };
+			const root = mount(App, props);
+			const [first, increment] = observed.at(-1)!;
+			expect(root.find('button').textContent).toBe('plain:\t[1]');
+			root.update(App, props);
+			expect(observed.at(-1)![0]).toBe(first);
+			root.click('button');
+			expect(root.find('button').textContent).toBe('plain:\t[2]');
+			expect(observed.at(-1)![0]).not.toBe(first);
+			expect(observed.at(-1)![1]).toBe(increment);
+			root.update(App, { ...props, kind: 'raw' });
+			expect(root.find('button').textContent).toBe('\\n2');
+			root.unmount();
+		});
+
+		it(`keeps Strong memos and declaration caches stable until their inputs change (inline=${inlineHookMemo})`, () => {
+			// Strong rejects createElement, so a component module renders the hook.
+			const hook = load(`
+				'use strong';
+				import { useCallback, useEffect, useMemo } from 'octane';
+				export function usePair(a: number, b: number, log: (entry: unknown) => void) {
+					const pair = useMemo(() => ({ a, b }), [a, b]);
+					const sum = useCallback(() => pair.a + pair.b);
+					const report = () => log({ pair, sum });
+					useEffect(() => report());
+					return sum();
+				}
+			`);
+			const { App } = loadCompiledFixtureSource(
+				`import { usePair } from './hook';
+				export function App(props) @{ const total = usePair(props.a, props.b, props.log); <p>{total + ':' + props.noise as string}</p> }`,
+				{ id: '/src/StrongPair.tsrx', mode: 'client', runtimeModules: { './hook': hook } },
+			);
+			// The effect reruns only when the cached \`report\` does, which follows
+			// the memoized pair and callback rather than every render.
+			const reports: Array<{ pair: { a: number; b: number }; sum: () => number }> = [];
+			const log = (entry: (typeof reports)[number]) => reports.push(entry);
+			const root = mount(App, { a: 1, b: 2, log, noise: 'one' });
+			try {
+				flushEffects();
+				expect(root.html()).toBe('<p>3:one</p>');
+				expect(reports).toHaveLength(1);
+				const [first] = reports;
+				root.update(App, { a: 1, b: 2, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>3:two</p>');
+				expect(reports).toEqual([first]);
+				root.update(App, { a: 2, b: 2, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>4:two</p>');
+				expect(reports).toHaveLength(2);
+				expect(reports[1].pair).toEqual({ a: 2, b: 2 });
+				expect(reports[1].pair).not.toBe(first.pair);
+				expect(reports[1].sum).not.toBe(first.sum);
+				expect(first.sum()).toBe(3);
+				expect(reports[1].sum()).toBe(4);
+				root.update(App, { a: 2, b: 2, log, noise: 'three' });
+				flushEffects();
+				expect(reports).toHaveLength(2);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it(`keeps hooks in a cached declaration's pattern and caches that remain hook calls (inline=${inlineHookMemo})`, () => {
+			// The \`seed\` and \`tag\` caches each own a hook in a pattern default, and
+			// each hook needs its own slot. \`options\` has more dependencies than the
+			// inline tier takes, so it stays a useMemo call whose factory returns an
+			// object-leading initializer.
+			const hook = load(`
+				'use strong';
+				import { useEffect, useMemo, useState } from 'octane';
+				type Options = { a: number; b: number; c: number; d: number; e: number };
+				export function useOptions(a: number, b: number, c: number, d: number, e: number, log: (entry: unknown) => void) {
+					const doubled = useMemo(() => a * 2);
+					const [seed = useState(() => ({ first: a }))[0]] = [];
+					const [tag = useState(() => ({ label: 'tag' }))[0]] = [];
+					const options = { a, b, c, d, e } as Options;
+					useEffect(() => log({ doubled, seed, tag, options }));
+					return doubled;
+				}
+			`);
+			const { App } = loadCompiledFixtureSource(
+				`import { useOptions } from './hook';
+				export function App(props) @{ const doubled = useOptions(props.a, 2, 3, 4, props.e, props.log); <p>{doubled + ':' + props.noise as string}</p> }`,
+				{ id: '/src/StrongOptions.tsrx', mode: 'client', runtimeModules: { './hook': hook } },
+			);
+			const reports: Array<{
+				doubled: number;
+				seed: { first: number };
+				tag: { label: string };
+				options: object;
+			}> = [];
+			const log = (entry: (typeof reports)[number]) => reports.push(entry);
+			const root = mount(App, { a: 1, e: 5, log, noise: 'one' });
+			try {
+				flushEffects();
+				expect(root.html()).toBe('<p>2:one</p>');
+				expect(reports).toEqual([
+					{
+						doubled: 2,
+						seed: { first: 1 },
+						tag: { label: 'tag' },
+						options: { a: 1, b: 2, c: 3, d: 4, e: 5 },
+					},
+				]);
+				const [first] = reports;
+				root.update(App, { a: 1, e: 5, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>2:two</p>');
+				expect(reports).toEqual([first]);
+				root.update(App, { a: 1, e: 6, log, noise: 'two' });
+				flushEffects();
+				expect(reports).toHaveLength(2);
+				expect(reports[1].options).toEqual({ a: 1, b: 2, c: 3, d: 4, e: 6 });
+				expect(reports[1].options).not.toBe(first.options);
+				expect(reports[1].seed).toBe(first.seed);
+				expect(reports[1].tag).toBe(first.tag);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it(`short-circuits an optional chain that continues through a non-null assertion (inline=${inlineHookMemo})`, () => {
+			const { App } = load(`
+				import { createElement, useMemo } from 'octane';
+				export function App(props) {
+					const label = useMemo(() => props.box?.item!.label ?? 'none', [props.box]);
+					return createElement('p', null, label);
+				}
+			`);
+			const root = mount(App, { box: undefined });
+			expect(root.html()).toBe('<p>none</p>');
+			root.update(App, { box: { item: { label: 'boxed' } } });
+			expect(root.html()).toBe('<p>boxed</p>');
 			root.unmount();
 		});
 	}

@@ -12,6 +12,7 @@ import {
 	collectArchiveEvidence,
 	conventionalTestPath,
 	evaluateApprovedLicense,
+	immutableTestInventory,
 	parseTarArchive,
 	parseInput,
 	resolveRemoteInput,
@@ -25,6 +26,141 @@ test('conventional test discovery excludes fixture modules beside runnable suite
 	assert.equal(conventionalTestPath('tests/image.test.tsx'), true);
 	assert.equal(conventionalTestPath('tests/runtime-plugin-support.fixture.ts'), false);
 	assert.equal(conventionalTestPath('tests/fixtures/runtime-plugin-support.ts'), false);
+	assert.equal(conventionalTestPath('test/dnd/examples.js', { runner: 'jest' }), false);
+	assert.equal(conventionalTestPath('test/dnd/example.test.js', { runner: 'jest' }), true);
+	assert.equal(conventionalTestPath('__tests__/example.js', { runner: 'jest' }), true);
+	assert.equal(conventionalTestPath('test/types.ts', { runner: 'vitest' }), false);
+	assert.equal(conventionalTestPath('__tests__/__mocks__/state.ts', { runner: 'bun' }), false);
+	assert.equal(conventionalTestPath('__tests__/hooks/a.web.cases.ts', { runner: 'bun' }), false);
+	assert.equal(conventionalTestPath('__tests__/core/scroll.test.ts', { runner: 'bun' }), true);
+	assert.equal(conventionalTestPath('src/scroll_spec.tsx', { runner: 'bun' }), true);
+});
+
+test('a moon task that runs bun test selects bun named test files', async () => {
+	const blobs = new Map();
+	const entry = (path, text) => {
+		const bytes = Buffer.from(text);
+		const sha = gitBlobSha(bytes);
+		const url = `https://api.github.com/repos/example/widgets/git/blobs/${sha}`;
+		blobs.set(url, bytes);
+		return { path, type: 'blob', mode: '100644', sha, size: bytes.length, url };
+	};
+	const fetchImpl = async (url) => {
+		const bytes = blobs.get(String(url));
+		return bytes
+			? Response.json({ encoding: 'base64', content: bytes.toString('base64'), size: bytes.length })
+			: new Response('missing', { status: 404 });
+	};
+	const packageTree = [
+		entry('packages/widget/test/helpers/dom.ts', 'export const dom = true;\n'),
+		entry('packages/widget/test/widget.test.ts', "test('renders', () => {});\n"),
+	];
+	const manifest = { name: 'widget', version: '1.0.0', scripts: {} };
+	const options = { fetchImpl, sourceCommit: 'a'.repeat(40) };
+
+	// Without a declared runner, every module under test/ counts as a test.
+	await assert.rejects(
+		immutableTestInventory(packageTree, 'packages/widget', manifest, options),
+		/helpers\/dom\.ts has no countable registrations/,
+	);
+	const tree = [
+		entry('.moon/tasks/js.yml', "tasks:\n  test:\n    command: 'bun test'\n"),
+		...packageTree,
+	];
+	const inventory = await immutableTestInventory(tree, 'packages/widget', manifest, options);
+	await assert.rejects(
+		immutableTestInventory(tree, 'packages/widget', manifest, {
+			...options,
+			evidenceBudget: { remainingBytes: tree[0].size + tree[2].size - 1 },
+		}),
+		/Source evidence exceeds the total byte limit: packages\/widget\/test\/widget.test.ts/,
+	);
+	assert.deepEqual(
+		inventory.map(({ path, registrations }) => [path, registrations.length]),
+		[['packages/widget/test/widget.test.ts', 1]],
+	);
+});
+
+test('pinned Jest discovery replaces defaults while retaining independent test selection', async () => {
+	const profile = JSON.parse(
+		readFileSync(new URL('./profiles/framer-motion-12.42.2.json', import.meta.url), 'utf8'),
+	);
+	const scope = 'packages/framer-motion';
+	const manifest = {
+		name: profile.package,
+		version: profile.version,
+		scripts: { test: 'jest', 'test:other': 'test quality/other.ts' },
+		vitest: { includeSource: ['src/inline.ts'] },
+	};
+	const blobs = new Map();
+	const entry = (relativePath, text) => {
+		const bytes = Buffer.from(text);
+		const sha = gitBlobSha(bytes);
+		const url = `https://api.github.com/repos/motiondivision/motion/git/blobs/${sha}`;
+		blobs.set(url, bytes);
+		return {
+			path: `${scope}/${relativePath}`,
+			type: 'blob',
+			mode: '100644',
+			sha,
+			size: bytes.length,
+			url,
+		};
+	};
+	const fetchImpl = async (url) => {
+		const bytes = blobs.get(String(url));
+		assert.ok(bytes);
+		return Response.json({
+			encoding: 'base64',
+			content: bytes.toString('base64'),
+			size: bytes.length,
+		});
+	};
+	const options = { fetchImpl, sourceCommit: profile.commit };
+	const [firstPath] = profile.jestDiscovery.testPaths;
+	const witnesses = profile.jestDiscovery.witnesses.map(({ path, gitBlob: sha }) => ({
+		path,
+		sha,
+		type: 'blob',
+		mode: '100644',
+	}));
+	const tests = profile.jestDiscovery.testPaths.map((file) =>
+		entry(file, "test('renders', () => {});"),
+	);
+	const independent = [
+		entry('quality/other.ts', "test('explicit', () => {});"),
+		entry('type-tests/usage.test-d.ts', 'const value: string = "ok";'),
+		entry('src/inline.ts', "if (import.meta.vitest) { test('inline', () => {}); }"),
+	];
+	const helper = entry(
+		'src/animation/animators/__tests__/utils.ts',
+		'export const utility = true;',
+	);
+	const tree = [...witnesses, ...tests, ...independent, helper];
+	const inventory = await immutableTestInventory(tree, scope, manifest, options);
+	assert.deepEqual(
+		inventory.map(({ path }) => path).sort(),
+		[...tests, ...independent].map(({ path }) => path).sort(),
+	);
+	await assert.rejects(
+		immutableTestInventory(tree.slice(1), scope, manifest, options),
+		/Jest discovery profile source mismatch/,
+	);
+	const firstFile = `${scope}/${firstPath}`;
+	const remainder = tree.filter(({ path }) => path !== firstFile);
+	await assert.rejects(
+		immutableTestInventory(remainder, scope, manifest, options),
+		/Jest discovery profile test missing from source/,
+	);
+	await assert.rejects(
+		immutableTestInventory(
+			[...remainder, entry(firstPath, 'export const value = true;')],
+			scope,
+			manifest,
+			options,
+		),
+		/has no countable registrations/,
+	);
 });
 
 const MIT_TEXT = `MIT License
@@ -130,6 +266,23 @@ describe('evaluateApprovedLicense', () => {
 		assert.equal(result.evidence[0].sha256.length, 64);
 		assert.equal(result.notices[0].path, 'NOTICE');
 		assert.match(result.obligations[0], /copyright and permission notice/i);
+	});
+
+	test('matches SPDX identifiers case-insensitively', () => {
+		const result = evaluateApprovedLicense({
+			manifestLicense: 'mit',
+			licenseFiles: [{ path: 'LICENSE', scope: 'package', content: MIT_TEXT }],
+		});
+
+		assert.equal(result.status, 'passed');
+		assert.equal(result.spdx, 'MIT');
+		assert.equal(
+			evaluateApprovedLicense({
+				manifestLicense: 'mit or apache-2.0',
+				licenseFiles: [{ path: 'LICENSE', scope: 'package', content: MIT_TEXT }],
+			}).status,
+			'blocked',
+		);
 	});
 
 	test('passes exact Unlicense metadata with matching public-domain evidence', () => {
@@ -313,6 +466,52 @@ function makeTar(files) {
 }
 
 describe('resolved evidence', () => {
+	test('accepts an explicit package location when published metadata omits its directory', () => {
+		const registry = {
+			name: 'react-widget',
+			version: '1.2.3',
+			repository: { owner: 'example', repo: 'widgets', subdirectory: null },
+			gitHead: 'a'.repeat(40),
+			integrity: 'sha512-example',
+			manifestLicense: 'MIT',
+			licenseFiles: [{ path: 'package/LICENSE', scope: 'package', content: MIT_TEXT }],
+		};
+		const source = {
+			name: 'react-widget',
+			version: '1.2.3',
+			repository: { owner: 'Example', repo: 'Widgets', subdirectory: 'packages/react-widget' },
+			commit: 'a'.repeat(40),
+			manifestLicense: 'MIT',
+			licenseFiles: [{ path: 'LICENSE', scope: 'root', content: MIT_TEXT }],
+		};
+		const assess = (published = registry, pinned = source) =>
+			assessResolvedEvidence({
+				input: 'https://github.com/example/widgets/tree/main/packages/react-widget',
+				registry: published,
+				source: pinned,
+			});
+		const result = assess();
+		assert.equal(result.status, 'licensed');
+		assert.deepEqual(result.identity.repository, {
+			owner: 'example',
+			repo: 'widgets',
+			subdirectory: 'packages/react-widget',
+		});
+		const conflict = assess({
+			...registry,
+			repository: { ...registry.repository, subdirectory: 'other' },
+		});
+		assert.equal(conflict.status, 'blocked');
+		assert.equal(conflict.identity.repository.subdirectory, 'other');
+		assert.equal(assess(registry, { ...source, name: 'another-package' }).status, 'blocked');
+		assert.equal(assess(registry, { ...source, commit: 'b'.repeat(40) }).status, 'blocked');
+		assert.equal(
+			assess(registry, { ...source, repository: { ...source.repository, repo: 'another-repo' } })
+				.status,
+			'blocked',
+		);
+	});
+
 	test('cross-checks the published artifact against one immutable source revision', () => {
 		const result = assessResolvedEvidence({
 			input: 'react-widget@1.2.3',
@@ -516,7 +715,7 @@ describe('resolved evidence', () => {
 
 	test('marks feasibility evidence truncated at the shipped-source file bound', () => {
 		const sourceFiles = Object.fromEntries(
-			Array.from({ length: 401 }, (_, index) => [`package/src/file-${index}.js`, 'export {};']),
+			Array.from({ length: 4001 }, (_, index) => [`package/src/file-${index}.js`, 'export {};']),
 		);
 		const result = collectArchiveEvidence(
 			gzipSync(
@@ -532,7 +731,7 @@ describe('resolved evidence', () => {
 			),
 		);
 
-		assert.equal(result.sourceAnalysis.filesScanned, 400);
+		assert.equal(result.sourceAnalysis.filesScanned, 4000);
 		assert.equal(result.sourceAnalysis.truncated, true);
 	});
 
@@ -611,6 +810,16 @@ describe('resolved evidence', () => {
 		const sourceManifest = sourceManifestBytes.toString('base64');
 		const sourceLicense = sourceLicenseBytes.toString('base64');
 		const sourceTree = [
+			// Large tracked artifacts elsewhere in the monorepo are never read as
+			// package evidence. The mock deliberately has no responses for them.
+			...[0, 1, 2].map((index) => ({
+				path: `.yarn/cache/dependency-${index}.zip`,
+				mode: '100644',
+				type: 'blob',
+				size: 90 * 1024 * 1024,
+				sha: 'd'.repeat(40),
+				url: `https://api.github.com/repos/example/widgets/git/blobs/unrelated-${index}`,
+			})),
 			{
 				path: 'packages/react-widget/package.json',
 				type: 'blob',
@@ -830,6 +1039,48 @@ describe('resolved evidence', () => {
 		assert.equal(fromGitHub.identity.commit, commit);
 		assert.deepEqual(fromGitHub.license.source.notices, []);
 
+		const typeTestBytes = Buffer.from(`import { expectType } from '#test-utils';
+import { Widget } from 'react-widget';
+const fixture = ['a'];
+<Widget value={fixture} onChange={value => { expectType<string[], typeof value>(value); }} />;
+// @ts-expect-error invalid explicit value
+<Widget<number> value="invalid" />;
+export function Wrapper(props: Widget.Props<string>) { return <Widget {...props} />; }
+`);
+		responses.set(
+			`https://api.github.com/repos/example/widgets/git/trees/${tree}?recursive=1`,
+			githubTreeResponse(
+				sourceTree.map((entry) =>
+					entry.path === 'packages/react-widget/quality/widget.behavior.ts'
+						? {
+								...entry,
+								path: 'packages/react-widget/src/Widget.spec.tsx',
+								size: typeTestBytes.length,
+								sha: gitBlobSha(typeTestBytes),
+							}
+						: entry,
+				),
+			),
+		);
+		responses.set(
+			'https://api.github.com/repos/example/widgets/git/blobs/test',
+			Response.json({
+				encoding: 'base64',
+				content: typeTestBytes.toString('base64'),
+				size: typeTestBytes.length,
+			}),
+		);
+		const typeResult = await resolveRemoteInput(parseInput(githubInput), githubInput, {
+			fetchImpl,
+		});
+		const typeInventory = typeResult.upstreamTestInventory.find((entry) => entry.kind === 'type');
+		assert.equal(typeInventory.path, 'packages/react-widget/src/Widget.spec.tsx');
+		assert.equal(typeInventory.gitBlob, gitBlobSha(typeTestBytes));
+		assert.equal(typeInventory.registrations.length, 3);
+		assert.equal(new Set(typeInventory.registrations.map(({ id }) => id)).size, 3);
+		assert.ok(typeInventory.registrations.every(({ kind }) => kind === 'type-assertion'));
+		assert.match(typeInventory.registrations[1].title, /invalid/);
+
 		const dynamicTestBytes = Buffer.from("test.each(rows)('renders %s', value => value);\n");
 		responses.set(
 			`https://api.github.com/repos/example/widgets/git/trees/${tree}?recursive=1`,
@@ -973,6 +1224,51 @@ describe('resolved evidence', () => {
 		responses.set(
 			'https://registry.npmjs.org/react-widget/1.2.3',
 			Response.json(fullVersionMetadata),
+		);
+
+		// npm reads a bare `owner/repo` repository as GitHub; a source manifest using
+		// that shorthand still identifies the requested repository.
+		const shorthandManifestBytes = Buffer.from(
+			JSON.stringify({ ...manifest, repository: 'example/widgets' }),
+		);
+		responses.set(
+			`https://api.github.com/repos/example/widgets/git/trees/${tree}?recursive=1`,
+			githubTreeResponse(
+				sourceTree.map((entry) =>
+					entry.path === 'packages/react-widget/package.json'
+						? {
+								...entry,
+								size: shorthandManifestBytes.length,
+								sha: gitBlobSha(shorthandManifestBytes),
+							}
+						: entry,
+				),
+			),
+		);
+		responses.set(
+			'https://api.github.com/repos/example/widgets/git/blobs/manifest',
+			Response.json({
+				encoding: 'base64',
+				content: shorthandManifestBytes.toString('base64'),
+				size: shorthandManifestBytes.length,
+			}),
+		);
+		const fromShorthand = await resolveRemoteInput(parseInput(githubInput), githubInput, {
+			fetchImpl,
+		});
+		assert.equal(fromShorthand.status, 'licensed');
+		assert.equal(fromShorthand.identity.commit, commit);
+		responses.set(
+			`https://api.github.com/repos/example/widgets/git/trees/${tree}?recursive=1`,
+			githubTreeResponse(),
+		);
+		responses.set(
+			'https://api.github.com/repos/example/widgets/git/blobs/manifest',
+			Response.json({
+				encoding: 'base64',
+				content: sourceManifest,
+				size: Buffer.byteLength(JSON.stringify(manifest)),
+			}),
 		);
 
 		const tamperedManifest = Buffer.from(sourceManifestBytes);

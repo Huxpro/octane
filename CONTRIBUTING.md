@@ -1,6 +1,6 @@
 # Contributing to Octane
 
-Thanks for helping out. Octane is in alpha: the runtime, compiler, and
+Thanks for helping out. Octane is in beta: the runtime, compiler, and
 SSR/hydration paths all work and carry a large behavioral test suite, but APIs
 still move. Bug reports, regression tests, docs, new `@octanejs/*` bindings, and
 core fixes are all welcome.
@@ -28,9 +28,9 @@ larger than a contained fix, open an issue and agree on the approach first.
 
 ## Setup
 
-Node.js 22.22.2 or newer (CI runs the suite on 22.22.2 and 24) and pnpm 11. The repo pins
-its pnpm version in `package.json`, so `corepack enable` is the easiest way to
-get the right one.
+Node.js 22.22.2 or newer (CI runs the suite on Node 24). The repo pins its
+pnpm version in the `packageManager` field of `package.json`; run
+`corepack enable` to use the pinned version.
 
 ```bash
 git clone https://github.com/octanejs/octane.git
@@ -42,8 +42,12 @@ pnpm test
 ## Repository layout
 
 - [`packages/octane`](./packages/octane) is the runtime and the compiler
-  together, including SSR and hydration. `src/runtime.ts` is long and heavily
-  commented, and those comments are the design spec.
+  together, including SSR and hydration. `src/runtime/` holds the client runtime,
+  one module per concept that `src/runtime.ts` re-exports, and its comments are
+  the design spec. Edit those modules directly. `node scripts/split-runtime.mjs
+  check`, which `pnpm ci:workflow:test` runs, keeps module-scope initializers to
+  their own module, drivers above their readers, and each module's order link;
+  the tool's map and its other commands were for the one-time split.
 - [`packages/app-core`](./packages/app-core) plus the Vite, Rspack, Rsbuild, and
   deployment-adapter packages are the app and build layer.
 - The `@octanejs/*` binding packages are ports of React ecosystem libraries, one
@@ -60,7 +64,7 @@ example apps double as Playwright regression fixtures:
 
 ```bash
 pnpm --filter octane-playground dev
-pnpm examples:check   # manifests, tooling contracts, types, production builds
+pnpm examples:check   # manifests, tooling contracts, production builds
 pnpm examples:e2e     # browser journeys
 ```
 
@@ -75,10 +79,12 @@ end-to-end evidence.
 
 - Read a nearby `.tsrx` file before writing one. The dialect reference is
   [`.rulesync/rules/tsrx-authoring.md`](./.rulesync/rules/tsrx-authoring.md):
-  `@{ … }` return shorthand, `{expr as string}` text holes, and the `@if`,
-  `@for`, `@switch`, `@try` directive blocks.
-- Type-check any program containing `.tsrx` with `tsrx-tsc --noEmit`, never
-  plain `tsc`. Use `OctaneNode` for renderables, not `React.ReactNode`.
+  `@{ … }` return shorthand, `{expr as string}` text holes, the `@if`,
+  `@for`, `@switch`, `@try` directive blocks, and sibling-scoped `<style>`
+  blocks (a block styles its siblings and everything below them) with `$class`
+  themes and `apply`.
+- Type-check any program containing `.tsrx` with `octane-tsc -p <tsconfig>`,
+  never plain `tsc`. Use `OctaneNode` for renderables, not `React.ReactNode`.
 - Never write `declare module '*.tsrx'` in a published package's `src/`. It is
   ambient, ships in the tarball, and turns every import it covers into `any`.
   `pnpm tsrx-decls:check` enforces this.
@@ -243,8 +249,12 @@ test-only, or internal tooling work:
 pnpm changeset
 ```
 
-Octane is 0.x, so every changeset stays on the `patch` track. `major` and
-`minor` bumps fail CI.
+While packages are 0.x, use `patch` for fixes and `minor` for new features or
+intentional beta-line changes in any package, including bindings. `major` is
+reserved for 1.0. Changesets v3 patch-bumps peer dependents when their dependency
+range needs updating; it no longer promotes them to a major release. Review
+compatibility when changing peer ranges. CI validates both declared bumps and
+the computed release plan.
 
 ## Commits and pull requests
 
@@ -260,25 +270,38 @@ Octane is 0.x, so every changeset stays on the `patch` track. `major` and
   falls back to the `feat/…`, `fix/…`, or other type-prefixed head branch when
   the title does not declare one. `bug` and `enhancement` belong to issues.
 
-CI intentionally runs nothing while a pull request is a draft and starts on the
-`ready_for_review` event. From there it runs the sharded test suite on Node 22 and
-24, `typecheck`, the lint job with all the generated-file checks, the heavy
-integration lanes, the example browser journeys, and the website integration
-suite. Documentation-only changes take a lighter path.
+CI intentionally runs nothing while a pull request is a draft. It starts when a
+pull request opens ready for review or leaves draft. From there it runs the
+sharded test suite on Node 24, `typecheck`, the lint job with all the
+generated-file checks, the heavy integration lanes, the example browser
+journeys, and the website integration suite. Documentation-only changes take a lighter path.
 
-Green checks are necessary but not sufficient readiness evidence. Before a PR
-leaves draft, separately confirm that all actionable review threads are
+Green checks are necessary but not sufficient readiness evidence. Before calling
+a PR merge-ready, separately confirm that all actionable review threads are
 resolved on the current head, the head contains the live base branch, and GitHub
 reports the PR mergeable without conflicts or a branch-currency blocker. Repeat
 those checks after the final push; a review fix or a moving base can invalidate
-an earlier clean result. Agents leave drafts alone unless explicitly authorized
-to mark one ready, and that authorization never authorizes merging.
+an earlier clean result.
 
-Because Actions starts on `ready_for_review`, the initial authorized transition
-is the bootstrap that creates the required checks. It may happen only after the
-non-CI gates above and relevant local validation pass. Keep the PR ready while
-CI runs, but do not call it fully ready or merge-ready until every required
-check is terminal and successful.
+An agent may open a pull request ready for review once relevant local
+validation passes, and that is what starts the required checks. It leaves a
+draft alone unless authorized to mark it ready; neither authorizes merging. Keep
+the PR ready while CI runs, but do not call it fully ready or merge-ready until
+every required check is terminal and successful.
+
+### Bundle size
+
+There are no committed byte budgets. The `PR bench` workflow measures every
+production bundle on the base and the merge commit and lists each byte change
+in the pull request's benchmark comment; nothing about bytes fails a check.
+Read the rows your change moved, and say in the description why any growth is
+worth it.
+
+The dedicated `Bundle size` workflow still gates what each bundle may contain:
+every public-import scenario must execute, retain only what it imports, and
+keep its compiler-specialized app root, and client-only bundles must retain no
+hydration code. CI calls it as `bundle size / bundle size checks` and includes
+it in the coverage required before publishing.
 
 ## AI-assisted contributions
 
@@ -296,12 +319,9 @@ omitting the section is a positive claim that a human wrote the diff.
 
 `.github/workflows/label-pr.yml` reads the box and applies the `agent-authored`
 label for you. It runs with the repository's own token rather than yours, so this
-works identically from a fork and needs nothing from a maintainer. The same
-workflow converts the pull request back to draft if it was opened ready, because
-a label added by the repository token cannot trigger another workflow. The
-separate `draft-agent-prs.yml` workflow remains a fallback for labels applied by
-a maintainer or GitHub App. A maintainer marks the pull request ready for review
-once it has been looked at.
+works identically from a fork and needs nothing from a maintainer. The label
+never changes the draft state: an agent-authored pull request opened ready for
+review stays ready, and its CI starts at once.
 
 Only a checked box means agent-authored. An empty box or missing section is
 treated as human-authored, removes a stale `agent-authored` label, and leaves the

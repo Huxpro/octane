@@ -1,6 +1,6 @@
 import { parseModule } from '@tsrx/core';
 import { describe, expect, it } from 'vitest';
-import { act, flushSync, hydrateRoot } from '../src/index.js';
+import { act, createRoot, flushSync, hydrateRoot } from '../src/index.js';
 import { renderToString } from 'octane/server';
 import { createOctaneCompiler } from '../src/compiler/bundler.js';
 import { compile } from '../src/compiler/compile.js';
@@ -87,6 +87,18 @@ function runtimeExports(code: string): Set<string> {
 		if (declaration?.id?.name) names.add(declaration.id.name);
 		for (const item of declaration?.declarations ?? []) {
 			if (item.id?.type === 'Identifier') names.add(item.id.name);
+		}
+	}
+	return names;
+}
+
+function topLevelRuntimeBindings(code: string): string[] {
+	const names: string[] = [];
+	for (const node of parseModule(code, 'compiled.js').body as any[]) {
+		const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+		if (declaration?.id?.name) names.push(declaration.id.name);
+		for (const item of declaration?.declarations ?? []) {
+			if (item.id?.type === 'Identifier') names.push(item.id.name);
 		}
 	}
 	return names;
@@ -352,6 +364,70 @@ export function App(props) @{
 		expect(child.code).toContain('reviewPrefix + label');
 	});
 
+	it('keeps sibling split declarations isolated and dependency-ordered', () => {
+		const source = `
+import { Hydrate } from 'octane';
+const firstPrefix = 'first:';
+const firstLabel = firstPrefix + 'item';
+function First() @{ <span>{firstLabel}</span> }
+const secondPrefix = 'second:';
+const secondLabel = secondPrefix + 'item';
+function Second() @{ <span>{secondLabel}</span> }
+export function App() @{
+  <>
+    <Hydrate when={gate}><First /></Hydrate>
+    <Hydrate when={gate}><Second /></Hydrate>
+  </>
+}
+`;
+		const instance = compiler();
+		const root = instance.transform(source, FILE, { environment: 'client' })!;
+		expect(root.code).not.toContain("'first:'");
+		expect(root.code).not.toContain("'second:'");
+
+		const first = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(first.code).toContain("'first:'");
+		expect(first.code).not.toContain("'second:'");
+		const firstBindings = topLevelRuntimeBindings(first.code);
+		expect(firstBindings.indexOf('firstPrefix')).toBeLessThan(firstBindings.indexOf('firstLabel'));
+		expect(firstBindings.indexOf('firstLabel')).toBeLessThan(firstBindings.indexOf('First'));
+
+		const second = instance.transform(source, `${FILE}?octane-hydrate=1`, {
+			environment: 'client',
+		})!;
+		expect(second.code).toContain("'second:'");
+		expect(second.code).not.toContain("'first:'");
+		const secondBindings = topLevelRuntimeBindings(second.code);
+		expect(secondBindings.indexOf('secondPrefix')).toBeLessThan(
+			secondBindings.indexOf('secondLabel'),
+		);
+		expect(secondBindings.indexOf('secondLabel')).toBeLessThan(secondBindings.indexOf('Second'));
+
+		const server = instance.transform(source, FILE, { environment: 'server' })!;
+		expect(server.code).toContain("'first:'");
+		expect(server.code).toContain("'second:'");
+	});
+
+	it('keeps a module declaration eager when an ancestor binding shadows it', () => {
+		const source = `
+import { Hydrate } from 'octane';
+const label = setupLabel();
+export function App(label) @{
+  <Hydrate when={true}><span>{label}</span></Hydrate>
+}
+`;
+		const instance = compiler();
+		const root = instance.transform(source, FILE, { environment: 'client' })!;
+		expect(root.code).toContain('setupLabel()');
+
+		const child = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(child.code).not.toContain('setupLabel()');
+	});
+
 	it('keeps a same-module child eager when retained output also references it', () => {
 		const source = `
 import { Hydrate } from 'octane';
@@ -371,6 +447,136 @@ export function App(props) @{
 		expect(hasStaticImport(child.code, './review-data.js')).toBe(false);
 		expect(identifierArrays(root.code)).toContainEqual(['Reviews', 'props']);
 	});
+
+	for (const dev of [false, true]) {
+		for (const variant of ['parameter', 'destructured', 'local', 'assigned', 'loop'] as const) {
+			it(`keeps ${variant} component identities replaceable in a ${dev ? 'development' : 'production'} split child`, () => {
+				const source = `
+import { Hydrate } from 'octane';
+export function Row(props) @{
+  ${variant === 'assigned' ? 'if (props.next) Row = props.next;' : ''}
+  <section data-piece={props.label}>{props.label as string}</section>
+}
+export function Many(props) ${variant === 'assigned' ? '{ return (' : '@{'}
+  <><section data-piece={props.label}>{props.label as string}</section><aside data-piece={props.label + '!'}>{(props.label + '!') as string}</aside></>
+${variant === 'assigned' ? '); }' : '}'}
+${
+	variant === 'assigned'
+		? `export function replaceRow(next) { Row = next; }
+export function getRow() { return Row; }
+export function Consumer(props) @{
+  <main>
+    @for (const item of props.rows; key item.id) { <Row label={item.label} /> }
+    <input id="consumer-tail" defaultValue="server draft" />
+  </main>
+}`
+		: ''
+}
+export function App(${variant === 'destructured' ? '{ rows, Row, ready }' : `props${variant === 'parameter' ? ', Row' : ''}`}) @{
+  ${variant === 'local' ? 'const Row = props.component;' : ''}
+  <Hydrate when={${variant === 'destructured' ? 'ready' : 'props.ready'}}>
+    ${
+			variant === 'loop'
+				? '@for (const Row of props.rows; key Row.id) { <Row label={Row.label} /> } <Row label="captured" />'
+				: `@for (const item of ${variant === 'destructured' ? 'rows' : 'props.rows'}; key item.id) { <Row label={item.label} /> }`
+		}
+    <input id="split-tail" defaultValue="server draft" />
+  </Hydrate>
+}
+`;
+				const id = '/src/ReplaceableSplit.tsrx';
+				const module = loadCompiledFixtureSource(source, {
+					id,
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				});
+				const query = loadCompiledFixtureSource(source, {
+					id: id + '?octane-hydrate=0',
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				});
+				const host = document.createElement('div');
+				const root = createRoot(host);
+				const pieces = () =>
+					[...host.querySelectorAll('[data-piece]')].map((node) => node.textContent);
+				const first = { id: 'first', label: 'first' };
+				const second = { id: 'second', label: 'second' };
+				const rows =
+					variant === 'loop'
+						? [Object.assign(module.Row, first), Object.assign(module.Many, second)]
+						: [first, second];
+				let props = { ready: true, rows, component: module.Row };
+				const render = (Row: unknown) =>
+					root.render(query.default, [variant === 'destructured' ? props.rows : props, Row]);
+				const capturedRow = () => (variant === 'assigned' ? module.getRow() : module.Many);
+				try {
+					if (variant === 'assigned') {
+						const initialRow = module.getRow();
+						flushSync(() => root.render(initialRow, { label: 'setup', next: module.Many }));
+						expect(pieces()).toEqual(['setup']);
+						expect(module.getRow()).toBe(module.Many);
+						module.replaceRow(initialRow);
+					}
+					flushSync(() => render(module.Row));
+					const tail = host.querySelector<HTMLInputElement>('#split-tail')!;
+					tail.value = 'edited draft';
+					if (variant === 'loop') {
+						expect(pieces()).toEqual(['first', 'second', 'second!', 'captured']);
+					} else {
+						expect(pieces()).toEqual(['first', 'second']);
+						props = { ...props, component: module.Many };
+						if (variant === 'assigned') module.replaceRow(module.Many);
+						flushSync(() => render(capturedRow()));
+						expect(pieces()).toEqual(['first', 'first!', 'second', 'second!']);
+					}
+					props = { ...props, rows: [rows[1]] };
+					flushSync(() => render(variant === 'loop' ? module.Row : capturedRow()));
+					expect(pieces()).toEqual(
+						variant === 'loop' ? ['second', 'second!', 'captured'] : ['second', 'second!'],
+					);
+					props = { ...props, rows: [] };
+					flushSync(() => render(variant === 'loop' ? module.Row : capturedRow()));
+					expect(pieces()).toEqual(variant === 'loop' ? ['captured'] : []);
+					expect(host.querySelector('#split-tail')).toBe(tail);
+					expect(tail.value).toBe('edited draft');
+					if (variant === 'assigned') {
+						props = { ...props, rows };
+						flushSync(() => root.render(module.Consumer, props));
+						expect(pieces()).toEqual(['first', 'first!', 'second', 'second!']);
+						const consumerTail = host.querySelector<HTMLInputElement>('#consumer-tail')!;
+						consumerTail.value = 'edited consumer draft';
+						props = { ...props, rows: [second] };
+						flushSync(() => root.render(module.Consumer, props));
+						expect(pieces()).toEqual(['second', 'second!']);
+						props = { ...props, rows: [] };
+						flushSync(() => root.render(module.Consumer, props));
+						expect(pieces()).toEqual([]);
+						expect(host.querySelector('#consumer-tail')).toBe(consumerTail);
+						expect(consumerTail.value).toBe('edited consumer draft');
+
+						const server = loadCompiledFixtureSource(source, {
+							id,
+							mode: 'server',
+							compileOptions: { dev, hmr: false },
+						});
+						const initialServerRow = server.getRow();
+						renderToString(initialServerRow, { label: 'setup', next: server.Many });
+						expect(server.getRow()).toBe(server.Many);
+						server.replaceRow(initialServerRow);
+						server.replaceRow(server.Many);
+						const serverHost = document.createElement('div');
+						serverHost.innerHTML = renderToString(server.getRow(), { label: 'reassigned' }).html;
+						expect(
+							[...serverHost.querySelectorAll('[data-piece]')].map((node) => node.textContent),
+						).toEqual(['reassigned', 'reassigned!']);
+					}
+				} finally {
+					flushSync(() => root.unmount());
+				}
+				expect(host.childNodes).toHaveLength(0);
+			});
+		}
+	}
 
 	it('keeps dependent declarations eager when their module state is retained', () => {
 		const source = `
@@ -513,7 +719,7 @@ export function App() @{
 		expect(hasStaticImport(client.code, './StaticNavigation.tsrx')).toBe(false);
 		expect(dynamicImports(client.code)).toEqual(new Set());
 		expect(client.code).not.toContain('data-server-only');
-		expect(client.code).toContain('__octanePermanentStatic');
+		expect(client.code).toContain('__PermanentStaticHydrate');
 
 		const server = compiler().transform(exact, FILE, { environment: 'server' })!;
 		expect(hasStaticImport(server.code, './StaticNavigation.tsrx')).toBe(true);
@@ -533,7 +739,7 @@ export function App() @{
 		const ordinary = compiler().transform(configured, FILE, { environment: 'client' })!;
 		expect(hasStaticImport(ordinary.code, './StaticNavigation.tsrx')).toBe(true);
 		expect(ordinary.code).toContain('data-server-only');
-		expect(ordinary.code).not.toContain('__octanePermanentStatic');
+		expect(ordinary.code).not.toMatch(/__octanePermanentStatic|__PermanentStaticHydrate/);
 
 		const empty = compiler().transform(
 			`import { Hydrate } from 'octane'; import { never } from 'octane/hydration'; export function App() @{ <Hydrate split={false} when={never()} /> }`,
@@ -541,7 +747,7 @@ export function App() @{
 			{ environment: 'client' },
 		)!;
 		expect(dynamicImports(empty.code)).toEqual(new Set());
-		expect(empty.code).toContain('__octanePermanentStatic');
+		expect(empty.code).toContain('__PermanentStaticHydrate');
 
 		for (const inexact of [
 			`import { Hydrate } from 'octane'; import { never } from 'octane/hydration'; import { StaticNavigation } from './StaticNavigation.tsrx'; export function App(options) @{ <Hydrate split={false} when={never()} {...options}><StaticNavigation data-server-only="yes" /></Hydrate> }`,
@@ -551,7 +757,7 @@ export function App() @{
 			const retained = compiler().transform(inexact, FILE, { environment: 'client' })!;
 			expect(hasStaticImport(retained.code, './StaticNavigation.tsrx')).toBe(true);
 			expect(retained.code).toContain('data-server-only');
-			expect(retained.code).not.toContain('__octanePermanentStatic');
+			expect(retained.code).not.toMatch(/__octanePermanentStatic|__PermanentStaticHydrate/);
 		}
 	});
 
@@ -615,8 +821,9 @@ export function App() @{
 		expect(client.code).toContain('export { StaticShell as PublicStaticShell }');
 	});
 
+	// `export = …` has no ES-module lowering; the compiler rejects it outright
+	// (typescript-runtime-lowering.test.ts), so it cannot retain a declaration.
 	it.each([
-		['a TypeScript export assignment', 'export = StaticShell;'],
 		['a runtime enum initializer', 'export enum RuntimeValue { value = StaticShell() }'],
 		[
 			'a runtime namespace initializer',
@@ -651,7 +858,7 @@ function App() {
 `;
 		const client = compiler().transform(source, FILE, { environment: 'client' })!;
 		expect(client.code).toContain('function StaticShell');
-		expect(client.code).toContain('__octanePermanentStatic');
+		expect(client.code).toContain('__PermanentStaticHydrate');
 	});
 
 	it('erases an inner permanent-static graph from an ordinary split child', () => {
@@ -809,6 +1016,42 @@ export function App(Deferred) @{ <Deferred when={gate}><b>child</b></Deferred> }
 		).toEqual(new Set());
 	});
 
+	it('limits directive bindings that shadow Hydrate to their own arm', () => {
+		// Only the `@default` arm still renders the imported Hydrate.
+		const arm = `
+import { Hydrate as Deferred } from 'octane';
+import { Custom } from './Custom.tsrx';
+export function App(props) @{
+  @switch (props.kind) {
+    @case 'local': {
+      const Deferred = Custom;
+      <Deferred when={gate}><b>local</b></Deferred>
+    }
+    @default: {
+      <Deferred when={gate}><b>imported</b></Deferred>
+    }
+  }
+}
+`;
+		expect(
+			dynamicImports(compiler().transform(arm, FILE, { environment: 'client' })!.code),
+		).toEqual(new Set(['./App.tsrx?octane-hydrate=0']));
+
+		// `@empty` renders without a row, so the loop binding does not reach it.
+		const empty = `
+import { Hydrate as Deferred } from 'octane';
+export function App(props) @{
+  <ul>
+    @for (const Deferred of props.rows) { <li>{Deferred as string}</li> }
+    @empty { <Deferred when={gate}><b>empty</b></Deferred> }
+  </ul>
+}
+`;
+		expect(
+			dynamicImports(compiler().transform(empty, FILE, { environment: 'client' })!.code),
+		).toEqual(new Set(['./App.tsrx?octane-hydrate=0']));
+	});
+
 	it('preserves nested component hooks and ordinary-function receivers in split children', () => {
 		const source = `
 import { Hydrate, useState } from 'octane';
@@ -887,8 +1130,18 @@ export function App() @{
 		const serverCode = compile(source, FILE, { hmr: false, mode: 'server' }).code;
 		expect(hasStaticImport(clientCode, './StaticNavigation.tsrx')).toBe(false);
 		expect(clientCode).not.toContain('StaticNavigation');
-		expect(clientCode).toContain('.host.tsrx-');
-		expect(clientCode).toContain('live tsrx-');
+		// The erased children still own their sheet on the client, under the
+		// server's hash. The block's scope is the boundary's children list: the
+		// server stamps the static section and keeps `.static`, while `.host`
+		// (the container, outside the scope) prunes on both sides; the client
+		// never renders the erased section, so its copy prunes `.static` too —
+		// hydration adopts the server's sheet by hash. The live sibling outside
+		// the boundary carries no hash on either side.
+		expect(serverCode).toContain('/* (unused) .host,*/ .static.tsrx-');
+		expect(serverCode).toContain('static tsrx-');
+		expect(clientCode).toContain('/* (unused) .host, .static { color: red; }*/');
+		expect(clientCode).not.toContain('live tsrx-');
+		expect(serverCode).not.toContain('live tsrx-');
 		expect(hashes(clientCode).size).toBeGreaterThan(0);
 		expect(hashes(clientCode)).toEqual(hashes(serverCode));
 	});
@@ -916,7 +1169,7 @@ export function App() @{
 		},
 		{
 			code: 'OCTANE_HYDRATE_SPLIT_STYLE',
-			source: `import { Hydrate } from 'octane'; export function App() @{ <Hydrate when={gate}><div class="x"><style>.x { color: red; }</style></div></Hydrate> }`,
+			source: `import { Hydrate } from 'octane'; export function App() @{ <div><style>.x { color: red; }</style><p class="x">out</p><Hydrate when={gate}><span class="x">in</span></Hydrate></div> }`,
 		},
 	])('reports unsupported extraction as $code', ({ source, code }) => {
 		let thrown: any = null;
@@ -959,6 +1212,103 @@ export function App() @{
 		expect(() => compiler().transform(source, FILE, { environment: 'client' })).not.toThrow();
 	});
 
+	it('compiles a complete style scope that sits entirely inside a split child', () => {
+		// Plan S8.5: the block and the hosts it stamps are all inside the
+		// boundary, so both compiles keep the authored-position hash.
+		const source = `
+import { Hydrate } from 'octane';
+export function App() @{
+  <Hydrate when={gate}>
+    <div>
+      <style>.x { color: red; }</style>
+      <span class="x">inside</span>
+    </div>
+  </Hydrate>
+}
+`;
+		const hashes = (code: string) => new Set(code.match(/tsrx-[0-9a-z]+/g) ?? []);
+		const instance = compiler();
+		const parent = instance.transform(source, FILE, { environment: 'client' })!;
+		const child = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		const server = instance.transform(source, FILE, { environment: 'server' })!;
+		expect(dynamicImports(parent.code)).toEqual(new Set(['./App.tsrx?octane-hydrate=0']));
+		expect(hashes(child.code).size).toBeGreaterThan(0);
+		expect(hashes(child.code)).toEqual(hashes(server.code));
+		expect(child.code).toContain('.x.tsrx-');
+		expect(server.code).toContain('.x.tsrx-');
+		expect(server.code).toContain('class="x tsrx-');
+	});
+
+	it('rejects a style scope that straddles a split boundary', () => {
+		const source = `
+import { Hydrate } from 'octane';
+export function App() @{
+  <div>
+    <style>.x { color: red; }</style>
+    <p class="x">outside</p>
+    <Hydrate when={gate}>
+      <span class="x">inside</span>
+    </Hydrate>
+  </div>
+}
+`;
+		let thrown: any = null;
+		try {
+			compiler().transform(source, FILE, { environment: 'client' });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({ code: 'OCTANE_HYDRATE_SPLIT_STYLE', filename: '/src/App.tsrx' });
+		expect(thrown.message).toContain('straddle a split Hydrate boundary');
+		expect(thrown.message).toContain('split={false}');
+	});
+
+	it('reports a straddling style in a later component at its authored location', () => {
+		const source = `import { Hydrate } from 'octane';
+export function First() @{ <Hydrate when={true}><span>first</span></Hydrate> }
+export function Second() @{
+  <div>
+    <Hydrate when={true}><span class="x">second</span></Hydrate>
+    <style>.x { color: red; }</style>
+  </div>
+}`;
+		expect(() => compiler().transform(source, FILE, { environment: 'client' })).toThrowError(
+			expect.objectContaining({
+				code: 'OCTANE_HYDRATE_SPLIT_STYLE',
+				filename: '/src/App.tsrx',
+				loc: expect.objectContaining({ line: 6, column: 4 }),
+			}),
+		);
+	});
+
+	it('rejects a style scope that straddles a split boundary through a namespaced host', () => {
+		// A namespaced host is stamped by the style-scope pass. If the
+		// straddle check missed it, a parent-list <style> would extract
+		// while the server still stamped the host — disagreeing class lists.
+		const source = `
+import { Hydrate } from 'octane';
+export function App() @{
+  <div>
+    <style>.x { color: red; }</style>
+    <Hydrate when={gate}>
+      <svg:rect class="x" />
+    </Hydrate>
+  </div>
+}
+`;
+		let thrown: any = null;
+		try {
+			compiler().transform(source, FILE, { environment: 'client' });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({ code: 'OCTANE_HYDRATE_SPLIT_STYLE', filename: '/src/App.tsrx' });
+		expect(thrown.message).toContain('straddle a split Hydrate boundary');
+		expect(thrown.message).toContain('split={false}');
+	});
+
 	it('permits scoped styles under split={false} and inside nested split-child functions', () => {
 		// split={false} keeps children in the owning component, so its style
 		// scope stays whole; a style nested in a function never joined that
@@ -996,4 +1346,266 @@ export function App() @{
 		expect(identifierCallCount(server.code, 'sharedFallback')).toBe(1);
 		expect(identifierCallCount(server.code, 'dynamicOptions')).toBe(1);
 	});
+
+	it('emits a stable strict-independent island template and parent-free activation module', () => {
+		const source = `
+import { Hydrate } from 'octane';
+import { choose } from './actions';
+export function App(props) @{
+  <Hydrate independent when={props.ready}>
+    <button class="choice" onClick={() => choose(props.city)}>{props.city as string}</button>
+    <style>.choice { color: red; }</style>
+  </Hydrate>
+}
+`;
+		const instance = compiler();
+		const client = instance.transform(source, FILE, { environment: 'client' })!;
+		const server = instance.transform(source, FILE, { environment: 'server' })!;
+		const fresh = compiler().transform(source, FILE, { environment: 'client' })!;
+
+		expect(client.independentWidgets).toEqual(server.independentWidgets);
+		expect(client.independentWidgets).toEqual(fresh.independentWidgets);
+		expect(client.independentWidgets).toEqual([
+			expect.objectContaining({
+				version: 1,
+				boundaryId: expect.stringMatching(/^w:[a-f0-9]+$/),
+				moduleId: '/src/App.tsrx',
+				exportName: 'default',
+				request: './App.tsrx?octane-hydrate=0',
+				captureSchema: [{ name: 'props', type: 'json' }],
+				parentDependencies: false,
+			}),
+		]);
+		expect(dynamicImports(client.code)).toEqual(new Set(['./App.tsrx?octane-hydrate=0']));
+		expect(client.code).toContain('__independent');
+		expect(client.code).toContain('__independentLoad');
+		expect(client.code).not.toContain('__data');
+		expect(server.code).toContain('__independent');
+		expect(dynamicImports(server.code)).toEqual(new Set());
+
+		const child = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(child.code).toContain('createIndependentHydrateActivator');
+		expect(child.code).toContain('export default');
+		expect(child.code).toContain('.choice.tsrx-');
+	});
+
+	it('rejects independent ownership that is dynamic, spread-coupled, or split-disabled', () => {
+		for (const [source, code] of [
+			[
+				`import { Hydrate } from 'octane'; export function App(props) @{ <Hydrate independent={props.independent} when={true}><b /></Hydrate> }`,
+				'OCTANE_HYDRATE_INDEPENDENT_LITERAL',
+			],
+			[
+				`import { Hydrate } from 'octane'; export function App(props) @{ <Hydrate independent when={true} {...props}><b /></Hydrate> }`,
+				'OCTANE_HYDRATE_INDEPENDENT_SPREAD',
+			],
+			[
+				`import { Hydrate } from 'octane'; export function App() @{ <Hydrate independent split={false} when={true}><b /></Hydrate> }`,
+				'OCTANE_HYDRATE_INDEPENDENT_SPLIT',
+			],
+		] as const) {
+			let thrown: unknown;
+			try {
+				compiler().transform(source, FILE, { environment: 'client' });
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toMatchObject({ code });
+		}
+	});
+
+	it('rejects parent lifecycle captures but permits callbacks over serializable inputs', () => {
+		const parentOwned = `
+import { Hydrate, useRef } from 'octane';
+export function App() @{
+  const mapRef = useRef(null);
+  <Hydrate independent when={true}><button onClick={() => mapRef.current?.focus()}>focus</button></Hydrate>
+}
+`;
+		let thrown: unknown;
+		try {
+			compiler().transform(parentOwned, FILE, { environment: 'client' });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({ code: 'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE' });
+
+		const serializable = `
+import { Hydrate } from 'octane';
+import { choose } from './actions';
+export function App(props) @{
+  <Hydrate independent when={true}><button onClick={() => choose(props.city)}>{props.city as string}</button></Hydrate>
+}
+`;
+		expect(() => compiler().transform(serializable, FILE, { environment: 'client' })).not.toThrow();
+	});
+
+	it('checks component parameter defaults as owner initializers', () => {
+		const source = (params: string) => `
+import { Hydrate, useRef } from 'octane';
+import { interaction } from 'octane/hydration';
+import { choose } from './actions';
+export function App(${params}) @{
+  <Hydrate independent when={interaction()}><button onClick={() => choose(value)}>Choose</button></Hydrate>
+}
+`;
+		for (const params of ['{ value = useRef(null) }', 'value = new Map()']) {
+			expect(() =>
+				compiler().transform(source(params), FILE, { environment: 'client' }),
+			).toThrowError(expect.objectContaining({ code: 'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE' }));
+		}
+		const result = compiler().transform(source("{ value = 'Allowed' }"), FILE, {
+			environment: 'client',
+		});
+		if (!result || !('independentWidgets' in result))
+			throw new Error('Missing independent widget metadata');
+		expect(result.independentWidgets?.[0]?.captureSchema).toEqual([
+			{ name: 'value', type: 'json' },
+		]);
+	});
+
+	for (const authoring of ['template', 'jsx'] as const) {
+		for (const dev of [false, true]) {
+			for (const environment of ['client', 'server'] as const) {
+				const file = authoring === 'template' ? FILE : FILE.replace('.tsrx', '.tsx');
+				const sourceWithCapture = (setup: string, unrelated: string) => `
+import { Hydrate, useRef, useState } from 'octane';
+import { interaction } from 'octane/hydration';
+import { choose } from './actions';
+export function App(props) ${authoring === 'template' ? '@{' : '{'}
+  ${setup}
+  ${authoring === 'template' ? '' : 'return'} <Hydrate independent when={interaction()}>
+    <button onClick={() => choose(value)}>Choose</button>
+  </Hydrate>${authoring === 'template' ? '' : ';'}
+}
+function Unrelated() { ${unrelated} return null; }
+`;
+				it.each([
+					'let owner; owner = useRef(null); const value = owner;',
+					'let owner; owner = useState(0); const value = { owner };',
+					'let owner; [owner] = useState(0); const value = owner;',
+					"let owner = 'Allowed'; owner = props.parentValue; const value = { owner };",
+					"let owner = 'Allowed'; if (props.enabled) owner = props.parentValue; const value = owner;",
+					"let owner = 'Allowed'; (() => { owner = props.parentValue; })(); const value = owner;",
+					"let owner = 'Allowed'; function change() { owner = props.parentValue; } const value = { owner };",
+					'let owner = 0; owner++; const alias = owner; const value = { alias };',
+				])(
+					`rejects captures through an assigned intermediate binding: %s (${authoring}, dev=${dev}, ${environment})`,
+					(setup) => {
+						expect(() =>
+							createOctaneCompiler({ root: ROOT, hmr: false, dev }).transform(
+								sourceWithCapture(setup, "const owner = 'Unrelated';"),
+								file,
+								{ environment },
+							),
+						).toThrowError(
+							expect.objectContaining({ code: 'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE' }),
+						);
+					},
+				);
+
+				it(`accepts immutable aliases despite intermediate-name writes in other scopes (${authoring}, dev=${dev}, ${environment})`, () => {
+					for (const setup of [
+						"const owner = 'Allowed'; const value = owner;",
+						"let owner = 'Allowed'; const value = { owner };",
+						"const owner = { label: 'Allowed' }; const value = { owner };",
+						"const value = { owner: 'Allowed' }; let owner; owner = useRef(null);",
+						"const owner = 'Allowed'; { let owner; owner = useRef(null); } const value = { owner };",
+						"const owner = 'Allowed'; const change = (owner) => { owner = useRef(null); }; const value = owner;",
+						"const owner = 'Allowed'; try {} catch (owner) { owner = props.parentValue; } const value = owner;",
+					]) {
+						const result = createOctaneCompiler({ root: ROOT, hmr: false, dev }).transform(
+							sourceWithCapture(setup, 'let owner; owner = useRef(null);'),
+							file,
+							{ environment },
+						);
+						if (!result || !('independentWidgets' in result))
+							throw new Error('Missing independent widget metadata');
+						expect(result.independentWidgets).toEqual([
+							expect.objectContaining({ captureSchema: [{ name: 'value', type: 'json' }] }),
+						]);
+					}
+				});
+
+				it(`checks assignments outside each sibling widget separately (${authoring}, dev=${dev}, ${environment})`, () => {
+					const source = `import { Hydrate } from 'octane';
+import { interaction } from 'octane/hydration';
+import { choose } from './actions';
+export function App() ${authoring === 'template' ? '@{' : '{'}
+  let owner = 'Allowed';
+  const value = owner;
+  ${authoring === 'template' ? '' : 'return'} <main>
+    <Hydrate independent when={interaction()}><button onClick={() => { owner = 'Changed'; choose(value); }}>Choose</button></Hydrate>
+    <Hydrate independent when={interaction()}><button onClick={() => choose(value)}>Sibling</button></Hydrate>
+  </main>${authoring === 'template' ? '' : ';'}
+}`;
+					expect(() =>
+						createOctaneCompiler({ root: ROOT, hmr: false, dev }).transform(source, file, {
+							environment,
+						}),
+					).toThrowError(
+						expect.objectContaining({
+							code: 'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE',
+							message: expect.stringContaining('capture `value`'),
+						}),
+					);
+				});
+				it(`accepts serializable captures despite unrelated same-name locals (${authoring}, dev=${dev}, ${environment})`, () => {
+					for (const unrelated of ['const value = useRef(null);', 'let value = 0; value++;']) {
+						for (const setup of [
+							"const value = 'Allowed';",
+							"const data = 'Allowed'; const value = { label: data };",
+							"const owner = useRef(null); const value = { owner: 'Allowed' };",
+							"type Data = { label: string }; const value = { label: 'Allowed' } as Data;",
+							"const { value = 'Allowed' } = props;",
+							"const [value = { label: 'Allowed' }] = props.list;",
+						]) {
+							const result = createOctaneCompiler({ root: ROOT, hmr: false, dev }).transform(
+								sourceWithCapture(setup, unrelated),
+								file,
+								{ environment },
+							);
+							if (!result || !('independentWidgets' in result))
+								throw new Error('Missing independent widget metadata');
+							expect(result.independentWidgets?.[0]?.captureSchema).toEqual([
+								{ name: 'value', type: 'json' },
+							]);
+						}
+					}
+				});
+
+				it(`rejects parent-owned captures despite unrelated same-name data (${authoring}, dev=${dev}, ${environment})`, () => {
+					for (const setup of [
+						'const value = useRef(null);',
+						'const owner = useRef(null); const value = owner;',
+						'const owner = useRef(null); const value = { owner };',
+						'const owner = useRef(null); const value = owner.current;',
+						'const value = useRef(null).current;',
+						'const [owner] = useState(0); const value = owner;',
+						"let value = 'Allowed'; value = 'Changed';",
+						// Pattern defaults and declarations are initializers too.
+						'const { value = useRef(null) } = props;',
+						'const { value = new Map() } = props;',
+						'const [value = useState(0)] = props.list;',
+						'const owner = useRef(null); const { value = owner } = props;',
+						'const { nested: { value = useRef(null) } = {} } = props;',
+						'function value() { return 1; }',
+						'class value {}',
+					]) {
+						expect(() =>
+							createOctaneCompiler({ root: ROOT, hmr: false, dev }).transform(
+								sourceWithCapture(setup, "const value = 'Unrelated';"),
+								file,
+								{ environment },
+							),
+						).toThrowError(
+							expect.objectContaining({ code: 'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE' }),
+						);
+					}
+				});
+			}
+		}
+	}
 });

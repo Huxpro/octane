@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentBody, type OctaneNode } from 'octane';
+import { createContext, useContext, type ComponentBody } from 'octane';
 import {
 	Outlet,
 	RouterProvider,
@@ -61,9 +61,9 @@ function mergeRouteContext(
 	const ownPlugin = resolvedPlugin as DocusaurusPluginIdentifier | undefined;
 	const plugin = parent?.plugin ?? ownPlugin ?? route.plugin;
 	if (plugin === undefined) {
-		throw new Error(`[@octanejs/docusaurus] Route ${String(
-			route.path,
-		)} has no Docusaurus plugin context.`);
+		throw new Error(
+			`[@octanejs/docusaurus] Route ${String(route.path)} has no Docusaurus plugin context.`,
+		);
 	}
 	return {
 		plugin,
@@ -71,7 +71,7 @@ function mergeRouteContext(
 			...parent?.data,
 			...ownData,
 			...(explicitData !== null && typeof explicitData === 'object'
-				? explicitData as Record<string, unknown>
+				? (explicitData as Record<string, unknown>)
 				: {}),
 		},
 	};
@@ -81,12 +81,12 @@ export function DocusaurusRouterProvider(props: {
 	manifest: DocusaurusManifestValue;
 	router: DataRouter;
 }) @{
-	<ManifestContext.Provider value={props.manifest}>
+	<ManifestContext value={props.manifest}>
 		<Head>
 			<DocusaurusSiteMetadata manifest={props.manifest} />
 			<RouterProvider router={props.router} />
 		</Head>
-	</ManifestContext.Provider>
+	</ManifestContext>
 }
 
 export function DocusaurusRouteRenderer(props: {
@@ -103,7 +103,7 @@ export function DocusaurusRouteRenderer(props: {
 	const route = { ...props.route, routes: props.route.children };
 	const Component = props.Component;
 
-	<RouteContext.Provider value={context}>
+	<RouteContext value={context}>
 		<Component
 			{...props.modules}
 			{...props.route.props}
@@ -114,13 +114,15 @@ export function DocusaurusRouteRenderer(props: {
 		>
 			<Outlet />
 		</Component>
-	</RouteContext.Provider>
+	</RouteContext>
 }
 
 export function useDocusaurusManifest(): DocusaurusManifestValue {
 	const manifest = useContext(ManifestContext);
 	if (manifest === null) {
-		throw new Error('[@octanejs/docusaurus] useDocusaurusManifest() requires DocusaurusRouterProvider.');
+		throw new Error(
+			'[@octanejs/docusaurus] useDocusaurusManifest() requires DocusaurusRouterProvider.',
+		);
 	}
 	return manifest;
 }
@@ -128,7 +130,9 @@ export function useDocusaurusManifest(): DocusaurusManifestValue {
 export function useDocusaurusRouteContext(): DocusaurusRouteContextValue {
 	const context = useContext(RouteContext);
 	if (context === null) {
-		throw new Error('[@octanejs/docusaurus] useDocusaurusRouteContext() requires a matched Docusaurus route.');
+		throw new Error(
+			'[@octanejs/docusaurus] useDocusaurusRouteContext() requires a matched Docusaurus route.',
+		);
 	}
 	return context;
 }

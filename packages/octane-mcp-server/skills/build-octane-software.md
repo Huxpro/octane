@@ -30,6 +30,15 @@ details but do not replace these gates.
   the retained state.
 - Use native event semantics. `onInput` is the per-edit event for text controls;
   do not add synthetic `onChange` compatibility or event wrapper allocation.
+- Style with sibling-scoped `<style>` blocks and assigned theme blocks
+  (`const theme = <style>…</style>`, `class={theme.card}`,
+  `<style apply={theme} />`) instead of a CSS-in-JS runtime. A block styles
+  the items beside it and everything below them, never the element that
+  contains it: put it beside the element in a fragment
+  (`<><style>…</style><div>…</div></>`), inside `@{ … }` and directive bodies
+  too. Keep block CSS static and pass runtime values through custom
+  properties. A block inside a control-flow branch ships its CSS whichever
+  branch renders, so keep branch-only rules small.
 - For SSR, avoid client/server data divergence and duplicate fetches. Exercise
   hydration with production-compiled output and preserve abort/error behavior.
 - Treat bundle size and dependency cost as performance. Check for an official
@@ -48,8 +57,18 @@ details but do not replace these gates.
   accessibility state, errors, loading, cleanup, and hydration when used.
 - Include empty, loading, error, repeated-interaction, and large-data cases that
   can expose stale state, duplicate work, or unbounded retention.
+- Typecheck with `tsrx-tsc`: the project's `typecheck` script when it runs
+  `tsrx-tsc`, otherwise `tsrx-tsc --noEmit -p tsconfig.json` from
+  `@tsrx/typescript-plugin`, the script `octane init` scaffolds. Inside the
+  Octane monorepo, use `octane-tsc -p <tsconfig>`. Plain `tsc` cannot read
+  `.tsrx`: it reports `.tsrx` imports as missing modules (TS2307) and checks
+  none of their types.
 - Use a production build for final validation. Measure the important user journey
   before and after performance-sensitive changes under comparable conditions.
+- For streamed interactions, measure input, request dispatch, first content read,
+  first text in the DOM, and its first presented frame separately. Before
+  suppressing a repeated publication, test the same value on a replacement or
+  still-unadopted owner and a changed value while an acknowledgment is pending.
 - Do not claim that code is faster because it is shorter, uses memoization, or
   causes fewer apparent renders. Report measured results and the command or
   procedure that produced them; call inconclusive measurements inconclusive.
@@ -71,6 +90,6 @@ Before handoff, reread the complete diff and try to reject it:
 6. Are accessibility, security, diagnostics, and maintainability at least as
    strong as before?
 
-Fix findings, rerun the relevant checks, and review the final diff again. Report
-validation, measured performance evidence, improvements made during self-review,
+Fix findings, rerun the relevant checks, and review the final diff again. Finish
+with the `octane-doctor` skill. Report validation, measured performance evidence, improvements made during self-review,
 and any residual risk. Never hide an unverified path behind “all tests pass.”

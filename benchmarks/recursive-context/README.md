@@ -22,6 +22,7 @@ benchmarks/recursive-context/
 ├── svelte/           # Vite app, dev :5275 — Svelte 5 createContext + runes
 ├── run.mjs            # Playwright harness — drives all adapters
 ├── work.mjs           # untimed Chromium precise-call-coverage gates for Octane
+├── context-cache-work.mjs # Map-construction gate and observational update timings
 ├── package.json       # umbrella: `pnpm bench`
 └── README.md
 ```
@@ -97,6 +98,9 @@ node benchmarks/bench.mjs recursive-context
 The unified runner also executes `work.mjs` against the already-built Octane
 previews. Run it directly with `pnpm --dir benchmarks/recursive-context
 bench:work` when those two previews are already running.
+Run `pnpm --dir benchmarks/recursive-context bench:cache` for the focused
+context-cache gate. It builds the Octane production fixture and starts its own
+preview on an ephemeral local port; no other preview servers are needed.
 
 Output is a side-by-side table of median / min / p95 millis per op, followed by a
 pairwise ratio block, e.g.:
@@ -148,14 +152,139 @@ Octane dialect timing rows also have order-balanced aliases: the primary
 TSRX→TSX pass is repeated TSX→TSRX, and the two fully-warmed sample sets are
 combined for TSX/TSRX ratio guards.
 
-`work.mjs` observes the emitted production bundles rather than adding source
-probes that could change compiler purity. A jitless Chromium precise-coverage
-pass caps blocks, generic slots, descriptors, keyed survivor work, and teardown
-scopes at their current levels while permitting reductions. Full/all-slot
-aggregates allow a generic slot to become a cheaper specialized slot without
-allowing duplicate dispatch. Every row requires live production-bundle coverage,
-and the root and partial updates must still execute exactly 1024 and 32 `setText`
-calls.
+`work.mjs` observes emitted production bundles rather than adding source probes
+that could change compiler purity. The unified runner first times the normal
+minified builds; then the untimed work pass rebuilds the two Octane fixtures with
+`vite build --minify false` so Chromium can attribute precise calls to named
+functions. Run `bench:work` with both Octane preview servers running; it also
+performs the diagnostic rebuild. A jitless Chromium precise-coverage pass caps
+blocks, generic slots, descriptors, keyed survivor work, and teardown scopes at
+their current levels while permitting reductions. Full/all-slot aggregates
+allow a generic slot to become a cheaper specialized slot without allowing
+duplicate dispatch. Every row requires live production-bundle coverage, and
+root and partial updates must still execute exactly 1024 and 32 `setText` calls.
+
+The TSRX leaf reads two local `createContext` values and no promises. Before
+removing its redundant context-only `useBatch`, the 1024-leaf mount and root
+update each called `useBatch` 3072 times; the 32-leaf partial update and
+remount each called it 94 times. The baseline after that removal was 2048 and
+62 calls, respectively, all
+`useBatch([], warmThunk)` child-plan registrations. Replacing that empty batch
+with `registerWarmPlan(plan, props)` retained 2048 registrations on mount/root
+update and 62 on partial update/remount. The compiler now recognizes that these
+local context reads and providers add no async work to start early, so both
+helpers have zero-call gates for these operations. The JSX twin also stays at
+zero. Authored context reads remain, and `setText` still runs exactly 1024/32
+times for root/partial updates. These counts measure eliminated registration
+work, not end-user latency.
+The normal DOM checks in `run.mjs` verify all 1024 leaf paths, both context
+values, the isolated 32-leaf provider update, and remount identity.
+
+A separate production entry (`warm-plan-control.html`) renders a parent with
+its own promise creation and a same-module async child. Its nonempty batch must
+still start the independent child before the parent suspends. A fresh Chromium
+pass verifies the visible parent/child values and that each resource starts
+exactly once. The fallback warm registration now uses `registerWarmPlan(thunk,
+undefined)`, so the suspending mount/retry requires three direct `useBatch`
+calls (parent twice, child once) and one plan registration on the successful
+parent retry. Parsed production output verifies that the parent
+keeps its direct batch, while the trailing empty batch array disappears.
+
+Other compiler controls cover child-only parents with reassigned props and a
+locally shadowed component name. Their in-body warm closure cannot be replaced
+by a lookup of the attached plan; the registration uses that same closure. A
+parent-only module imports its async child so its one previous `useBatch` import
+and call can disappear altogether: the candidate must emit zero batch imports
+and calls, one `registerWarmPlan` import and call, and no empty batch array.
+The same source compiled in server and universal modes keeps its existing
+empty-batch registration. Standalone work-gate runs may set
+`RECURSIVE_WORK_TARGETS` to JSON target URLs for isolated ephemeral preview
+ports, avoiding stale assets from other worktrees.
+
+Before this change, the parent/child browser fixture called `useBatch` four
+times and `registerWarmPlan` zero times on mount/retry. The three client
+compiler controls (own promise, reassigned props, shadowed name) emitted
+3/2/2 batch call sites, including one empty-array registration each. The
+parent-only module emitted one batch import, one empty-array call site, and no
+plan import. Server and universal output each emitted one empty batch call site
+for that module. These are deterministic source and browser call counts, not a
+measured latency or heap-allocation improvement.
+
+The same work pass also compiles a plain TypeScript custom hook with two reads
+from a directly initialized module context in both client and server modes. Its
+codegen-size gate permits no growth beyond the authored source, preserves both
+`use()` calls, and requires zero generated `useBatch`/`puBatch` imports or calls.
+A separate mixed context/promise hook must still generate one batch call in each
+mode, confirming that the analyzer detects the helper when batching is needed.
+
+The context-cache work pass builds a second production HTML entry in the TSRX
+fixture. It renders 512 keyed consumer components with zero, one, or two
+**distinct** context reads and identical visible DOM. An initialization script
+wraps the browser's native `Map` constructor; the harness resets its counter
+around mount, root-context update, second-context update, keyed reorder, and
+unmount. An explicit `new Map()` verifies the probe. It checks every row's
+text and identity after updates and reversal, including the second provider's
+new value in the two-context case, and checks teardown. The zero-context
+fixture controls for shared root, provider, and keyed-row allocations.
+
+Before the inline single-context cache, mount constructed 6 Maps for the
+zero-context control and 518 Maps each for one- and two-context consumers: 512
+extra Maps in each reader mode. The exact production gates now require zero
+extra Maps for the one-context mode and 512 for the two-context spill. All
+three modes must incur no extra Map construction over the zero-context control
+on subsequent updates, reorder, and teardown. The gate runs from `work.mjs`
+after its precise-coverage pass, and can also run independently via
+`bench:cache`. A fresh, uninstrumented browser realm records 40 batches of
+20 root updates per mode with 12 warmup updates; update times are diagnostics,
+not wall-time pass/fail gates.
+
+The direct dependency ledger also uses compact records instead of a per-consumer
+Map. On the October 21 runtime, that removes 512 additional Maps from both
+reader modes, restoring the 0/512 budgets while keeping provider-local values
+and memo invalidation intact.
+
+The separate cost control runs with:
+
+```bash
+node --expose-gc --min-semi-space-size=256 --max-semi-space-size=256 benchmarks/recursive-context/context-read-cost.mjs
+```
+
+It measures retained
+heap, allocation per update, and update time for 256 consumers reading 1, 2, 16,
+64, or 128 contexts in a minified production bundle. It checks every final
+value and host identity. These happy-dom measurements are observational, not
+browser scores or ratio gates. The compact ledger reduced retained heap by
+about 128/80 bytes per one/two-context reader in local A/B runs; large lists
+trade the Map's compact storage for records (about 2.5 KB more per reader at
+128 contexts). Timing differences on a shared workstation are not a latency
+claim.
 
 Default: 10 warmups + 20 iters. Pass an integer to `bench` to override iters
 (`bench:long` runs 40).
+
+## Warm-cache ancestor work
+
+`pnpm --dir benchmarks/recursive-context bench:warm-adoption` builds a dedicated
+production entry and starts a preview on an ephemeral localhost port. The main
+`bench:work` pass runs the same guard using its existing preview and browser.
+The fixture mounts and updates a chain of ordinary synchronous custom-hook
+`useMemo` values after an unrelated async root has warmed and unmounted. Every
+value and surviving DOM node is checked. A fresh realm with no warming is the
+zero-work control; a pending parent/child resource pair checks the
+live warm-cache path, concurrent starts, final values, and one creation per
+resource through retry.
+
+The untimed runner enables detailed Chromium coverage on unminified production
+output. It finds `adoptWarmEntry`'s parent-property read through the emitted AST
+and uses the narrowest enclosing coverage range to count actual parent steps.
+No probes are inserted into authored components or runtime source. At depths
+32 and 128 (33 and 129 memo values), the baseline performs 1,089 and 16,641
+parent steps on both mount and update after unrelated warming. The guard
+requires zero steps while retaining all 33/129 adoption calls. The pending
+retry must still perform one warm-cache probe and one or two parent steps.
+
+`BENCH_JSON` records operation counts and source/helper hashes. Use `--measure`
+with the standalone runner to record historical implementations without the
+zero-parent-step ceiling. This measures ancestor lookup work, not total render
+cost or end-user latency; compiler and scheduler work outside the helper remains
+covered by the existing recursive-context suites.

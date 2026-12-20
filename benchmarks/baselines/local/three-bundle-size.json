@@ -6,21 +6,21 @@
       "name": "octane-min",
       "ops": {
         "js_raw": {
-          "score": 866967,
-          "median": 866967,
-          "min": 866967,
+          "score": 863038,
+          "median": 863038,
+          "min": 863038,
           "samples": 1
         },
         "js_gzip": {
-          "score": 194117,
-          "median": 194117,
-          "min": 194117,
+          "score": 194575,
+          "median": 194575,
+          "min": 194575,
           "samples": 1
         },
         "js_brotli": {
-          "score": 158974,
-          "median": 158974,
-          "min": 158974,
+          "score": 159664,
+          "median": 159664,
+          "min": 159664,
           "samples": 1
         }
       },
@@ -38,21 +38,21 @@
       "name": "octane-full",
       "ops": {
         "js_raw": {
-          "score": 1147269,
-          "median": 1147269,
-          "min": 1147269,
+          "score": 1143259,
+          "median": 1143259,
+          "min": 1143259,
           "samples": 1
         },
         "js_gzip": {
-          "score": 255905,
-          "median": 255905,
-          "min": 255905,
+          "score": 256334,
+          "median": 256334,
+          "min": 256334,
           "samples": 1
         },
         "js_brotli": {
-          "score": 206689,
-          "median": 206689,
-          "min": 206689,
+          "score": 207255,
+          "median": 207255,
+          "min": 207255,
           "samples": 1
         }
       },

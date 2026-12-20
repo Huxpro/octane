@@ -17,7 +17,7 @@
 // props.children channel.
 import { AlertDialog as AlertDialogPrimitive } from '@octanejs/base-ui/alert-dialog';
 
-import { cn } from '../../../lib/utils';
+import { cn } from 'cn';
 import type { DivProps } from '../../../lib/types';
 import { Button } from './button.tsrx';
 
@@ -44,10 +44,11 @@ export function AlertDialogOverlay({ className, ...props }: Record<string, any>)
 	/>
 }
 
-export function AlertDialogContent({ className, size = 'default', ...props }: Record<
-	string,
-	any
->) @{
+export function AlertDialogContent({
+	className,
+	size = 'default',
+	...props
+}: Record<string, any>) @{
 	<AlertDialogPortal>
 		<AlertDialogOverlay key="overlay" />
 		<AlertDialogPrimitive.Popup
@@ -89,7 +90,7 @@ export function AlertDialogMedia({ className, ...props }: DivProps) @{
 	<div
 		data-slot="alert-dialog-media"
 		className={cn(
-			'mb-2 inline-flex size-10 items-center justify-center rounded-md bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*=\'size-\'])]:size-6',
+			"mb-2 inline-flex size-10 items-center justify-center rounded-md bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
 			className,
 		)}
 		{...props}
@@ -127,13 +128,13 @@ export function AlertDialogAction({
 	<AlertDialogPrimitive.Close
 		data-slot="alert-dialog-action"
 		className={cn(className)}
-		render={<Button variant={variant} size={size} />}
+		render={(buttonProps) => <Button {...buttonProps} variant={variant} size={size} />}
 		{...props}
 	/>
 }
 
-// `render` takes an ELEMENT here, not a function — that is Base UI's render-prop contract, and
-// it is what lets each action keep Close's dismiss behavior while looking like a Button.
+// `render` returns a Button that receives Close's props, which is what lets each action keep
+// Close's dismiss behavior while looking like a Button.
 export function AlertDialogCancel({
 	className,
 	variant = 'outline',
@@ -143,7 +144,7 @@ export function AlertDialogCancel({
 	<AlertDialogPrimitive.Close
 		data-slot="alert-dialog-cancel"
 		className={cn(className)}
-		render={<Button variant={variant} size={size} />}
+		render={(buttonProps) => <Button {...buttonProps} variant={variant} size={size} />}
 		{...props}
 	/>
 }

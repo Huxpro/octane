@@ -26,8 +26,16 @@ export class RenderRoute {
 	layout?: string;
 	before: Middleware[];
 	status?: number;
+	hydrate: RenderRouteHydration;
 	constructor(options: RenderRouteOptions);
 }
+
+/**
+ * `'full'` hydrates the route's component tree. `'islands'` ships only the
+ * independent `<Hydrate>` islands: the shell stays server-rendered HTML and its
+ * JavaScript never loads.
+ */
+export type RenderRouteHydration = 'full' | 'islands';
 
 export class ServerRoute {
 	readonly type: 'server';
@@ -39,7 +47,20 @@ export class ServerRoute {
 	constructor(options: ServerRouteOptions);
 }
 
-export type Route = RenderRoute | ServerRoute;
+/**
+ * Serves an octane/router route tree at `path` and every path below it. See
+ * {@link RouterRouteOptions}.
+ */
+export class RouterRoute {
+	readonly type: 'router';
+	path: string;
+	routes: string;
+	before: Middleware[];
+	readonly hydrate: 'full';
+	constructor(options: RouterRouteOptions);
+}
+
+export type Route = RenderRoute | RouterRoute | ServerRoute;
 
 export interface RouteMatch {
 	route: Route;
@@ -77,6 +98,33 @@ export interface RenderRouteOptions {
 	 * catch-all route so the SSR'd not-found page reports its real status.
 	 */
 	status?: number;
+	/**
+	 * `'islands'` serves an immutable server-rendered shell and activates only its
+	 * independent `<Hydrate>` islands. The build rejects a shell with client work.
+	 * Defaults to `'full'`.
+	 */
+	hydrate?: RenderRouteHydration;
+}
+
+export interface RouterRouteOptions {
+	/**
+	 * The prefix the route tree serves: the route matches it and every path
+	 * below it, and more specific routes win. The tree's own paths are full
+	 * paths, prefix included.
+	 */
+	path: string;
+	/**
+	 * Project-root module ID (e.g. '/src/routes.ts') shared by the server and the
+	 * browser. Its default export is the octane/router route list, or router
+	 * options with `routes`, such as `boundary`, `notFound` and `singleFlight`.
+	 * app-core supplies `history`, `isServer`, `hydrate`, `buildId` and
+	 * `batchLoaders`.
+	 */
+	routes: string;
+	/** Middleware to run before rendering or handling a POST */
+	before?: Middleware[];
+	/** A router route always hydrates fully. */
+	hydrate?: 'full';
 }
 
 export interface ServerRouteOptions {
@@ -97,6 +145,10 @@ export interface ServerRouteOptions {
 // ============================================================================
 
 export interface Context {
+	/** Trusted completed client generation. Browser routing data is not authorization. */
+	readonly clientBuild?: import('./production.js').ClientBuildManifest;
+	/** Production asset identities; development renders retain inline scoped CSS. */
+	readonly clientAssets?: Readonly<Record<string, import('./production.js').ClientAssetEntry>>;
 	/** The incoming Request object */
 	request: Request;
 	/** URL parameters extracted from the route pattern */
@@ -109,6 +161,8 @@ export interface Context {
 	 * renderer inline scripts, hydration data, and the hydrate module script.
 	 */
 	state: Map<string, unknown>;
+	/** Identity established by authorization middleware, never by browser RPC arguments. */
+	viewer?: unknown;
 	/** Request-scoped bindings supplied by the active platform integration. */
 	platform?: unknown;
 	/**
@@ -168,6 +222,11 @@ export function handleServerRoute(
 export function is_rpc_request(pathname: string): boolean;
 
 /** Security policy and execution dependencies for a server-function request. */
+export interface SignalRequestHooks {
+	install: typeof import('octane/server').installSignalOwnerEnvironment;
+	retire: typeof import('octane/server').retireSignalOwnerIdentity;
+}
+
 export interface RpcRequestOptions {
 	resolveFunction: (hash: string) => Function | null | Promise<Function | null>;
 	/**
@@ -177,8 +236,30 @@ export interface RpcRequestOptions {
 	 * mapping, and the middleware chain must not wait on it.
 	 */
 	describeFunction?: (hash: string) => { module: string; export: string } | null;
-	executeServerFunction: (fn: Function, body: string) => Promise<string>;
-	asyncContext: AsyncContext<{ origin?: string; platform?: unknown; context?: Context }>;
+	executeServerFunction: (
+		fn: Function,
+		body: string,
+		context?: import('octane/server').ServerCallContext,
+	) => Promise<string>;
+	streamServerFunction?: (
+		fn: Function,
+		body: string,
+		context: import('octane/server').ServerCallContext,
+		limits?: import('octane/server').ServerResultLimits,
+	) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
+	resultLimits?: import('octane/server').ServerResultLimits;
+	batchServerFunctions?: (
+		...args: Parameters<typeof import('octane/server').executeServerFunctionBatch>
+	) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
+	asyncContext: AsyncContext<{
+		origin?: string;
+		platform?: unknown;
+		context?: Context;
+		serverCallHost?: import('octane/server').ServerCallHost;
+		signalOwner?: import('octane/server').SignalOwner;
+		signalRequestContext?: Context;
+	}>;
+	signalOwners?: SignalRequestHooks;
 	trustProxy?: boolean;
 	middlewares?: Middleware[];
 	allowedOrigins?: readonly string[];
@@ -188,6 +269,21 @@ export interface RpcRequestOptions {
 
 /** Apply Octane's security policy and global middleware to a server function. */
 export function handleRpcRequest(request: Request, options: RpcRequestOptions): Promise<Response>;
+
+/** Shared request boundary for dev, production, and host-managed render routes. */
+export function runServerRequest(
+	storage: RpcRequestOptions['asyncContext'],
+	store: NonNullable<ReturnType<RpcRequestOptions['asyncContext']['getStore']>>,
+	hooks: SignalRequestHooks | undefined,
+	callback: () => Promise<Response>,
+): Promise<Response>;
+
+export function createServerCallHost(
+	parent: Context,
+	options: Pick<RpcRequestOptions, 'asyncContext' | 'middlewares'> & { origin: string },
+): import('octane/server').ServerCallHost;
+
+export function setRequestContextSource(storage: RpcRequestOptions['asyncContext']): void;
 
 /**
  * The `Context` for the in-flight request.
@@ -393,8 +489,17 @@ export interface OctaneConfigOptions {
 	adapter?: OctaneAdapter;
 	/** @experimental Compiler-owned configuration shared by all bundler integrations. */
 	compiler?: {
-		/** Reject unsafe state updates and ref writes in application-owned modules. @default false */
+		/** Assert pure immutable-snapshot renders and reject detectable violations. @default false */
 		strong?: boolean;
+		/**
+		 * What Strong application modules may import from other Octane packages.
+		 * With `require: true` (which needs `strong: true`), an import that reaches
+		 * a module in another package compiling without Strong mode, or an
+		 * `octane/react` boundary, fails the build unless `allow` names its package
+		 * (or `'octane/react'`). Packages declare Strong with `"octane": { "strong": true }`
+		 * or a list of paths in their package.json. @default { require: false, allow: [] }
+		 */
+		strongDependencies?: { require?: boolean; allow?: readonly string[] };
 		renderers?: ExperimentalRendererConfigOptions;
 	};
 	router?: {
@@ -412,6 +517,13 @@ export interface OctaneConfigOptions {
 	 * selects a named export.
 	 */
 	rootBoundary?: RootBoundaryOptions;
+	/**
+	 * Project-root module ID (e.g. '/src/data.ts') whose default export is a
+	 * {@link RouteDataOpener}. Every render route then runs inside the store it
+	 * opens: one per request on the server, seeded into the page once it has
+	 * rendered, and one in the browser, started from that seed.
+	 */
+	data?: string;
 	/** Global middlewares applied to all routes */
 	middlewares?: Middleware[];
 	platform?: {
@@ -420,7 +532,10 @@ export interface OctaneConfigOptions {
 	server?: {
 		/**
 		 * Trust `X-Forwarded-Proto` / `X-Forwarded-Host` when deriving the
-		 * request origin. Enable only behind a trusted reverse proxy.
+		 * request origin: the request URL (`Context.url`) on the built-in Node
+		 * servers and dev servers, and the server-function origin check. Uses the
+		 * first entry of each header and ignores a malformed one. Enable only when
+		 * a trusted proxy overwrites both headers; clients can set them otherwise.
 		 * @default false
 		 */
 		trustProxy?: boolean;
@@ -430,6 +545,8 @@ export interface OctaneConfigOptions {
 			allowedOrigins?: string[];
 			/** Maximum encoded request size in bytes. @default 1048576 */
 			maxBodyBytes?: number;
+			/** Budgets for the opt-in streamed response, separate from request size. */
+			resultLimits?: import('octane/server').ServerResultLimits;
 		};
 		/**
 		 * Production SSR mode: 'streaming' (default) flushes the shell at
@@ -456,6 +573,7 @@ export interface ResolvedOctaneConfig {
 	compiler: {
 		/** @default false */
 		strong: boolean;
+		strongDependencies: { require: boolean; allow: string[] };
 		renderers: ExperimentalResolvedRendererConfig;
 	};
 	router: {
@@ -463,6 +581,7 @@ export interface ResolvedOctaneConfig {
 		preHydrate?: string;
 	};
 	rootBoundary: RootBoundaryOptions;
+	data?: string;
 	/** @default [] */
 	middlewares: Middleware[];
 	platform: {
@@ -477,6 +596,8 @@ export interface ResolvedOctaneConfig {
 			allowedOrigins: string[];
 			/** Maximum encoded request size in bytes. @default 1048576 */
 			maxBodyBytes: number;
+			/** Explicit response-frame, total-byte, and invocation-deadline budgets. */
+			resultLimits?: import('octane/server').ServerResultLimits;
 		};
 		/** @default 'streaming' */
 		render: 'streaming' | 'buffered';
@@ -550,3 +671,32 @@ export interface LoadedOctaneConfig {
 	dependencies: string[];
 	missingDependencies: string[];
 }
+
+/**
+ * The default export of the config's `data` module: open a data store, such as
+ * `octane/data`'s, for a route. On the server `seed` is `null` and `context`
+ * is the request's, once its middleware has run; in the browser `seed` is the
+ * server's `dehydrate()` text, or `null` on a page rendered only there, and
+ * `context` is `null`.
+ */
+export type RouteDataOpener = (seed: string | null, context: Context | null) => RouteDataStore;
+
+/** What app-core needs of a route's data store. `octane/data`'s `DataStore` is one. */
+export interface RouteDataStore {
+	/** Its loaded values, for the browser's store to start from. */
+	dehydrate(): string;
+	/** End it on the server once the response is complete. */
+	retire(): unknown;
+}
+
+/**
+ * Hand the browser `produce()`'s text under `name`, read there with
+ * `readRouteSeed(name)` from `@octanejs/app-core/seeds`. `produce` runs once
+ * the page has finished rendering, and not at all when the render fails; the
+ * text is written as a script just before `</body>`.
+ */
+export function routeSeed(
+	context: Context,
+	name: string,
+	produce: () => string | Promise<string>,
+): void;

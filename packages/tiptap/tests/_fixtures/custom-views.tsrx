@@ -33,9 +33,7 @@ function PanelNodeView(props) @{
 	>
 		<output data-node-theme="true">{theme}</output>
 		<output data-node-label="true">{props.node.attrs.label as string}</output>
-		<output data-node-selected="true">
-			{props.selected ? 'selected' : 'unselected'}
-		</output>
+		<output data-node-selected="true">{props.selected ? 'selected' : 'unselected'}</output>
 		<button
 			type="button"
 			contentEditable={false}
@@ -169,9 +167,7 @@ const initialContent = {
 		{
 			type: 'panelNode',
 			attrs: { label: 'initial' },
-			content: [
-				{ type: 'text', text: 'Editable panel content' },
-			],
+			content: [{ type: 'text', text: 'Editable panel content' }],
 		},
 		{
 			type: 'paragraph',
@@ -179,9 +175,7 @@ const initialContent = {
 				{
 					type: 'text',
 					text: 'Marked text',
-					marks: [
-						{ type: 'badgeMark', attrs: { tone: 'warm' } },
-					],
+					marks: [{ type: 'badgeMark', attrs: { tone: 'warm' } }],
 				},
 				{ type: 'text', text: ' tail' },
 			],
@@ -258,7 +252,7 @@ export function CustomViewsEditor(props) @{
 		props.onRenderer(renderer);
 	};
 
-	<ViewTheme.Provider value={props.theme}>
+	<ViewTheme value={props.theme}>
 		<section data-custom-views-fixture="true">
 			<button type="button" data-create-renderer="true" onClick={createRenderer}>
 				create renderer
@@ -268,5 +262,5 @@ export function CustomViewsEditor(props) @{
 				<EditorContent editor={editor} data-editor-host="custom-views" />
 			}
 		</section>
-	</ViewTheme.Provider>
+	</ViewTheme>
 }

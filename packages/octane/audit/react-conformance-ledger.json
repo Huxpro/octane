@@ -2012,7 +2012,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + adds a client-only attribute (Per :287)",
+          "testName": "does not add a client-only attribute (Per :287)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -2950,19 +2950,19 @@
     },
     {
       "caseId": "react-case-v1:08a1e898b87592733912",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMServerIntegrationNewContext-test.js",
       "title": "should treat Context as Context.Provider",
       "baselines": ["canary", "stable"],
-      "classification": "adaptable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Server integration matrix",
-      "rationale": "React Consumer/class scaffolding is expressed with modern function components and useContext; executable evidence preserves the public provider-scope outcome across client, SSR, streaming, hydration recovery, and production compilation.",
+      "rationale": "Direct Context providers preserve the nested rendered-value outcome across client rendering, buffered and streaming SSR, matching and mismatching hydration, and production compilation. Octane intentionally removes the Context.Provider property, so React's Context.Provider === Context alias identity assertion is a documented divergence.",
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/server-integration-matrix.test.ts",
-          "testName": "supports the React 19 context provider shorthand",
+          "testName": "provides values through the context itself",
           "modes": [
             "client",
             "server-string",
@@ -3134,7 +3134,7 @@
     },
     {
       "caseId": "react-case-v1:09313c24e9a1720e2d44",
-      "status": "planned",
+      "status": "covered",
       "risk": "high",
       "sourceFile": "packages/react-reconciler/src/__tests__/ReactDeferredValue-test.js",
       "title": null,
@@ -3143,7 +3143,19 @@
       "classification": "adaptable",
       "owner": "runtime",
       "workstream": "React reconciler residual audit",
-      "rationale": "Remaining function-component hooks, effects, context, Suspense, transitions, Activity, batching, error recovery, and reconciliation outcomes require exact observable Octane evidence; Fiber-only mechanics will receive case-level non-goal dispositions."
+      "rationale": "Executable public-hook evidence holds an uncommitted root on the suspended initial value, renders the spawned final value as a second attempt, and commits it as soon as it loads; the initial value loading later changes nothing. A transition mount behaves the same.",
+      "evidence": [
+        {
+          "file": "packages/octane/tests/conformance/deferred-value.test.ts",
+          "testName": "if a suspended render spawns a deferred task, we can switch to the deferred task without finishing the original one (no Suspense boundary)",
+          "modes": ["client", "production-compile"]
+        },
+        {
+          "file": "packages/octane/tests/conformance/deferred-value.test.ts",
+          "testName": "a suspended transition mount can switch to the deferred task too (no Suspense boundary)",
+          "modes": ["client", "production-compile"]
+        }
+      ]
     },
     {
       "caseId": "react-case-v1:0947138912e2ec214035",
@@ -8011,19 +8023,19 @@
     },
     {
       "caseId": "react-case-v1:1ab14ead49eed0951de5",
-      "status": "documented",
+      "status": "covered",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMHydrationDiff-test.js",
       "title": "warns when client and server render different attributes",
       "baselines": ["canary", "stable"],
-      "classification": "divergence",
+      "classification": "adaptable",
       "owner": "runtime + SSR + hydration",
       "workstream": "React DOM residual audit",
-      "rationale": "Octane deliberately patches an adopted attribute to the client value after a hydration mismatch; React warns but retains the server attribute. The executable test pins Octane\u2019s final-DOM contract and diagnostic.",
+      "rationale": "As in React 19, an adopted element keeps its server attributes after a hydration mismatch, with a development-only warning. The executable test pins the final DOM and the diagnostic.",
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + patches attributes to the client values (Per :245)",
+          "testName": "keeps the server values of differing attributes and warns (Per :245)",
           "modes": ["server-string", "hydrate-mismatch", "production-compile"]
         }
       ]
@@ -11965,7 +11977,7 @@
     },
     {
       "caseId": "react-case-v1:271d6576d8db741594cb",
-      "status": "planned",
+      "status": "covered",
       "risk": "high",
       "sourceFile": "packages/react-reconciler/src/__tests__/ReactDeferredValue-test.js",
       "title": null,
@@ -11974,7 +11986,14 @@
       "classification": "adaptable",
       "owner": "runtime",
       "workstream": "React reconciler residual audit",
-      "rationale": "Remaining function-component hooks, effects, context, Suspense, transitions, Activity, batching, error recovery, and reconciliation outcomes require exact observable Octane evidence; Fiber-only mechanics will receive case-level non-goal dispositions."
+      "rationale": "Executable public-hook evidence follows the upstream resolution order with no Suspense boundary and asserts the committed DOM: the initial value commits once its sibling loads, then the final value once its own sibling loads. React's pre-warm log entries are not ported.",
+      "evidence": [
+        {
+          "file": "packages/octane/tests/conformance/parallel-transitions.test.ts",
+          "testName": "commits the initial value first when its sibling loads first",
+          "modes": ["client", "production-compile"]
+        }
+      ]
     },
     {
       "caseId": "react-case-v1:2726782de51e6d5dd5a0",
@@ -13801,7 +13820,7 @@
       "rationale": "Executable SSR and hydration evidence verifies emitted ViewTransition annotations and clean client adoption, matching the upstream public outcome.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/view-transition-ssr.test.ts",
+          "file": "packages/octane/tests/view-transition-ssr.test.ts",
           "testName": "emits annotations for view transitions",
           "modes": ["server-string", "hydrate-match", "production-compile"]
         }
@@ -14029,7 +14048,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "keeps the server value + no warning (Per :132)",
+          "testName": "keeps the server text + no warning (Per :132)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -19032,7 +19051,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "component-form \u2194 bare-form reconnects clean since M3 (Per :76)",
+          "testName": "component-form ↔ bare-form reconnects clean (Per :76)",
           "modes": ["hydrate-match"]
         }
       ]
@@ -19167,7 +19186,7 @@
       "rationale": "Executable streaming and hydration evidence verifies stable ViewTransition annotations outside Suspense and clean client adoption, matching the upstream public outcome.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/view-transition-ssr.test.ts",
+          "file": "packages/octane/tests/view-transition-ssr.test.ts",
           "testName": "emits annotations for view transitions outside Suspense",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
@@ -24483,7 +24502,7 @@
       "classification": "adaptable",
       "owner": "runtime",
       "workstream": "React reconciler residual audit",
-      "rationale": "Public-DOM adaptation of the bounded nested fallback wait, compared against ReactDOM 19.2.7 with both Octane compile modes. When the parent resolves at 100ms but nested data stays pending, its content and the inner fallback reveal at 300ms rather than waiting indefinitely. The nested content then observes the new retry window when it resolves.",
+      "rationale": "Public-DOM adaptation of the bounded nested fallback wait, compared against ReactDOM 19.2.7 with both Octane compile modes. When the parent resolves early but nested data stays pending, its content and the inner fallback reveal at the retry deadline (100ms in Octane, 300ms in React). The nested content then observes the new retry window when it resolves.",
       "evidence": [
         {
           "file": "packages/octane/tests/differential/suspense-timing.test.ts",
@@ -25504,7 +25523,7 @@
     },
     {
       "caseId": "react-case-v1:53eda710fc5a1b928d16",
-      "status": "planned",
+      "status": "covered",
       "risk": "high",
       "sourceFile": "packages/react-reconciler/src/__tests__/ReactDeferredValue-test.js",
       "title": null,
@@ -25513,7 +25532,14 @@
       "classification": "adaptable",
       "owner": "runtime",
       "workstream": "React reconciler residual audit",
-      "rationale": "Remaining function-component hooks, effects, context, Suspense, transitions, Activity, batching, error recovery, and reconciliation outcomes require exact observable Octane evidence; Fiber-only mechanics will receive case-level non-goal dispositions."
+      "rationale": "Executable public-hook evidence follows the upstream resolution order with no Suspense boundary and asserts the committed DOM: nothing commits until the final value's sibling loads, then the final value commits without the initial one ever showing. React's pre-warm log entries are not ported.",
+      "evidence": [
+        {
+          "file": "packages/octane/tests/conformance/parallel-transitions.test.ts",
+          "testName": "commits the deferred value when its sibling loads first",
+          "modes": ["client", "production-compile"]
+        }
+      ]
     },
     {
       "caseId": "react-case-v1:54043ad6f6322ea615a1",
@@ -29988,20 +30014,25 @@
     },
     {
       "caseId": "react-case-v1:62597fe0f12c514b11ab",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMFizzServer-test.js",
       "title": "can recover from very deep trees to avoid stack overflow",
       "baselines": ["canary", "stable"],
-      "classification": "portable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Executable public-API tests cover the equivalent Fizz transport, serialization, error, Suspense, or hydration outcome.",
+      "rationale": "React resumes a subtree that overflows the call stack in a fresh task, so it renders arbitrarily deep trees. Octane's server renderer recurses once per nested component and does not resume, so an overflow fails the render with a RangeError that names the nesting depth (catalog error 378) and keeps the original as its cause. A fresh Node process with the default stack renders this case's component-returns-child tree past 1,000 levels, and every nesting shape to at least 850; see docs/differences-from-react.md.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/fizz-streaming.test.ts",
-          "testName": "renders a component tree one thousand levels deep",
-          "modes": ["server-stream", "production-compile"]
+          "file": "packages/octane/tests/ssr-cold-stack-depth.test.ts",
+          "testName": "nests %s (%s) %i levels deep",
+          "modes": ["server-string", "server-stream", "production-compile"]
+        },
+        {
+          "file": "packages/octane/tests/ssr-cold-stack-depth.test.ts",
+          "testName": "reports the depth where %s (%s) exhausts the stack",
+          "modes": ["server-string", "server-stream", "production-compile"]
         }
       ]
     },
@@ -31319,19 +31350,19 @@
     },
     {
       "caseId": "react-case-v1:66b790106a842abbdb9a",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMFizzServer-test.js",
       "title": "should client render a boundary if a lazy component rejects",
       "baselines": ["canary", "stable"],
-      "classification": "adaptable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Octane adapts React's lazy-rejection client recovery to its supported public @try/@catch boundary: rejection replaces the streamed lazy fallback with the catch outcome.",
+      "rationale": "When an authored @catch surrounds a lazy component, Octane intentionally reveals that error arm after a server rejection instead of retaining the pending fallback for client rendering. This distinguishes an error from pending work; plain JSX Suspense retains React-style recovery.",
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/fizz-main-wave4c.test.ts",
-          "testName": "replaces a streamed lazy fallback with the public catch outcome on rejection",
+          "testName": "reveals a streamed lazy error fallback on rejection",
           "modes": ["server-stream", "production-compile"]
         }
       ]
@@ -33106,19 +33137,19 @@
     },
     {
       "caseId": "react-case-v1:6c97b10901765559427f",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMFizzServer-test.js",
       "title": "Errors in boundaries should be sent to the client and reported on client render - Error after flushing",
       "baselines": ["canary", "stable"],
-      "classification": "adaptable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "A rejection after the fallback has streamed publishes the supported catch arm and hydration adopts that streamed error result without replacing its DOM.",
+      "rationale": "An authored @catch handles a rejection after the shell flushes: Octane reveals the error arm, then retries from client data during hydration without reporting the handled server error as recoverable. React instead retains the Suspense fallback and reports the client-render recovery.",
       "evidence": [
         {
           "file": "packages/octane/tests/streaming-ssr.test.ts",
-          "testName": "hydrates a streamed catch arm in place and consumes the superseded client rejection",
+          "testName": "retries a streamed server-caught error from client data",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
       ]
@@ -35534,7 +35565,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + patches an inline style difference (Per :419)",
+          "testName": "keeps the server inline style (Per :419)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -35631,7 +35662,7 @@
       "rationale": "Executable streaming and hydration evidence verifies that one node can carry both ViewTransition enter and exit annotations, matching the upstream public outcome.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/view-transition-ssr.test.ts",
+          "file": "packages/octane/tests/view-transition-ssr.test.ts",
           "testName": "can emit both enter and exit on the same node",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
@@ -35883,7 +35914,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + patches attributes to the client values (Per :245)",
+          "testName": "keeps the server values of differing attributes and warns (Per :245)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -40012,7 +40043,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + removes a server-only attribute (Per :331)",
+          "testName": "does not remove a server-only attribute (Per :331)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -44209,19 +44240,19 @@
     },
     {
       "caseId": "react-case-v1:91d1b844f01d32de2285",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMFizzServer-test.js",
       "title": "using a rejected promise will throw",
       "baselines": ["canary", "stable"],
-      "classification": "adaptable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Replacing the upstream class boundary with Octane's supported @catch surface, a rejected Promise Usable selects the catch arm and streams the rejection message.",
+      "rationale": "A rejected promise still throws, but Octane intentionally handles it in an authored @catch on the server and reveals the error arm instead of retaining the pending fallback for a client render.",
       "evidence": [
         {
           "file": "packages/octane/tests/streaming-ssr.test.ts",
-          "testName": "streams the @catch arm when the promise rejects",
+          "testName": "reveals the error arm when the promise rejects",
           "modes": ["server-stream", "production-compile"]
         }
       ]
@@ -46524,7 +46555,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + patches to the client text (Per ReactDOMHydrationDiff-test.js:119)",
+          "testName": "renders the client text (Per ReactDOMHydrationDiff-test.js:119)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -48150,7 +48181,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "dangerouslySetInnerHTML difference warns and keeps server html (Per :196)",
+          "testName": "keeps the server html of a dangerouslySetInnerHTML difference (Per :196)",
           "modes": ["server-string", "hydrate-mismatch", "production-compile"]
         }
       ]
@@ -48445,11 +48476,11 @@
       "classification": "adaptable",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Distinct hydration mismatch source sites each publish one diagnostic in the same render, rather than collapsing the whole render to one message.",
+      "rationale": "As in React 19, a boundary with several mismatched source sites renders on the client once and reports one recoverable error, rather than one per site.",
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/fizz-readiness-hydration.test.ts",
-          "testName": "publishes one hydration mismatch diagnostic per mismatched source site",
+          "testName": "renders a boundary with several mismatched texts on the client once",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
       ]
@@ -60640,7 +60671,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns for differing text beside an escaped nbsp entity (Per :155)",
+          "testName": "detects differing text beside an escaped nbsp entity (Per :155)",
           "modes": ["hydrate-mismatch", "production-compile"]
         }
       ]
@@ -62853,7 +62884,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/server-integration-matrix.test.ts",
-          "testName": "removes a trailing server sibling after adopting a matching host root",
+          "testName": "leaves a trailing server sibling in the root container after adopting a matching host root",
           "modes": ["hydrate-mismatch", "production-compile"]
         }
       ]
@@ -69366,7 +69397,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "suppressHydrationWarning on an attribute keeps the server value + no warning (Per :144)",
+          "testName": "keeps the server value of an attribute + no warning (Per :144)",
           "modes": ["hydrate-mismatch"]
         }
       ]
@@ -69575,7 +69606,7 @@
       "rationale": "Executable streaming and hydration evidence verifies ViewTransition enter/exit annotations inside Suspense and clean client adoption, matching the upstream public outcome.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/view-transition-ssr.test.ts",
+          "file": "packages/octane/tests/view-transition-ssr.test.ts",
           "testName": "emits enter/exit annotations for view transitions inside Suspense",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
@@ -70263,7 +70294,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/differential/suspense-timing.test.ts",
-          "testName": "keeps a fallback visible when data resolves at 100ms, then reveals at 300ms",
+          "testName": "keeps a fallback visible until its retry window, then reveals ready content",
           "modes": ["client", "production-compile"]
         },
         {
@@ -70426,7 +70457,7 @@
     },
     {
       "caseId": "react-case-v1:e8a46b9b8abb972e6a2b",
-      "status": "planned",
+      "status": "covered",
       "risk": "high",
       "sourceFile": "packages/react-reconciler/src/__tests__/ReactDeferredValue-test.js",
       "title": null,
@@ -70435,7 +70466,14 @@
       "classification": "adaptable",
       "owner": "runtime",
       "workstream": "React reconciler residual audit",
-      "rationale": "Remaining function-component hooks, effects, context, Suspense, transitions, Activity, batching, error recovery, and reconciliation outcomes require exact observable Octane evidence; Fiber-only mechanics will receive case-level non-goal dispositions."
+      "rationale": "Executable public-hook evidence holds an uncommitted root while both values suspend, commits the initial value once it loads, then swaps to the final value when that loads.",
+      "evidence": [
+        {
+          "file": "packages/octane/tests/conformance/deferred-value.test.ts",
+          "testName": "if a suspended render spawns a deferred task that also suspends, we can finish the original task if that one loads first",
+          "modes": ["client", "production-compile"]
+        }
+      ]
     },
     {
       "caseId": "react-case-v1:e8acd2ed27197470e871",
@@ -70792,7 +70830,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "different element type is rebuilt (Per Reconnecting:104)",
+          "testName": "different element type (Per Reconnecting:104)",
           "modes": ["hydrate-match", "hydrate-mismatch", "production-compile"]
         }
       ]
@@ -71188,11 +71226,11 @@
       "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Octane deliberately does not wait for selective server-boundary hydration; matching streamed content that suspends on the client is recovered eagerly with stable visible content.",
+      "rationale": "Octane does not implement React's selective hydration while waiting for incoming server content. The bounded matching-boundary test covers completed server DOM retained until its pending client module can hydrate it, rather than the full upstream selective-hydration sequence.",
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/fizz-readiness-hydration.test.ts",
-          "testName": "eagerly recovers a matching streamed boundary that suspends during hydration",
+          "testName": "retains a matching streamed boundary while its client module loads",
           "modes": ["server-stream", "hydrate-match", "production-compile"]
         }
       ]
@@ -72310,7 +72348,7 @@
       "evidence": [
         {
           "file": "packages/octane/tests/conformance/hydration-mismatch.test.ts",
-          "testName": "warns + patches to the client text (Per ReactDOMHydrationDiff-test.js:119)",
+          "testName": "renders the client text (Per ReactDOMHydrationDiff-test.js:119)",
           "modes": ["server-string", "hydrate-mismatch", "production-compile"]
         }
       ]

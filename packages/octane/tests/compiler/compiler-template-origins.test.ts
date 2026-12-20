@@ -178,7 +178,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 
 		expect(inspected.code).toBe(plain.code);
 		expect(templates).toHaveLength(1);
-		expect(templates[0].html).toBe('<div class="same">same</div>');
+		expect(templates[0].html).toBe('<div class=same>same');
 
 		const secondOpening = source.indexOf('<div', source.indexOf('\n')) + 1;
 		const firstOpening = source.indexOf('<div') + 1;
@@ -187,6 +187,38 @@ describe('compiler template-origin recording (inspect: true)', () => {
 			srcEnd: secondOpening + 'div'.length,
 			ofStart: firstOpening,
 		});
+	});
+
+	it('aliases a repeated binding onto the commit code it shares in production', () => {
+		const source =
+			'export function First(props) @{ <p title={props.value}>a</p> }\n' +
+			'export function Second(props) @{ <em title={props.value}>b</em> }';
+		const second = source.indexOf('\n');
+		const span = (text: string, from: number) => {
+			const start = source.indexOf(text, from);
+			return { start, end: start + text.length };
+		};
+		const firstValue = span('props.value', 0);
+		const secondValue = span('props.value', second);
+		const firstName = span('title', 0);
+		const secondName = span('title', second);
+
+		const options = { hmr: false as const, dev: false };
+		const plain = compile(source, 'repeated-binding.tsrx', options);
+		const inspected = compile(source, 'repeated-binding.tsrx', { ...options, inspect: true });
+		expect(inspected.code).toBe(plain.code);
+		expect(inspected.inspect.aliases).toEqual(
+			expect.arrayContaining([
+				{ srcStart: secondValue.start, srcEnd: secondValue.end, ofStart: firstValue.start },
+				{ srcStart: secondName.start, srcEnd: secondName.end, ofStart: firstName.start },
+			]),
+		);
+
+		// A dev build emits each template's own commit code, so nothing borrows.
+		const dev = compile(source, 'repeated-binding.tsrx', { hmr: false, dev: true, inspect: true });
+		expect(dev.inspect.aliases).not.toContainEqual(
+			expect.objectContaining({ srcStart: secondValue.start }),
+		);
 	});
 
 	it('keeps identical markup separate when its parser namespace differs', () => {
@@ -200,9 +232,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 		});
 
 		expect(
-			(result.inspect.templates as InspectTemplate[]).filter(
-				(template) => template.html === '<a></a>',
-			),
+			(result.inspect.templates as InspectTemplate[]).filter((template) => template.html === '<a>'),
 		).toHaveLength(2);
 	});
 
@@ -230,15 +260,17 @@ describe('compiler template-origin recording (inspect: true)', () => {
 			expect(kinds.has(kind)).toBe(true);
 		}
 
-		const nested = compileInspect().find((template) =>
-			template.html.startsWith('<octane-frag><i>'),
-		)!;
-		const wrapper = nested.ast.parts[0];
-		expect(wrapper.type).toBe('TemplateElement');
-		if (wrapper.type !== 'TemplateElement') throw new Error('expected a template element');
-		expect(wrapper.tag).toBe('octane-frag');
-		expect(wrapper.synthetic).toBe(true);
-		expect(wrapper.children.filter((node) => node.type === 'TemplateElement')).toHaveLength(2);
+		// A multi-root template's roots are its own top-level parts, with no
+		// synthetic wrapper: the runtime adds the one the HTML parser needs.
+		const nested = compileInspect().find((template) => template.html.startsWith('<i>'))!;
+		expect(
+			nested.ast.parts.map((node) =>
+				node.type === 'TemplateElement' ? [node.tag, node.synthetic] : node.type,
+			),
+		).toEqual([
+			['i', false],
+			['b', false],
+		]);
 	});
 
 	it('every origin entry slices cleanly out of both the template HTML and the source', () => {
@@ -281,7 +313,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 					} else {
 						// text: the html side is the (possibly escaped) emission of the
 						// authored JSXText range.
-						expect(gen).toBe(escHtml(src));
+						expect(gen).toBe(src === '  hello\n\t\t\tworld  ' ? '  hello world  ' : escHtml(src));
 						if (gen.length === src.length) expect(gen).toBe(src);
 					}
 				}
@@ -296,12 +328,16 @@ describe('compiler template-origin recording (inspect: true)', () => {
 		const ofKind = (kind: OriginKind) => app.origins.filter((o) => o.kind === kind);
 
 		// Non-void tags get open+close; the void <input> records open only. Note
-		// <rect/> is NOT an HTML void element — its authored self-close emits an
-		// explicit </rect> in the template, hence a tag-close entry.
+		// <rect/> is NOT an HTML void element — its authored self-close records
+		// a tag-close entry. The close tags that end the template
+		// (</rect></svg></div>) are left to the parser, so theirs sit on the
+		// opening names.
 		const opens = ofKind('tag-open').map(bySrc);
 		const closes = ofKind('tag-close').map(bySrc);
 		expect(opens.sort()).toEqual(['div', 'input', 'p', 'rect', 'span', 'svg'].sort());
 		expect(closes.sort()).toEqual(['div', 'p', 'rect', 'span', 'svg'].sort());
+		const onOpening = ofKind('tag-close').filter((o) => app.html[o.start - 1] === '<');
+		expect(onOpening.map(bySrc).sort()).toEqual(['div', 'rect', 'svg']);
 
 		// Every authored attribute has an attr-name entry.
 		const names = ofKind('attr-name').map(bySrc);
@@ -309,7 +345,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 			['class', 'title', 'data-x', 'disabled', 'class', 'viewBox', 'width'].sort(),
 		);
 
-		// Bare boolean attrs record their attr-name ONLY — `disabled=""` bakes an
+		// Bare boolean attrs record their attr-name ONLY — `disabled` bakes an
 		// empty presence value, so exactly the six real values are recorded.
 		const values = ofKind('attr-value').map(bySrc);
 		expect(values.sort()).toEqual(
@@ -347,7 +383,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 			(o) => o.kind === 'text' && app.html.slice(o.start, o.end).includes('hello'),
 		);
 		expect(SOURCE.slice(text.srcStart, text.srcEnd)).toBe('  hello\n\t\t\tworld  ');
-		expect(app.html.slice(text.start, text.end)).toBe('  hello\n\t\t\tworld  ');
+		expect(app.html.slice(text.start, text.end)).toBe('  hello world  ');
 	});
 
 	it('records multi-root component bodies (raw markup, runtime-added wrapper)', () => {
@@ -355,7 +391,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 		// An opaque component destination resolves to raw multi-root markup +
 		// frag flag (parseTemplate adds the wrapper at runtime), so the recorded
 		// html — and therefore the offsets — carry no wrapper.
-		const pair = templates.find((t) => t.html === '<em>a</em><strong>b</strong>')!;
+		const pair = templates.find((t) => t.html === '<em>a</em><strong>b')!;
 		expect(pair).toBeDefined();
 		const slice = (o: Origin) => pair.html.slice(o.start, o.end);
 		const em = pair.origins.find((o) => o.kind === 'tag-open' && slice(o) === 'em');
@@ -371,7 +407,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 		// The branch body is its own planJsx run → its own hoisted template with
 		// its own origin frame (raw multi-root markup + frag flag; the runtime
 		// adds the wrapper, so offsets carry none).
-		const branch = templates.find((t) => t.html === '<em>c</em><strong>d</strong>')!;
+		const branch = templates.find((t) => t.html === '<em>c</em><strong>d')!;
 		expect(branch).toBeDefined();
 		const slice = (o: Origin) => branch.html.slice(o.start, o.end);
 		const em = branch.origins.find((o) => o.kind === 'tag-open' && slice(o) === 'em');
@@ -385,7 +421,7 @@ describe('compiler template-origin recording (inspect: true)', () => {
 		expect(texts.sort()).toEqual(['c', 'd']);
 		// The host template's <!> anchor carries no origin — only real baked
 		// content is recorded.
-		const host = templates.find((t) => t.html === '<section><!></section>')!;
+		const host = templates.find((t) => t.html === '<section><!>')!;
 		expect(host).toBeDefined();
 		const hostSlices = host.origins.map((o) => host.html.slice(o.start, o.end));
 		expect(hostSlices.sort()).toEqual(['section', 'section']);
@@ -400,10 +436,12 @@ describe.each([
 	['client prod', { hmr: false as const }],
 ])('authored-origin fidelity — %s', (_label, options) => {
 	const CLOSE_SOURCE = `export function App() @{
-	<div class="demo">
-		<button onClick={() => {}}>Increment</button>
+	<>
 		<style>.demo { color: red; }</style>
-	</div>
+		<div class="demo">
+			<button onClick={() => {}}>Increment</button>
+		</div>
+	</>
 }
 `;
 
@@ -450,7 +488,7 @@ describe.each([
 		const [template] = templatesOf(CLOSE_SOURCE);
 		// `<button>` has no authored class, so the compiler adds one. Reporting
 		// the opening tag as its origin made a hover on `onClick` resolve to it.
-		expect(template.html).toContain('<button class="tsrx-');
+		expect(template.html).toContain('<button class=tsrx-');
 		for (const origin of template.origins) {
 			const authored = CLOSE_SOURCE.slice(origin.srcStart, origin.srcEnd);
 			expect(authored, `${origin.kind} claims ${JSON.stringify(authored)}`).not.toContain(
@@ -467,9 +505,10 @@ describe.each([
 
 	it('keeps the authored NAME of a bare class while dropping the injected value', () => {
 		const source = `export function App() @{
-	<div class>
+	<>
 		<style>div { color: red; }</style>
-	</div>
+		<div class></div>
+	</>
 }
 `;
 		const [template] = templatesOf(source);
@@ -607,10 +646,12 @@ describe.each([
 
 	it('claims no authored range for the scoped class it injects', () => {
 		const source = `export default function App() @{
-	<div>
-		<button>Go</button>
+	<>
 		<style>div { color: red; }</style>
-	</div>
+		<div>
+			<button>Go</button>
+		</div>
+	</>
 }
 `;
 		const { templates } = inspectServer(source);

@@ -5,17 +5,17 @@ import {
 	useInsertionEffect,
 	useLayoutEffect,
 	useOptimistic,
+	useState,
 	useSyncExternalStore,
 } from 'octane';
 
 export function RootFreshPromiseScene(props) @{
 	const first = use(props.loadFirst(props.input));
 	const second = use(props.loadSecond(props.input, first));
-	useLayoutEffect(() => props.committed(props.input, second), [
-		props.committed,
-		props.input,
-		second,
-	]);
+	useLayoutEffect(
+		() => props.committed(props.input, second),
+		[props.committed, props.input, second],
+	);
 	<fresh-result input={props.input} value={second} />
 }
 
@@ -69,7 +69,7 @@ export function EffectEventCleanupScene(props) @{
 
 export function OptimisticOmittedReducerScene(props) @{
 	const [value, update] = useOptimistic(props.value);
-	if (props.action !== null && value === props.value) update(props.action);
+	props.expose(update);
 	<optimistic-result value={value} />
 }
 
@@ -99,14 +99,18 @@ export function ExternalStoreWithServerScene(props) @{
 
 export function UnkeyedHostIdentityScene(props) {
 	if (props.leading) {
-		return <identity-scene>
-			<leading />
-			<target ref={props.targetRef} />
-		</identity-scene>;
+		return (
+			<identity-scene>
+				<leading />
+				<target ref={props.targetRef} />
+			</identity-scene>
+		);
 	}
-	return <identity-scene>
-		<target ref={props.targetRef} />
-	</identity-scene>;
+	return (
+		<identity-scene>
+			<target ref={props.targetRef} />
+		</identity-scene>
+	);
 }
 
 export function RecursiveMultiRefScene(props) @{
@@ -118,4 +122,35 @@ export function RecursiveMultiRefScene(props) @{
 
 export function WrongOwnerRegionPropScene(props) @{
 	<wrong-owner-region region={props.region} />
+}
+
+// Module-scope helpers that JSX never mounts stay ordinary functions, so they
+// may be `async` or generator functions. The synchronous-body restriction only
+// applies once a function is actually compiled as a component.
+async function loadAsyncLabel() {
+	return 'async-loaded';
+}
+
+const loadArrowLabel = async () => 'arrow-loaded';
+
+function* generatedLabel() {
+	yield 'from-generator';
+}
+
+export function AsyncHelperScene(props) @{
+	const [label, setLabel] = useState('idle');
+	<scene>
+		<async-action
+			value={label}
+			onPress={() => {
+				void loadAsyncLabel().then(setLabel);
+			}}
+		/>
+		<arrow-action
+			onPress={() => {
+				void loadArrowLabel().then(setLabel);
+			}}
+		/>
+		<generator-value value={generatedLabel().next().value} />
+	</scene>
 }

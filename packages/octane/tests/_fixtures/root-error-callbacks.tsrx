@@ -6,13 +6,13 @@ import {
 	Activity,
 	createElement,
 	ErrorBoundary,
-	HYDRATION_RANGE_BOUNDARY,
 	Suspense as CaughtSuspense,
 	use,
 	useEffect,
 	useLayoutEffect,
 	useState,
 } from 'octane';
+import { HYDRATION_RANGE_BOUNDARY } from 'octane/internal/client';
 import type { ComponentBody } from 'octane';
 
 interface CaughtFallbackOptions {
@@ -37,7 +37,9 @@ function caughtRenderText(error: unknown): string {
 export function CaughtRenderFallback(props: { error: unknown } & CaughtFallbackOptions) @{
 	if (props.fallbackError !== undefined) throw props.fallbackError;
 	useLayoutEffect(() => props.onFallbackLayout?.(), [props.onFallbackLayout]);
-	<span data-error-fallback ref={props.fallbackRef}>{caughtRenderText(props.error) as string}</span>
+	<span data-error-fallback ref={props.fallbackRef}>
+		{caughtRenderText(props.error) as string}
+	</span>
 }
 
 function renderCaughtFallback(error: unknown, props: CaughtFallbackOptions) {
@@ -92,7 +94,9 @@ export function ParentDrivenCaughtHost(
 	const [bang, setBang] = useState(props.initiallyThrow);
 	const Boundary = props.boundary;
 	<main>
-		<button data-trigger="boundary-error" onClick={() => setBang(true)}>trigger</button>
+		<button data-trigger="boundary-error" onClick={() => setBang(true)}>
+			trigger
+		</button>
 		<Boundary
 			error={bang ? props.error : null}
 			fallbackRef={props.fallbackRef}
@@ -105,23 +109,23 @@ export function ParentDrivenCaughtHost(
 
 function CaughtHostTail(props: { failed: boolean; error?: Error }) @{
 	if (props.failed && props.error !== undefined) throw props.error;
-	<span>
-		{props.failed ? 'tail:failed' : 'tail:ready'}
-	</span>
+	<span>{props.failed ? 'tail:failed' : 'tail:ready'}</span>
 }
 
 export function LayoutResetCaughtHost(props: { error: Error } & CaughtFallbackOptions) @{
 	const [failed, setFailed] = useState(true);
 	<main>
 		<ErrorBoundary
-			fallback={(error: unknown, reset: () => void) => renderCaughtFallback(error, {
-				fallbackRef: props.fallbackRef,
-				onFallbackLayout: () => {
-					props.onFallbackLayout?.();
-					setFailed(false);
-					reset();
-				},
-			})}
+			fallback={(error: unknown, reset: () => void) =>
+				renderCaughtFallback(error, {
+					fallbackRef: props.fallbackRef,
+					onFallbackLayout: () => {
+						props.onFallbackLayout?.();
+						setFailed(false);
+						reset();
+					},
+				})
+			}
 		>
 			<ParentDrivenThrower error={failed ? props.error : null} />
 		</ErrorBoundary>
@@ -174,6 +178,49 @@ export function HiddenInlineCaughtHost(props: HiddenCaughtProps) @{
 	}
 }
 
+export interface ReparkCaughtActions {
+	wait: () => void;
+	replace: () => void;
+}
+
+interface SuspenseReparkCaughtProps extends CaughtFallbackOptions {
+	api: ReparkCaughtActions;
+	firstError: Error;
+	secondError: Error;
+	initial: Promise<string>;
+	pending: Promise<string>;
+}
+
+function ReparkPendingSibling(props: { promise: Promise<string> }) @{
+	const value = use(props.promise);
+	<span>{('|' + value) as string}</span>
+}
+
+export function SuspenseReparkCaughtHost(props: SuspenseReparkCaughtProps) @{
+	const [second, setSecond] = useState(false);
+	const [promise, setPromise] = useState(props.initial);
+	props.api.wait = () => setPromise(props.pending);
+	props.api.replace = () => setSecond(true);
+	<CaughtSuspense fallback={<span>outer loading</span>}>
+		<main>
+			@if (second) {
+				<DescriptorCaughtParentError
+					error={props.secondError}
+					fallbackRef={props.fallbackRef}
+					onFallbackLayout={props.onFallbackLayout}
+				/>
+			} @else {
+				<DescriptorCaughtParentError
+					error={props.firstError}
+					fallbackRef={props.fallbackRef}
+					onFallbackLayout={props.onFallbackLayout}
+				/>
+			}
+			<ReparkPendingSibling promise={promise} />
+		</main>
+	</CaughtSuspense>
+}
+
 interface InterruptedActivityCaughtProps extends ParentErrorProps {
 	mode: 'hidden' | 'visible';
 	promise: Promise<string> | null;
@@ -181,9 +228,8 @@ interface InterruptedActivityCaughtProps extends ParentErrorProps {
 }
 
 function ActivityCaughtPendingSibling(props: { promise: Promise<string> | null }) @{
-	const value =
-		props.promise === null ? 'initial' : use(props.promise);
-	<span>{'|' + value as string}</span>
+	const value = props.promise === null ? 'initial' : use(props.promise);
+	<span>{('|' + value) as string}</span>
 }
 
 function ActivityCaughtContents(props: InterruptedActivityCaughtProps) @{
@@ -243,9 +289,21 @@ export function UncaughtHost() @{
 // error path (the first root.render() mounts synchronously in Octane) and the
 // hydration render path, both of which must honor onUncaughtError.
 export function MountThrower() @{
-	{
-		throwOnMount() as string;
-	}
+	throwOnMount();
+}
+
+function RenderRecord(props: { record: () => void }) @{
+	props.record();
+	<i />
+}
+
+// Records during render, after content of its own, then throws on mount.
+export function RecordingMountThrower(props: { record: () => void }) @{
+	<section>
+		<b>{'before'}</b>
+		<RenderRecord record={props.record} />
+		<MountThrower />
+	</section>
 }
 
 function throwOnMount(): string {
@@ -308,7 +366,9 @@ export function RefCleanupHost() @{
 // delegation, so a click on freshly rendered content still reaches handlers.
 export function ClickCounter() @{
 	const [n, setN] = useState(0);
-	<button id="counter" onClick={() => setN(n + 1)}>{'n:' + n}</button>
+	<button id="counter" onClick={() => setN(n + 1)}>
+		{'n:' + n}
+	</button>
 }
 
 let bumpEffect: (() => void) | null = null;

@@ -4,8 +4,9 @@
 //
 // THE TOOLTIP TRIGGER USES `render`, WHICH IS THE WHOLE REASON THIS FAMILY IS PORTABLE. Radix wraps
 // the menu button with `<TooltipTrigger asChild>{button}</TooltipTrigger>`; Base UI has no Slot, but
-// `Tooltip.Trigger` accepts a `render` prop taking an element, which is the same composition —
-// `render={button}`. That is a real primitive with a documented prop, not a guess.
+// `Tooltip.Trigger` accepts a `render` function that renders the button with the trigger's props
+// merged in, which is the same composition. That is a real primitive with a documented prop, not a
+// guess.
 //
 // `asChild` IS ABSENT FROM THIS BASE'S OWN PARTS, matching badge, breadcrumb and item. Five of them
 // take it in the radix source — GroupLabel, GroupAction, MenuButton, MenuAction, MenuSubButton — and
@@ -35,7 +36,8 @@ import {
 import { cva, type VariantProps } from 'class-variance-authority';
 import { PanelLeftIcon } from '@octanejs/lucide';
 
-import { cn } from '../../../lib/utils';
+import { mergeProps } from '@octanejs/base-ui/merge-props';
+import { cn } from 'cn';
 import { useIsMobile } from '../../../hooks/use-mobile';
 import { Button } from './button.tsrx';
 import { Input } from './input.tsrx';
@@ -74,12 +76,14 @@ export function useSidebar(): SidebarContextProps {
 	return context;
 }
 
-export function SidebarProvider(props: Props & {
-	defaultOpen?: boolean;
-	open?: boolean;
-	onOpenChange?: (open: boolean) => void;
-	style?: Record<string, string>;
-}) {
+export function SidebarProvider(
+	props: Props & {
+		defaultOpen?: boolean;
+		open?: boolean;
+		onOpenChange?: (open: boolean) => void;
+		style?: Record<string, string>;
+	},
+) {
 	const {
 		defaultOpen = true,
 		open: openProp,
@@ -97,8 +101,7 @@ export function SidebarProvider(props: Props & {
 	const [_open, _setOpen] = useState(defaultOpen);
 	const open = openProp ?? _open;
 	const setOpen = useCallback((value: boolean | ((value: boolean) => boolean)) => {
-		const openState =
-			typeof value === 'function' ? value(open) : value;
+		const openState = typeof value === 'function' ? value(open) : value;
 		if (setOpenProp) {
 			setOpenProp(openState);
 		} else {
@@ -106,8 +109,7 @@ export function SidebarProvider(props: Props & {
 		}
 
 		// This sets the cookie to keep the sidebar state.
-		document.cookie =
-			`${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
+		document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
 	});
 
 	// Helper to toggle the sidebar.
@@ -132,20 +134,18 @@ export function SidebarProvider(props: Props & {
 	// This makes it easier to style the sidebar with Tailwind classes.
 	const state = open ? 'expanded' : 'collapsed';
 
-	const contextValue = useMemo<SidebarContextProps>(
-		() => ({
-			state,
-			open,
-			setOpen,
-			isMobile,
-			openMobile,
-			setOpenMobile,
-			toggleSidebar,
-		}),
-	);
+	const contextValue = useMemo<SidebarContextProps>(() => ({
+		state,
+		open,
+		setOpen,
+		isMobile,
+		openMobile,
+		setOpenMobile,
+		toggleSidebar,
+	}));
 
 	return createElement(
-		SidebarContext.Provider,
+		SidebarContext,
 		{ value: contextValue },
 		createElement(
 			'div',
@@ -167,12 +167,14 @@ export function SidebarProvider(props: Props & {
 	);
 }
 
-export function Sidebar(props: Props & {
-	side?: 'left' | 'right';
-	variant?: 'sidebar' | 'floating' | 'inset';
-	collapsible?: 'offcanvas' | 'icon' | 'none';
-	dir?: string;
-}) {
+export function Sidebar(
+	props: Props & {
+		side?: 'left' | 'right';
+		variant?: 'sidebar' | 'floating' | 'inset';
+		collapsible?: 'offcanvas' | 'icon' | 'none';
+		dir?: string;
+	},
+) {
 	const {
 		side = 'left',
 		variant = 'sidebar',
@@ -273,7 +275,8 @@ export function Sidebar(props: Props & {
 				{
 					'data-sidebar': 'sidebar',
 					'data-slot': 'sidebar-inner',
-					className: 'flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border',
+					className:
+						'flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border',
 				},
 				props.children,
 			),
@@ -281,7 +284,11 @@ export function Sidebar(props: Props & {
 	);
 }
 
-export function SidebarTrigger({ className, onClick, ...props }: Props & {
+export function SidebarTrigger({
+	className,
+	onClick,
+	...props
+}: Props & {
 	onClick?: (event: MouseEvent) => void;
 }) @{
 	const { toggleSidebar } = useSidebar();
@@ -394,7 +401,10 @@ export function SidebarGroup({ className, ...props }: Props) @{
 	/>
 }
 
-export function SidebarGroupLabel({ className, ...props }: Props & {
+export function SidebarGroupLabel({
+	className,
+	...props
+}: Props & {
 	/** Not supported in this base — see the header. Declared so it fails to compile, not silently. */
 	asChild?: never;
 }) @{
@@ -409,7 +419,10 @@ export function SidebarGroupLabel({ className, ...props }: Props & {
 	/>
 }
 
-export function SidebarGroupAction({ className, ...props }: Props & {
+export function SidebarGroupAction({
+	className,
+	...props
+}: Props & {
 	/** Not supported in this base — see the header. Declared so it fails to compile, not silently. */
 	asChild?: never;
 }) @{
@@ -461,7 +474,8 @@ export const sidebarMenuButtonVariants = cva(
 		variants: {
 			variant: {
 				default: 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
-				outline: 'bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_var(--sidebar-accent)]',
+				outline:
+					'bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_var(--sidebar-accent)]',
 			},
 			size: {
 				default: 'h-8 text-sm',
@@ -476,14 +490,16 @@ export const sidebarMenuButtonVariants = cva(
 	},
 );
 
-export function SidebarMenuButton(props: Props & {
-	/** Not supported in this base — see the header. Declared so it fails to compile, not silently. */
-	asChild?: never;
-	isActive?: boolean;
-	tooltip?: string | Record<string, unknown>;
-	variant?: VariantProps<typeof sidebarMenuButtonVariants>['variant'];
-	size?: VariantProps<typeof sidebarMenuButtonVariants>['size'];
-}) {
+export function SidebarMenuButton(
+	props: Props & {
+		/** Not supported in this base — see the header. Declared so it fails to compile, not silently. */
+		asChild?: never;
+		isActive?: boolean;
+		tooltip?: string | Record<string, unknown>;
+		variant?: VariantProps<typeof sidebarMenuButtonVariants>['variant'];
+		size?: VariantProps<typeof sidebarMenuButtonVariants>['size'];
+	},
+) {
 	const {
 		isActive = false,
 		variant = 'default',
@@ -495,30 +511,29 @@ export function SidebarMenuButton(props: Props & {
 	} = props;
 	const { isMobile, state } = useSidebar();
 
-	const button = createElement(
-		'button',
-		{
-			'data-slot': 'sidebar-menu-button',
-			'data-sidebar': 'menu-button',
-			'data-size': size,
-			'data-active': isActive,
-			className: cn(sidebarMenuButtonVariants({ variant, size }), className),
-			...rest,
-		},
-		props.children,
-	);
+	const buttonProps = {
+		'data-slot': 'sidebar-menu-button',
+		'data-sidebar': 'menu-button',
+		'data-size': size,
+		'data-active': isActive,
+		className: cn(sidebarMenuButtonVariants({ variant, size }), className),
+		...rest,
+	};
 
 	if (!tooltip) {
-		return button;
+		return createElement('button', buttonProps, props.children);
 	}
 
-	const tooltipProps =
-		typeof tooltip === 'string' ? { children: tooltip } : tooltip;
+	const tooltipProps = typeof tooltip === 'string' ? { children: tooltip } : tooltip;
 
 	return createElement(
 		Tooltip,
 		{},
-		createElement(TooltipTrigger, { key: 'trigger', render: button }),
+		createElement(TooltipTrigger, {
+			key: 'trigger',
+			render: (triggerProps: Record<string, any>) =>
+				createElement('button', mergeProps(triggerProps, buttonProps), props.children),
+		}),
 		createElement(TooltipContent, {
 			key: 'content',
 			side: 'right',
@@ -529,7 +544,11 @@ export function SidebarMenuButton(props: Props & {
 	);
 }
 
-export function SidebarMenuAction({ className, showOnHover = false, ...props }: Props & {
+export function SidebarMenuAction({
+	className,
+	showOnHover = false,
+	...props
+}: Props & {
 	/** Not supported in this base — see the header. Declared so it fails to compile, not silently. */
 	asChild?: never;
 	showOnHover?: boolean;
@@ -559,7 +578,11 @@ export function SidebarMenuBadge({ className, ...props }: Props) @{
 	/>
 }
 
-export function SidebarMenuSkeleton({ className, showIcon = false, ...props }: Props & {
+export function SidebarMenuSkeleton({
+	className,
+	showIcon = false,
+	...props
+}: Props & {
 	showIcon?: boolean;
 }) @{
 	// Random width between 50 to 90%.

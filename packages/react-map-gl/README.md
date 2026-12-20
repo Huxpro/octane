@@ -5,6 +5,7 @@ Mapbox GL JS bindings for Octane — a port of
 package `react-map-gl/mapbox` re-exports.
 
 ```bash
+npm install @octanejs/react-map-gl mapbox-gl
 pnpm add @octanejs/react-map-gl mapbox-gl
 ```
 
@@ -71,10 +72,9 @@ render nothing, or first render after mount all behave as they do upstream. The
 one difference: a child that stays truthy while never rendering anything gets
 Mapbox's default pin here, where upstream leaves an empty, invisible element.
 
-**Teardown is not synchronous with unmount.** Effect cleanups run on the passive
-drain that follows `root.unmount()`, so `map.remove()` — and with it the WebGL
-context and worker pool — happens one drain later. Do not assume the map's
-resources are released the instant `unmount()` returns.
+**Root teardown releases resources synchronously.** `root.unmount()` drains
+effect cleanups, so `map.remove()` releases the WebGL context and worker pool
+before the call returns.
 
 **Out of scope.** `react-map-gl/mapbox-legacy` (mapbox-gl v1) and
 `@vis.gl/react-maplibre`.
@@ -100,13 +100,14 @@ the disposition of every upstream test file. The short version:
 - upstream's seven component specs need a live Mapbox token and real WebGL under
   puppeteer, so they are ported against a test double — weaker evidence than a
   pristine run, and recorded as such;
-- a differential lane runs six fixtures through this binding and through the
+- a differential lane runs seven fixtures through this binding and through the
   published `@vis.gl/react-mapbox@8.1.2` on React with that same double, which is
   what makes the double trustworthy: the map shell and its overlays,
   `<Source>`/`<Layer>` add-update-remove, in-place popup option edits alongside
   control add and remove, reaching the map by id from outside it to fly the
-  camera, `useControl` called straight from a consumer module, and a marker
-  choosing between the default pin and a custom element.
+  camera, `useControl` called straight from a consumer module, a marker
+  choosing between the default pin and a custom element, and a layer added on
+  top of a layer anchored beneath it.
 
 Not covered: real WebGL, tile loading, pointer interaction, `reuseMaps`,
 external `gl` contexts, and RTL text plugin loading.

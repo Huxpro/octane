@@ -118,6 +118,26 @@ async function flushMicrotasks(count = 8): Promise<void> {
 	for (let index = 0; index < count; index++) await Promise.resolve();
 }
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await flushMicrotasks();
+		await hostTask();
+	}
+	await flushMicrotasks();
+}
+
 function objectRoot(options: UniversalRootOptions<ReturnType<typeof createObjectContainer>> = {}) {
 	const container = createObjectContainer();
 	const root = createUniversalRoot(container, createObjectDriver(), options);
@@ -191,11 +211,11 @@ describe('universal useSyncExternalStore', () => {
 		root.render(Scene, undefined);
 		const host = container.children[0];
 		startTransition(() => store.set(1));
-		await flushMicrotasks();
+		await settle();
 		expect(container.children[0]).toBe(host);
 		expect(host.props.value).toBe(0);
 		startTransition(() => store.set(2));
-		await flushMicrotasks();
+		await settle();
 		expect(container.children[0]).toBe(host);
 		expect(host.props.value).toBe(2);
 		root.unmount();
@@ -528,5 +548,60 @@ describe('universal useSyncExternalStore', () => {
 		expect(lifecycle).toEqual(['subscribe:store', 'unsubscribe:store', 'subscribe:store']);
 		root.unmount();
 		expect(lifecycle.at(-1)).toBe('unsubscribe:store');
+	});
+
+	it('keeps a settled suspense replay when an unrelated store update renders first', async () => {
+		const store = createStore(0);
+		let resolveWait!: (value: string) => void;
+		const wait = new Promise<string>((resolve) => {
+			resolveWait = resolve;
+		});
+		const Scene = defineUniversalComponent('object', () => [
+			universalComponent('object', StableReader, { store }),
+			universalTry(
+				() => universalValue(valuePlan, [use(wait), 0]),
+				() => universalValue(valuePlan, ['pending', 0]),
+			),
+		]);
+		const { container, root } = objectRoot();
+		root.render(Scene, undefined);
+		expect(container.children.map((child) => child.props.value)).toEqual([0, 'pending']);
+
+		// The settled thenable's replay is a microtask queued behind this store
+		// notification's scheduled render. That render only re-executes the
+		// reader's owner, so canceling the replay there would strand the pending
+		// boundary on screen forever.
+		resolveWait('ready');
+		store.set(1);
+		await flushMicrotasks();
+		expect(container.children.map((child) => child.props.value)).toEqual([1, 'ready']);
+		root.unmount();
+	});
+
+	it('keeps a pending suspense replay across an unrelated store update', async () => {
+		const store = createStore(0);
+		let resolveWait!: (value: string) => void;
+		const wait = new Promise<string>((resolve) => {
+			resolveWait = resolve;
+		});
+		const Scene = defineUniversalComponent('object', () => [
+			universalComponent('object', StableReader, { store }),
+			universalTry(
+				() => universalValue(valuePlan, [use(wait), 0]),
+				() => universalValue(valuePlan, ['pending', 0]),
+			),
+		]);
+		const { container, root } = objectRoot();
+		root.render(Scene, undefined);
+		expect(container.children.map((child) => child.props.value)).toEqual([0, 'pending']);
+
+		store.set(1);
+		await flushMicrotasks();
+		expect(container.children.map((child) => child.props.value)).toEqual([1, 'pending']);
+
+		resolveWait('ready');
+		await flushMicrotasks();
+		expect(container.children.map((child) => child.props.value)).toEqual([1, 'ready']);
+		root.unmount();
 	});
 });

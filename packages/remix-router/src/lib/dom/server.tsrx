@@ -1,9 +1,11 @@
+'use strong';
+
 // Static SSR — transcribed from react-router@8.2.0 lib/dom/server.tsx onto
 // octane: StaticRouter (a Router that may not navigate), StaticRouterProvider
 // (renders a static data router + the __staticRouterHydrationData script),
 // and createStaticRouter (a stateless DataRouter over a StaticHandlerContext).
 // Render through `octane/server` (renderToString / renderToPipeableStream).
-import type { OctaneNode } from 'octane';
+import { trustHTML, type OctaneNode } from 'octane';
 import type { Location, Path, To } from '../router/history.ts';
 import { Action as NavigationType, createPath, invariant, parsePath } from '../router/history.ts';
 import { IDLE_BLOCKER, IDLE_FETCHER, IDLE_NAVIGATION } from '../router/router.ts';
@@ -105,10 +107,10 @@ export function StaticRouterProvider(props: StaticRouterProviderProps) @{
 	const { state } = dataRouterContext.router;
 
 	<>
-		<DataRouterContext.Provider value={dataRouterContext}>
-			<DataRouterStateContext.Provider value={state}>
-				<FetchersContext.Provider value={fetchersContext}>
-					<ViewTransitionContext.Provider value={{ isTransitioning: false }}>
+		<DataRouterContext value={dataRouterContext}>
+			<DataRouterStateContext value={state}>
+				<FetchersContext value={fetchersContext}>
+					<ViewTransitionContext value={{ isTransitioning: false }}>
 						<Router
 							basename={dataRouterContext.basename}
 							location={state.location}
@@ -125,16 +127,12 @@ export function StaticRouterProvider(props: StaticRouterProviderProps) @{
 								isStatic={true}
 							/>
 						</Router>
-					</ViewTransitionContext.Provider>
-				</FetchersContext.Provider>
-			</DataRouterStateContext.Provider>
-		</DataRouterContext.Provider>
+					</ViewTransitionContext>
+				</FetchersContext>
+			</DataRouterStateContext>
+		</DataRouterContext>
 		@if (hydrateScript !== '') {
-			<script
-				suppressHydrationWarning
-				nonce={nonce}
-				dangerouslySetInnerHTML={{ __html: hydrateScript }}
-			/>
+			<script nonce={nonce} dangerouslySetInnerHTML={trustHTML(hydrateScript)} />
 		}
 	</>
 }
@@ -173,28 +171,37 @@ function getStatelessNavigator() {
 		createHref,
 		encodeLocation,
 		push(to: To) {
-			throw new Error(`You cannot use navigator.push() on the server because it is a stateless ` +
-				`environment. This error was probably triggered when you did a ` +
-				`\`navigate(${JSON.stringify(to)})\` somewhere in your app.`);
+			throw new Error(
+				`You cannot use navigator.push() on the server because it is a stateless ` +
+					`environment. This error was probably triggered when you did a ` +
+					`\`navigate(${JSON.stringify(to)})\` somewhere in your app.`,
+			);
 		},
 		replace(to: To) {
-			throw new Error(`You cannot use navigator.replace() on the server because it is a stateless ` +
-				`environment. This error was probably triggered when you did a ` +
-				`\`navigate(${JSON.stringify(to)}, { replace: true })\` somewhere ` +
-				`in your app.`);
+			throw new Error(
+				`You cannot use navigator.replace() on the server because it is a stateless ` +
+					`environment. This error was probably triggered when you did a ` +
+					`\`navigate(${JSON.stringify(to)}, { replace: true })\` somewhere ` +
+					`in your app.`,
+			);
 		},
 		go(delta: number) {
-			throw new Error(`You cannot use navigator.go() on the server because it is a stateless ` +
-				`environment. This error was probably triggered when you did a ` +
-				`\`navigate(${delta})\` somewhere in your app.`);
+			throw new Error(
+				`You cannot use navigator.go() on the server because it is a stateless ` +
+					`environment. This error was probably triggered when you did a ` +
+					`\`navigate(${delta})\` somewhere in your app.`,
+			);
 		},
 		back() {
-			throw new Error(`You cannot use navigator.back() on the server because it is a stateless ` +
-				`environment.`);
+			throw new Error(
+				`You cannot use navigator.back() on the server because it is a stateless ` + `environment.`,
+			);
 		},
 		forward() {
-			throw new Error(`You cannot use navigator.forward() on the server because it is a stateless ` +
-				`environment.`);
+			throw new Error(
+				`You cannot use navigator.forward() on the server because it is a stateless ` +
+					`environment.`,
+			);
 		},
 	};
 }
@@ -317,8 +324,7 @@ function createHref(to: To) {
 }
 
 function encodeLocation(to: To): Path {
-	let href =
-		typeof to === 'string' ? to : createPath(to);
+	let href = typeof to === 'string' ? to : createPath(to);
 	// Treating this as a full URL will strip any trailing spaces so we need to
 	// pre-encode them since they might be part of a matching splat param from
 	// an ancestor route

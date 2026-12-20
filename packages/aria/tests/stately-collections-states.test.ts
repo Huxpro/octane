@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compile } from 'octane/compiler';
+import { compile, compileToVolarMappings } from 'octane/compiler';
 import { act, mount } from '../../octane/tests/_helpers';
 import {
 	ListHarness,
@@ -250,10 +250,15 @@ describe('@octanejs/aria/stately — useComboBoxState', () => {
 });
 
 describe('@octanejs/aria/stately — useNumberFieldState', () => {
-	it('compiles the published number-field hook with Strong render-purity checks enabled', () => {
+	it('keeps the published compatibility hook free of Strong render-purity violations', () => {
 		const filename = resolve(__dirname, '../src/stately/numberfield/useNumberFieldState.ts');
+		const source = readFileSync(filename, 'utf8');
 
-		expect(() => compile(readFileSync(filename, 'utf8'), filename, { strong: true })).not.toThrow();
+		expect(() => compile(source, filename)).not.toThrow();
+		// Its upstream memo hooks remain valid in Strong mode; still catch
+		// any return of the render-time state update fixed by linked state.
+		const { diagnostics } = compileToVolarMappings(source, filename, { strong: true });
+		expect(diagnostics).toEqual([]);
 	});
 
 	it('preserves unfinished controlled edits when equivalent formatting options are recreated', async () => {
@@ -343,6 +348,7 @@ describe('@octanejs/aria/stately — useNumberFieldState', () => {
 		r.update(ControlledNumberFieldHarness, { ...props, value: 2500.25 });
 		expect(text(r, 'input')).toBe('in:2,500.25');
 		expect(text(r, 'number')).toBe('n:2500.25');
+		expect(text(r, 'default')).toBe('1234.5');
 		r.unmount();
 	});
 

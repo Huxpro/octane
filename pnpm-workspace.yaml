@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - scripts/react-parity/fixtures/*
+  - scripts/octane-tsc
   - benchmarks/news
   - benchmarks/news/*
   - benchmarks/js-framework
@@ -11,6 +12,8 @@ packages:
   - benchmarks/spa-navigation/*
   - benchmarks/signal-favoring
   - benchmarks/signal-favoring/*
+  - benchmarks/data-store-comparison
+  - benchmarks/scoped-signals
   - benchmarks/dbmon
   - benchmarks/dbmon/*
   - benchmarks/effectful-list
@@ -32,14 +35,18 @@ packages:
   - benchmarks/ssr-workerd/*
   - benchmarks/codegen-size
   - benchmarks/lynx-render
+  - benchmarks/lynx-list
   - benchmarks/lynx-table
   - benchmarks/lynx-touch-frame
   - benchmarks/bundle-size
+  - benchmarks/bundle-size/apps/app-shell/*
   - benchmarks/three
   - benchmarks/async-waterfall
   - benchmarks/async-waterfall/*
   - benchmarks/async-composition
   - benchmarks/async-composition/*
+  - benchmarks/router-data
+  - benchmarks/router-data/*
   - benchmarks/todomvc
   - benchmarks/todomvc/*
   - benchmarks/weather-app
@@ -50,6 +57,8 @@ packages:
   - benchmarks/streamdown-hosted/*
   - benchmarks/svg-dashboard
   - benchmarks/svg-dashboard/*
+  - benchmarks/uibench
+  - benchmarks/uibench/*
   - benchmarks/tauri-shell
   - benchmarks/tauri-shell/*
   - benchmarks/tanstack-start
@@ -66,6 +75,8 @@ allowBuilds:
   '@swc/core': true
   esbuild: true
   playwright: true
+  # The Vite integration lane explicitly installs its independently pinned WebKit.
+  playwright-webkit: false
   # Jest's resolver ships a native binary selected by its install script.
   unrs-resolver: true
   # Miniflare's local Cloudflare runtime binary; required by the adapter's
@@ -94,9 +105,8 @@ allowBuilds:
   keccak: false
   utf-8-validate: false
   bun: true
-
-# Variables
-esrap_common: &esrap_common ^2.3.2
+  # Inferno's postinstall only prints OpenCollective funding information.
+  inferno: false
 
 overrides:
   # Browser parity tooling and its transitive consumers must share one runner
@@ -105,16 +115,12 @@ overrides:
   playwright: ^1.61.1
   # esrap <2.3.2 printed `declare` on every bodyless function, corrupting the
   # virtual TSX for plain overload signatures (TS2384). See issue #736.
-  esrap: ^2.3.2
-  # Solid 2.0 SSR alignment: vite-plugin-solid@3.0.0-next.5 pulls an older
-  # beta preset transitively. Keep the transform on the beta.20 line required
-  # by @tsrx/solid so generated SSR helpers match the installed runtime.
-  babel-preset-solid: '2.0.0-beta.20'
-  babel-plugin-jsx-dom-expressions: '0.50.0-next.14'
+  # @tsrx/core >= 0.6 requires esrap ^2.4.0.
+  esrap: ^2.4.2
   # INTERIM: @tanstack/devtools (the Solid UI core reused by
   # @octanejs/tanstack-devtools) targets Solid 1.x and imports `solid-js/web`,
   # which Solid 2.0-beta removed (web renderer moved to @solidjs/web). The
-  # workspace otherwise pins Solid 2.0-beta for @tsrx/solid, so isolate the
+  # workspace otherwise pins Solid 2.0 for @tsrx/solid, so isolate the
   # devtools island — and every Solid package it shares an owner with — on a
   # single Solid 1.x copy. Remove once @tanstack/devtools ships a Solid-2 build.
   '@tanstack/devtools>solid-js': '1.9.14'
@@ -131,6 +137,12 @@ packageExtensions:
   '@lynx-js/rspeedy@0.16.0':
     peerDependencies:
       '@rspack/core': 2.1.3
+  # vaul's declarations import 'react' but list no @types/react, so without a
+  # peer they resolve whichever @types/react pnpm hoists, which can be 18.x after
+  # an incremental install. As a peer it is linked from the installing package.
+  vaul@1.1.2:
+    peerDependencies:
+      '@types/react': '*'
 
 catalogs:
   # Immer 11's published Iterator global conflicts with TypeScript's ESNext
@@ -166,7 +178,19 @@ catalogs:
     '@rsbuild/core': 2.2.3
     '@rspack/core': 2.2.2
     typescript: 5.9.3
+  # The repository's only TypeScript 7: octane-tsc, the local tools on its
+  # `typescript/unstable/*` API, and the native pristine type lanes. It is a 7.1
+  # nightly because only those type-check `.tsrx` through `--runExternalCode`
+  # and @tsrx/content-mapper. The alias lets a package keep the classic
+  # `typescript` (default catalog) beside it; its root export has no classic
+  # compiler API. Later nightlies (through 7.1.0-dev.20261004.1) report false
+  # TS7031 errors for a `{ … } = {}` parameter default
+  # (microsoft/TypeScript#64431); move on once a nightly includes the fix
+  # (microsoft/TypeScript#64440).
+  native:
+    typescript-native: npm:typescript@7.1.0-dev.20260921.1
   default:
+    babel-plugin-inferno: 6.8.5
     '@react-rxjs/core': 0.10.8
     '@react-rxjs/utils': 0.9.7
     '@rx-state/core': 0.1.4
@@ -182,7 +206,7 @@ catalogs:
     dexie: 4.4.4
     fake-indexeddb: 6.2.5
     viem: 2.55.10
-    wagmi: 3.7.4
+    wagmi: 3.7.7
     '@graphql-typed-document-node/core': ^3.2.0
     '@inertiajs/core': 3.6.1
     '@inertiajs/react': 3.6.1
@@ -191,19 +215,19 @@ catalogs:
     '@babel/core': 7.29.7
     '@rolldown/plugin-babel': 0.2.3
     babel-plugin-react-compiler: 1.0.0
-    '@changesets/changelog-github': ^0.7.0
-    '@changesets/changelog-git': ^0.2.1
-    '@changesets/cli': ^2.31.1
+    '@changesets/changelog-git': ^1.0.0
+    '@changesets/cli': ^3.0.3
+    '@changesets/get-release-plan': ^5.0.2
     '@floating-ui/dom': ^1.8.0
     '@floating-ui/react': 0.27.19
     '@floating-ui/utils': ^0.2.12
     '@formisch/react': 1.0.0-rc.0
-    '@tanstack/form-core': 1.33.2
-    '@tanstack/react-form': 1.33.2
+    '@tanstack/form-core': 1.33.5
+    '@tanstack/react-form': 1.33.5
     'aria-hidden': ^1.2.6
     'chrome-launcher': 1.2.1
     'tabbable': ^6.5.0
-    '@lexical/code': 0.46.0
+    '@lexical/code': 0.51.0
     '@jridgewell/remapping': ^2.3.5
     '@jridgewell/trace-mapping': ^0.3.31
     '@mdx-js/mdx': ^3.1.1
@@ -219,56 +243,58 @@ catalogs:
     'remark-frontmatter': ^5.0.0
     'remark-gfm': ^4.0.1
     'remark-mdx-frontmatter': ^5.2.0
-    '@lexical/devtools-core': 0.46.0
-    '@lexical/dragon': 0.46.0
-    '@lexical/extension': 0.46.0
-    '@lexical/hashtag': 0.46.0
-    '@lexical/history': 0.46.0
-    '@lexical/internal': 0.46.0
-    '@lexical/link': 0.46.0
-    '@lexical/list': 0.46.0
-    '@lexical/mark': 0.46.0
-    '@lexical/markdown': 0.46.0
-    '@lexical/overflow': 0.46.0
-    '@lexical/plain-text': 0.46.0
-    '@lexical/react': 0.46.0
-    '@lexical/rich-text': 0.46.0
-    '@lexical/selection': 0.46.0
-    '@lexical/table': 0.46.0
-    '@lexical/text': 0.46.0
-    '@lexical/utils': 0.46.0
-    '@lexical/yjs': 0.46.0
+    '@lexical/a11y': 0.51.0
+    '@lexical/devtools-core': 0.51.0
+    '@lexical/dragon': 0.51.0
+    '@lexical/extension': 0.51.0
+    '@lexical/hashtag': 0.51.0
+    '@lexical/history': 0.51.0
+    '@lexical/internal': 0.51.0
+    '@lexical/link': 0.51.0
+    '@lexical/list': 0.51.0
+    '@lexical/mark': 0.51.0
+    '@lexical/markdown': 0.51.0
+    '@lexical/overflow': 0.51.0
+    '@lexical/plain-text': 0.51.0
+    '@lexical/react': 0.51.0
+    '@lexical/rich-text': 0.51.0
+    '@lexical/selection': 0.51.0
+    '@lexical/table': 0.51.0
+    '@lexical/text': 0.51.0
+    '@lexical/utils': 0.51.0
+    '@lexical/yjs': 0.51.0
     '@tiptap/core': 3.28.0
-    '@tiptap/extension-bubble-menu': 3.28.0
-    '@tiptap/extension-floating-menu': 3.28.0
     '@tiptap/pm': 3.28.0
     '@tiptap/react': 3.28.0
     '@tiptap/starter-kit': 3.28.0
     '@playwright/test': ^1.61.1
-    '@ripple-ts/adapter': ^0.3.125
-    '@ripple-ts/vite-plugin': ^0.3.125
-    '@solidjs/web': '2.0.0-beta.20'
+    '@storybook/react-vite': 10.6.1
+    '@portabletext/react': 8.0.1
+    '@portabletext/toolkit': 6.0.0
+    '@portabletext/types': 4.0.2
+    '@sanity/icons': 5.2.1
+    '@sanity/logos': 2.2.5
+    '@sanity/client': 7.26.2
+    '@sanity/core-loader': 2.2.1
+    '@sanity/react-loader': 2.2.1
+    '@ripple-ts/adapter': ^0.5.9
+    '@ripple-ts/vite-plugin': ^0.5.9
+    '@solidjs/web': '2.0.0'
     '@stylexjs/babel-plugin': '0.19.0'
     '@stylexjs/stylex': '0.19.0'
-    '@tanstack/ai': 0.41.0
-    '@tanstack/ai-client': 0.21.0
-    '@tanstack/ai-react': 0.17.0
-    '@tanstack/devtools': 0.12.5
+    '@tanstack/devtools': 0.14.2
     '@tanstack/devtools-event-bus': 0.4.2
     '@tanstack/devtools-event-client': 0.5.0
-    '@tanstack/history': 1.162.0
-    '@tanstack/query-core': ^5.101.3
-    '@tanstack/react-query': ^5.101.3
-    '@tanstack/react-router': 1.170.18
-    '@tanstack/react-store': ^0.11.0
-    '@tanstack/react-table': 8.21.3
+    '@tanstack/history': 1.162.4
+    '@tanstack/query-core': ^5.102.8
+    '@tanstack/react-query': ^5.102.8
+    '@tanstack/react-router': 1.170.41
     '@tanstack/react-virtual': 3.14.5
-    '@tanstack/router-core': 1.171.15
+    '@tanstack/router-core': 1.171.34
     '@tanstack/store': ^0.9.3
-    '@tanstack/table-core': 8.21.3
     '@tanstack/virtual-core': 3.17.3
-    '@wagmi/connectors': 8.0.25
-    '@wagmi/core': 3.6.4
+    '@wagmi/connectors': 8.2.0
+    '@wagmi/core': 3.6.5
     '@tauri-apps/api': 2.11.1
     '@tauri-apps/cli': 2.11.4
     electron: 43.2.0
@@ -279,14 +305,15 @@ catalogs:
     '@vitest/coverage-v8': 4.1.10
     '@volar/language-core': 2.4.28
     '@volar/typescript': 2.4.28
-    '@tsrx/core': ^0.1.61
-    '@tsrx/prettier-plugin': ^0.3.126
-    '@tsrx/typescript-plugin': ^0.3.126
-    '@tsrx/ripple': ^0.1.62
-    '@tsrx/react': ^0.2.61
-    '@tsrx/solid': ^0.1.61
-    '@tsrx/vite-plugin-react': ^0.0.94
-    '@tsrx/vite-plugin-solid': ^0.0.91
+    '@tsrx/content-mapper': 0.1.6
+    '@tsrx/core': ^0.13.3
+    '@tsrx/prettier-plugin': ^0.7.22
+    '@tsrx/typescript-plugin': ^0.7.22
+    '@tsrx/ripple': ^0.2.11
+    '@tsrx/react': ^0.5.18
+    '@tsrx/solid': ^0.4.18
+    '@tsrx/vite-plugin-react': ^0.0.139
+    '@tsrx/vite-plugin-solid': ^0.0.136
     '@types/babel__core': 7.20.5
     '@types/d3-array': 3.0.3
     '@types/d3-chord': ^1.0.14
@@ -331,23 +358,27 @@ catalogs:
     '@visx/zoom': 4.0.0
     '@use-gesture/react': 10.3.1
     '@use-gesture/core': 10.3.1
-    devalue: ^5.8.2
+    devalue: ^6.0.3
     es-module-lexer: ^1.7.0
     esbuild: ^0.28.1
-    esrap: ^2.3.2
-    oxc-tsrx: 0.5.0
+    esrap: ^2.4.2
+    '@tsrx/oxc': 0.24.0
     sucrase: ^3.35.1
     graphql: ^16.14.2
     gsap: 3.15.0
     '@gsap/react': 2.1.2
     happy-dom: ^20.11.0
+    inferno: 9.1.0
+    inferno-create-element: 9.1.0
+    inferno-hydrate: 9.1.0
+    inferno-server: 9.1.0
     html-parse-stringify: ^3.0.1
     i18next: 26.3.6
     jsdom: ^30.0.1
-    jotai: ^2.20.2
+    jotai: ^3.0.0
     mobx: 6.16.1
     monaco-editor: 0.55.1
-    lexical: 0.46.0
+    lexical: 0.51.0
     lighthouse: 13.4.1
     lucide-react: 1.24.0
     # Pinned to the release @vis.gl/react-mapbox 8.1.2 develops and tests
@@ -362,41 +393,54 @@ catalogs:
     motion: ^12.42.2
     motion-dom: ^12.0.0
     miniflare: 4.20260714.0
+    # Depends on exactly the miniflare above, so both share one workerd binary.
+    wrangler: 4.112.0
     nuqs: 2.9.1
     '@standard-schema/spec': 1.1.0
     playwright: ^1.61.1
     picocolors: ^1.1.1
     '@clack/prompts': ^1.7.0
-    prettier: ^3.9.6
+    prettier: ^3.9.9
+    '@xyflow/system': 0.0.79
+    '@xyflow/react': 12.11.2
     preact: ^10.29.8
     preact-render-to-string: ^6.7.0
     proxy-compare: ^3.0.1
     prettier-plugin-svelte: ^4.1.1
     '@base-ui/react': ^1.6.0
-    '@internationalized/date': ^3.12.2
+    '@blocknote/core': 0.53.0
+    '@blocknote/react': 0.53.0
+    '@measured/puck': 0.20.2
+    '@internationalized/date': ^3.12.3
     '@internationalized/number': ^3.6.7
-    '@internationalized/string': ^3.2.9
+    '@internationalized/string': ^3.2.10
     '@dnd-kit/abstract': 0.5.0
+    '@dnd-kit/accessibility': 3.1.1
     '@dnd-kit/collision': 0.5.0
+    '@dnd-kit/core': 6.3.1
     '@dnd-kit/dom': 0.5.0
+    '@dnd-kit/geometry': 0.5.0
     '@dnd-kit/helpers': 0.5.0
+    '@dnd-kit/modifiers': 9.0.0
     '@dnd-kit/react': 0.5.0
+    '@dnd-kit/sortable': 10.0.0
     '@dnd-kit/state': 0.5.0
+    '@dnd-kit/utilities': 3.2.2
     radix-ui: ^1.6.4
     '@reduxjs/toolkit': ^2.12.0
     '@rsbuild/core': ^2.1.6
     '@rspack/core': ^2.1.4
     class-variance-authority: 0.7.1
+    cn: 0.2.6
     classnames: ^2.5.1
     clsx: ^2.1.1
+    classcat: 5.0.5
     cmdk: 1.1.1
     tailwind-merge: 3.6.0
     d3-array: 3.2.1
     d3-chord: ^1.0.6
     d3-cloud: ^1.2.9
-    d3-color: 3.1.0
     d3-delaunay: 6.0.2
-    d3-format: 3.1.0
     d3-geo: 3.1.0
     d3-hierarchy: ^1.1.9
     d3-interpolate: 3.0.1
@@ -407,7 +451,6 @@ catalogs:
     d3-scale: 4.0.2
     d3-shape: 3.2.0
     d3-time: 3.1.0
-    d3-time-format: 4.1.0
     d3-voronoi: ^1.1.4
     'decimal.js-light': ^2.5.1
     'es-toolkit': ^1.49.0
@@ -415,7 +458,6 @@ catalogs:
     eventemitter3: ^5.0.4
     fast-equals: ^5.4.1
     immer: ^11.1.15
-    internmap: 2.0.3
     mitt: ^2.1.0
     recharts: 3.9.2
     'react-hook-form': 7.81.0
@@ -427,58 +469,62 @@ catalogs:
     reselect: 5.2.0
     'tiny-invariant': ^1.3.3
     'victory-vendor': ^37.3.6
-    react: ^19.2.7
+    # Shared parity and browser fixtures require this exact React oracle.
+    react: 19.2.7
     'react-router': 8.2.0
-    react-aria: 3.50.0
-    react-aria-components: 1.19.0
-    react-stately: 3.48.0
-    '@react-types/shared': ^3.36.0
-    react-dom: ^19.2.7
+    react-aria: 3.51.0
+    react-aria-components: 1.20.0
+    react-stately: 3.49.0
+    '@react-types/shared': ^3.36.1
+    react-dom: 19.2.7
     react-i18next: 17.0.9
+    '@react-email/components': 1.0.12
+    '@react-email/render': 2.0.6
     react-error-boundary: 6.1.2
     react-resizable-panels: 4.12.2
-    ripple: ^0.3.125
+    ripple: ^0.5.9
     rxjs: ^7.8.2
     rulesync: ^8.32.0
-    solid-js: '2.0.0-beta.20'
+    solid-js: '2.0.0'
     sonner: 2.0.7
+    storybook: 10.6.1
+    thinking-orbs: 0.2.0
     styled-components: 6.4.3
     stylis: ^4.4.0
     '@types/stylis': ^4.2.7
     '@emotion/is-prop-valid': 1.4.0
     csstype: 3.2.3
-    svelte: ^5.56.7
+    svelte: ^5.57.2
     svelte-check: ^4.7.3
-    shadcn: 4.14.1
+    shadcn: 4.21.0
     tailwindcss: 4.3.3
     '@tailwindcss/vite': 4.3.3
     tw-animate-css: 1.4.0
-    terser: ^5.49.0
     three: 0.172.0
-    type-fest: ^5.8.0
     typescript: ^5.9.3
     valibot: ^1.4.1
     valtio: ^2.3.2
     vite: ^8.1.5
     astro: ^5.16.0
-    vite-plugin-solid: '3.0.0-next.5'
+    '@solidjs/vite-plugin': '3.0.1'
     # Vue Vapor (vapor-mode benchmark fixtures) — 3.6 is the first line with
-    # vapor; pinned to a 3.6 prerelease like solid-js's 2.0 beta. The fixtures
+    # vapor; pinned to a 3.6 prerelease. The fixtures
     # alias `vue` to a shim over @vue/runtime-dom + @vue/runtime-vapor (see
     # their vite.config.js), so those are direct deps at the same pin.
-    vue: 3.6.0-rc.1
-    '@vue/runtime-dom': 3.6.0-rc.1
-    '@vue/runtime-vapor': 3.6.0-rc.1
+    vue: 3.6.0-rc.10
+    '@vue/runtime-dom': 3.6.0-rc.10
+    '@vue/runtime-vapor': 3.6.0-rc.10
     '@vitejs/plugin-vue': ^6.0.8
     vitest: ^4.1.10
     yjs: ^13.6.31
-    zustand: ^5.0.14
+    zustand: ^5.0.15
     "@zag-js/core": 1.42.0
     "@zag-js/react": 1.42.0
     "@zag-js/store": 1.42.0
     "@zag-js/types": 1.42.0
     "@zag-js/utils": 1.42.0
-    alien-signals: 1.0.4
+    alien-signals: 3.2.1
+    mitata: 1.0.34
     react-transition-group: 4.4.5
     "@date-fns/tz": ^1.4.1
     date-fns: ^4.1.0
@@ -493,25 +539,12 @@ catalogs:
     jsdom: 29.0.1
     react: 19.2.7
     react-dom: 19.2.7
-  tanstack-store-react-oracle:
-    "@tanstack/react-store": 0.11.0
-    "@testing-library/react": 16.3.1
-    "@types/react": 19.2.7
-    "@types/react-dom": 19.2.3
-    react: 19.2.3
-    react-dom: 19.2.3
-    use-sync-external-store: 1.6.0
   cmdk-react-oracle:
     "@types/react": 19.2.17
     "@types/react-dom": 19.2.3
     react: 19.2.7
     react-dom: 19.2.7
   dnd-kit-react-oracle:
-    react: 19.2.7
-    react-dom: 19.2.7
-  tanstack-pacer-react-oracle:
-    "@types/react": 19.2.17
-    "@types/react-dom": 19.2.3
     react: 19.2.7
     react-dom: 19.2.7
   tanstack-devtools-react-oracle:
@@ -565,36 +598,135 @@ catalogs:
 # superseded — @tsrx/core >= 0.1.42 ships the fix.
 
 minimumReleaseAgeExclude:
-  - octane@0.1.29 || 0.1.31 || 0.1.32 || 0.1.33 || 0.1.34 || 0.1.36 || 0.1.37 || 0.1.39 || 0.1.42 || 0.1.43 || 0.1.45 || 0.1.46 || 0.1.47
+  - '@changesets/cli@3.0.3'
+  - octane@0.1.29 || 0.1.31 || 0.1.32 || 0.1.33 || 0.1.34 || 0.1.36 || 0.1.37 || 0.1.39 || 0.1.42 || 0.1.43 || 0.1.45 || 0.1.46 || 0.1.47 || 0.1.49 || 0.1.51 || 0.2.2 || 0.2.3 || 0.2.4 || 0.2.5 || 0.2.6
   - react-dropzone@20.0.0
+  - '@blocknote/core@0.53.0'
+  - '@blocknote/react@0.53.0'
   - '@tanstack/db@0.7.0'
-  - '@oxc-tsrx/native-darwin-arm64@0.5.0'
-  - '@oxc-tsrx/native-darwin-x64@0.5.0'
-  - '@oxc-tsrx/native-linux-arm64-gnu@0.5.0'
-  - '@oxc-tsrx/native-linux-arm64-musl@0.5.0'
-  - '@oxc-tsrx/native-linux-x64-gnu@0.5.0'
-  - '@oxc-tsrx/native-linux-x64-musl@0.5.0'
-  - '@oxc-tsrx/native-win32-arm64-msvc@0.5.0'
-  - '@oxc-tsrx/native-win32-x64-msvc@0.5.0'
-  - oxc-tsrx@0.5.0
-  - '@ripple-ts/adapter@0.3.125'
-  - '@ripple-ts/vite-plugin@0.3.125'
-  - '@tsrx/core@0.1.61'
-  - '@tsrx/prettier-plugin@0.3.126'
-  - '@tsrx/react@0.2.61'
-  - '@tsrx/ripple@0.1.62'
-  - '@tsrx/solid@0.1.61'
-  - '@tsrx/typescript-plugin@0.3.126'
-  - '@tsrx/vite-plugin-react@0.0.94'
-  - '@tsrx/vite-plugin-solid@0.0.91'
-  - ripple@0.3.125
+  - '@tsrx/oxc-darwin-arm64@0.24.0'
+  - '@tsrx/oxc-darwin-x64@0.24.0'
+  - '@tsrx/oxc-linux-arm64-gnu@0.24.0'
+  - '@tsrx/oxc-linux-arm64-musl@0.24.0'
+  - '@tsrx/oxc-linux-x64-gnu@0.24.0'
+  - '@tsrx/oxc-linux-x64-musl@0.24.0'
+  - '@tsrx/oxc-win32-arm64-msvc@0.24.0'
+  - '@tsrx/oxc-win32-x64-msvc@0.24.0'
+  - '@tsrx/oxc@0.24.0'
+  - '@tanstack/octane-hotkeys@0.3.0'
+  - '@tanstack/octane-pacer@0.3.0'
+  - '@tanstack/octane-store@0.13.0'
+  - '@tanstack/octane-table@9.3.0'
+  - '@tsrx/core@0.13.3'
+  - '@tsrx/prettier-plugin@0.7.22'
+  - '@tsrx/react@0.5.18'
+  - '@tsrx/ripple@0.2.11'
+  - '@tsrx/solid@0.4.18'
+  - '@tsrx/typescript-plugin@0.7.22'
+  - '@tsrx/vite-plugin-react@0.0.139'
+  - '@tsrx/vite-plugin-solid@0.0.136'
+  - '@tsrx/runtime@0.2.5 || 0.2.6'
+  - '@tsrx/react-runtime@0.2.0'
+  - '@tsrx/solid-runtime@0.1.13'
+  - '@tsrx/content-mapper@0.1.6'
+  - cn@0.2.6
+  - '@tanstack/react-virtual@3.14.26'
+  - '@tanstack/virtual-core@3.19.11'
+  - '@tanstack/react-router@1.170.41'
+  - '@tanstack/router-core@1.171.34'
+  - '@tanstack/start-client-core@1.170.34'
+  - '@tanstack/start-server-core@1.169.39'
+  - '@tanstack/start-storage-context@1.167.36'
+  - '@solidjs/vite-plugin@3.0.1'
+  - solid-js@2.0.0
+  - '@solidjs/web@2.0.0'
+  - '@solidjs/signals@2.0.0'
+  - '@solidjs/compiler@2.0.0'
+  - effect@4.1.0
+  - '@solidjs/compiler-darwin-arm64@2.0.0'
+  - '@solidjs/compiler-darwin-x64@2.0.0'
+  - '@solidjs/compiler-linux-arm64-gnu@2.0.0'
+  - '@solidjs/compiler-linux-x64-gnu@2.0.0'
+  - '@solidjs/compiler-wasm32-wasi@2.0.0'
+  - '@solidjs/compiler-win32-x64-msvc@2.0.0'
 
-# Changesets 2.31.1 assumes npm's error shape and crashes on pnpm 11 duplicate
-# publish errors. Remove this backport once the fix ships on Changesets' stable line.
-#
-# The JSX type-only fixes formerly patched into @tsrx/core 0.1.56/0.1.58
-# are published in the required @tsrx/core >= 0.1.60.
+# The JSX type-only, generic-arrow, and typed-default mapping fixes formerly
+# patched into @tsrx/core are published in the required @tsrx/core >= 0.1.69,
+# and the parameter-property and bodyless-method mapping fix
+# (https://github.com/tsrx-org/tsrx/pull/143) in @tsrx/core >= 0.3.0, and the
+# parenthesized `<style>` apply target and source-phase import printing fixes in
+# @tsrx/core >= 0.5.5.
 patchedDependencies:
-  '@changesets/cli@2.31.1': patches/@changesets__cli@2.31.1.patch
-  # Temporary until tsrx-org/tsrx#4 is released; remove this patch when that release is adopted.
-  '@tsrx/core@0.1.61': patches/@tsrx__core@0.1.61.patch
+  # Bind the names `import type` and `import { type X }` introduce as type-only
+  # imports. 1.0.13 declares them as lexical values, so `import type { Toc }`
+  # beside `export function Toc`, which TypeScript accepts, fails with
+  # "Identifier 'Toc' has already been declared". A type-only import now clashes
+  # only with another type-only import of the name; TypeScript reports the rest.
+  # @tsrx/core and the compiler's browser parser parse every .tsrx with it.
+  # Fixed on sveltejs/acorn-typescript main by #110, unreleased through 1.0.13;
+  # #110 also lets an ordinary import share a local's name, which this backport
+  # leaves out because Octane's output would then declare the name twice.
+  # SCOPE: like every patch here, this does not ship in the published octane
+  # tarball. Guarded by "type-only import bindings" in
+  # packages/octane/tests/compiler/parser.test.ts. Drop when the adopted release
+  # contains #110.
+  '@sveltejs/acorn-typescript@1.0.13': patches/@sveltejs__acorn-typescript@1.0.13.patch
+  # Read the virtualizer's own scroll write, reported again when the element
+  # comes to rest, as its own rather than as the user scrolling away. Without
+  # it a scrollToIndex whose target moved while it settled (a correction for a
+  # row above the fold, rows below growing the sizer) ends short whenever the
+  # at-rest report arrives before reconcile's animation frame: the pinned
+  # "scrolls to last item" browser case stopped 19-46 px short in both lanes
+  # (#2718). Backports the `restEcho` classification of TanStack/virtual#1376
+  # (fixes TanStack/virtual#1375, open); its prepend-anchor follow-up is left
+  # out. SCOPE: tests in this repository; the published @octanejs/tanstack-virtual
+  # depends on the unpatched release. Guarded by
+  # packages/tanstack-virtual/tests/conformance/scroll-rest-echo.test.ts. Drop
+  # when the adopted virtual-core release contains #1376.
+  '@tanstack/virtual-core@3.19.11': patches/@tanstack__virtual-core@3.19.11.patch
+  # Let type-only output name dynamic tags with a platform-chosen local
+  # (`imports.dynamicTypeLocal`), so the Volar print can type `<{Tag}>` against
+  # a host-typed alias while keeping the dynamic helper import. Not yet in
+  # tsrx-org/tsrx (checked through @tsrx/core 0.13.3). SCOPE: bundle-volar.mjs
+  # freezes this install's @tsrx/core into the published `octane/compiler/volar`.
+  # Guarded by "type-checks dynamic tags against the element or component named
+  # by the tag" in packages/octane/tests/compiler/volar.test.ts. The return
+  # keyword (tsrx-org/tsrx#1391), member span (#1392) and nested directive
+  # context (#1551) hunks are released in 0.13.0.
+  '@tsrx/core@0.13.3': patches/@tsrx__core@0.13.3.patch
+  # The same type-only import rule for the native parser: the compat facade's
+  # scope check mirrors acorn-typescript's lexical import bindings, and the
+  # compiler parses .tsrx with it first in Node. Not yet fixed upstream in
+  # tsrx-org/oxc (checked through @tsrx/oxc 0.24.0). Drop the scope hunks when
+  # the adopted release reads importKind and the parser-option hunks when it
+  # preserves import/export kinds for .ts/.mts/.cts. The published Node
+  # compiler bundles the patched JS facade and loads the native parser separately.
+  '@tsrx/oxc@0.24.0': patches/@tsrx__oxc@0.24.0.patch
+  # Verify Chromium request interception is live before a browser mock route is
+  # added, and keep it on across files. The provider mocks through
+  # context.route(); clearing mocks between files removes every route, and
+  # Playwright 1.61.1 re-sends Fetch.enable on the next route, which Chromium
+  # applies after its ack, so a module request issued right after vi.mock can
+  # load the real module (vitest-dev/vitest#8339). Backports
+  # vitest-dev/vitest#11083 (d6620fae, in no 4.x release); see
+  # docs/browser-diagnostics.md. Guarded by the probe check in
+  # test-utils/vitest-browser-collection.test.ts. Drop when Vitest is upgraded
+  # to a release that contains the fix.
+  '@vitest/browser-playwright@4.1.10': patches/@vitest__browser-playwright@4.1.10.patch
+  # Preserve sibling package URLs when browser mocks share a directory-name prefix.
+  # Browser ships its own prebundled copy of the mocker implementation.
+  '@vitest/browser@4.1.10': patches/@vitest__browser@4.1.10.patch
+  '@vitest/mocker@4.1.10': patches/@vitest__mocker@4.1.10.patch
+  # Replay a bodiless request once when the upstream closes its pooled keep-alive
+  # socket before answering it, as Node documents for `request.reusedSocket`.
+  # Nitro's dev server proxies every document to its SSR worker through
+  # env-runner's proxyFetch. A long synchronous render can hold the worker's
+  # event loop past a socket's idle deadline, and the worker then resets a
+  # request already queued on that socket. Nitro answered it with Vite's 500
+  # error page and broadcast the error overlay to every open page, which failed
+  # the website dev-SSR e2e under load. Not fixed upstream in unjs/httpxy
+  # (checked through 0.5.6 and the copy env-runner 0.3.10 bundles). SCOPE: dev
+  # tooling in this repository; no published package ships httpxy. Guarded by
+  # website/tests/dev-ssr-proxy.test.ts. Drop when the adopted httpxy replays a
+  # request reset on a reused socket.
+  httpxy@0.5.5: patches/httpxy@0.5.5.patch

@@ -10,10 +10,7 @@
     "integrity": "sha256:d0b66c0138c6355051a75086ce0681aa5880249c0d14f1e9759185daee16e452",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/window/src"],
@@ -37,9 +34,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -293,7 +290,7 @@
         {
           "path": "packages/window/tests/_fixtures/virtualizers.tsrx",
           "role": "support",
-          "sha256": "5eef0e4462686fc0e1497ee02ab83e74eff0080a371b4f0afe2fa4cb92a8f40d"
+          "sha256": "b434a81edfe9bdac9cafc7a12cd2eb43eaa6b0b7a6751c6db33ff5ef3a65f0ff"
         },
         {
           "path": "packages/window/tests/differential/_setup.ts",
@@ -303,7 +300,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

@@ -16,8 +16,9 @@ variants use client production compilation with HMR, development metadata, and
 automatic region memoization disabled. The latter ensures an unrelated `tick`
 prop reaches every fixture body rather than being absorbed by another cache.
 Plain TypeScript hooks go through the real `slotHooks` entry point with the same
-explicit on/off setting. A separate manual-slot module uses `manualSlots: true`,
-matching bindings whose slots must not be automatically rewritten.
+explicit on/off setting. Separate ordinary and Strong manual-slot modules use
+`manualSlots: true`, matching bindings whose slots must not be automatically
+rewritten. Both must retain the same allocation-free memo hits.
 
 ## Scenarios and semantic controls
 
@@ -51,7 +52,10 @@ mismatches; clean and observed names must always agree within each variant.
 ## What the numbers mean
 
 The observed copy counts evaluations of function expressions/arrows, array
-literals, `new Array(...)`, and rest-parameter array creation. Application and
+literals, `new Array(...)`, and rest-parameter array creation. The observer also
+has an opt-in extended mode that counts object literals and every other `new`
+expression; `transition-hooks` uses it, while this suite keeps the default so its
+historical counts stay comparable. Application and
 Octane-runtime counts are kept separately in each phase's JSON metadata. This
 exposes both call-site dependency arrays and costs moved into runtime helpers,
 including the runtime callback wrapper. The `one-per-render` target is a fixed
@@ -64,6 +68,22 @@ fresh callback per observed pair. Separate guards protect the runtime fallback,
 explicit `null`, callback names, and allocation-free ordinary flat-cache misses.
 Per-case phase counters remain in the JSON so an aggregate change can be traced
 to its source.
+
+Every render reaches a scenario through the same public `root.render()` update,
+and that update has work of its own. Since root render transactions landed
+(#833), each same-component update re-creates the root's request and retry
+closures and opens a transaction whose undo log and offscreen capture (eight
+arrays) are allocated even when empty, which is 2 functions and 10 arrays per
+render in both compiler variants. A hook-free `Driver` control runs the identical
+phase sequence, and each render phase's ops are reported net of the driver's
+same-phase counts. A render phase that would fall below the driver fails the run.
+Unmount reports absolute counts: component cleanup need not match the driver's,
+so those rows are not comparable to historical net teardown rows.
+The raw per-phase counters stay in the JSON metadata. The driver keeps its own
+`driver_*` ops, and two guards pin its hit-phase functions and arrays at the
+current root-update cost, so that path cannot grow silently either. Without the
+subtraction, this one root-path change breached eight memo guards at once while
+the memo tier itself was unchanged.
 
 These are **source-level creation events, not a V8 heap-allocation census**.
 An engine can eliminate some source allocations. Conversely, object literals,
@@ -89,6 +109,181 @@ measured target's metadata, which the unified runner preserves).
 dependency tree. Keep those dependencies, hashes, and runner options identical
 for a before/after comparison. A nonstandard parser loader must be disclosed
 with the result.
+
+## Direct render values
+
+```sh
+node benchmarks/bench.mjs render-values --quick --ratios
+node benchmarks/hook-memo/run.mjs --render-values
+```
+
+`render-values.tsrx` compares a direct `content={@{ ... }}` component prop with
+the handwritten `content={() => @{ ... }}` form under Strong production
+compilation. A surrounding component displays a changing tick and forwards fresh
+props to each value-producing child. The captured label stays equal for 32
+updates and then changes for 32 updates. The same span and uncontrolled
+input survive, typed input and focus remain intact, and teardown empties the
+container. Clean and observed bundles must produce the same values.
+
+The existing post-tree-shaking observer counts application function expressions.
+Ratio guards require no new function on an unchanged captured label, at most
+one on a changed label, and callable render values at the receiving component.
+The wrapper is reported as a same-run control, with no requirement that it stay
+less efficient. These are source creation events, not measured heap allocations
+or a CPU improvement. In particular, they do not count native property-descriptor
+allocations from the guarded capture probes. Automatic memoization operates on
+template regions: putting the changing tick and the content prop in one region can invalidate both. This
+guard preserves narrow captures in the value-producing child; it does not promise
+independent caching of every prop expression. Complete consumer bundle and timing
+comparisons remain separate measurements; this scenario does not impose a byte
+threshold.
+
+`keyed-render-values.tsrx` adds five Strong controls: a keyed Fragment, a keyed
+Fragment with local scoped setup, a keyed Fragment enclosing a try/pending/catch
+boundary, and an imported component with its key before or after spread props.
+Each performs 32 changing-label updates under one key and then 32 key changes.
+Same-key updates preserve the input, typed value, focus, and label node; a changed
+key replaces both nodes and restores the default input value. Clean and observed
+bundles must agree, and every root empties on teardown. Pending and catch
+transitions, spread precedence, and effect ownership have separate runtime tests;
+this benchmark exercises the successful update/remount paths.
+
+The client and server production output is parsed in both compatibility and
+native-signal modes to count descriptor-construction calls through their imported
+bindings. Ratio guards require zero calls across these five scenarios. The live
+controls use native-signal compilation. Extended observation records application/runtime object,
+constructor, function, and array creation events by scenario and update phase.
+These are source events, not heap bytes; native allocations and DOM-emulator work
+are outside the observer. The combined clean bundle bytes include all render-value
+scenarios and the runtime; they do not substitute for a complete consumer build.
+`BENCH_RENDER_VALUES_ARTIFACT=/absolute/path.mjs` retains the clean production
+bundle for an independent same-input timing or heap probe.
+
+## Compiler cache shapes
+
+The `compiler-cache-shapes` target is a separate production fixture. It enables
+both `autoMemo` and `inlineHookMemo` and compiles without HMR or development
+metadata. The runner parses the compiled source to count reads and writes of
+named `_m$N`/`_k$N` properties on `__s.slots`, plus calls to the private
+`compilerMemoRegion` helper. The committed ratio guards require zero named
+reads and writes. The ordinary flat component must make zero region calls.
+These are deterministic source observations, not measured V8 object shapes.
+
+The clean production bundle also mounts combined hook/auto regions, each region
+alone, two alternate compiled bodies, and a flat control. An unrelated visible
+tick and a changed label must update while input DOM identity, typed text, and
+focus survive. A Context Provider switches its child compiled body with the
+same live input and label node; this checks the rare shared-scope overflow path.
+The semantic snapshot must match the frozen baseline. The target does not
+assume cache storage details in its behavioral assertions.
+
+To compare against an archived source tree with dependencies supplied by the
+current checkout:
+
+```bash
+OCTANE_MEMO_ROOT=/private/tmp/981-object-shapes-baseline \
+  OCTANE_MEMO_EXTERNAL_ROOT="$PWD" \
+  BENCH_JSON=/private/tmp/981-object-shapes-hook-frozen-baseline.json \
+  node benchmarks/hook-memo/run.mjs
+BENCH_JSON=/private/tmp/981-object-shapes-hook-candidate.json \
+  node benchmarks/hook-memo/run.mjs
+node benchmarks/bench.mjs --ratios hook-memo
+```
+
+On the frozen `fa11c1055` source and the candidate, Node 26.4.0,
+`@tsrx/core` 0.1.71, and esbuild 0.28.1 observed:
+
+| Production source metric | Frozen base | Candidate |
+| --- | ---: | ---: |
+| Named memo reads on `__s.slots` | 10 | 0 |
+| Named memo writes on `__s.slots` | 10 | 0 |
+| Memo-region helper call sites | 0 | 6 |
+| Helper calls in flat control | 0 | 0 |
+| Compiled fixture minified / gzip bytes | 4,070 / 1,252 | 4,044 / 1,238 |
+| Tree-shaken bundle minified / gzip bytes | 185,914 / 59,097 | 186,371 / 59,207 |
+
+Both runs used fixture SHA256
+`30a16a2b34e5c5217458e53cf286782ff5f3113077a8989b5b536886fd6c9478`
+and entry SHA256
+`1da6d1d36546e2cf9a86ad647f3369d3675929c3fbcb15a4dd6437d01e07d2c9`.
+Their DOM, input, focus, and identity controls produced the same semantic
+snapshot SHA256 `39c9e293b0f041760b59508bc827d2a8de9b1f499b57344e8edab63556a40ee7`.
+
+The two bundles also include simultaneous runtime object-shape edits, so their
+457-byte minified and 110-byte gzip differences cannot be attributed solely to
+the compiler cache change. The compiled fixture alone shrank 26 minified and
+14 gzip bytes. No wall-clock or garbage-collection improvement is inferred.
+An A→B→A Provider-child switch exposing stale cached content already occurs
+with the frozen base and is tracked separately; this fixture covers the one-way
+switch and repeat B render only.
+
+### Cache memory and common render operations
+
+The opt-in profile builds a second production entry with one extra runtime
+export (`hostComponent`) solely to obtain an actual lightweight `Scope` record.
+It is excluded from the regular source and bundle byte target. Build the two
+immutable bundles from the same fixture and runner, then inspect them:
+
+```bash
+OCTANE_MEMO_ROOT=/private/tmp/981-object-shapes-baseline \
+  OCTANE_MEMO_EXTERNAL_ROOT="$PWD" \
+  BENCH_SHAPE_ARTIFACT=/private/tmp/cache-shape-base.mjs \
+  node benchmarks/hook-memo/run.mjs
+BENCH_SHAPE_ARTIFACT=/private/tmp/cache-shape-candidate.mjs \
+  node benchmarks/hook-memo/run.mjs
+node benchmarks/hook-memo/cache-shapes-profile.mjs memory /private/tmp/cache-shape-base.mjs /private/tmp/cache-shape-base-memory.json
+node benchmarks/hook-memo/cache-shapes-profile.mjs memory /private/tmp/cache-shape-candidate.mjs /private/tmp/cache-shape-candidate-memory.json
+node benchmarks/hook-memo/cache-shapes-profile.mjs timing /private/tmp/cache-shape-base.mjs /private/tmp/cache-shape-candidate.mjs /private/tmp/cache-shape-timing.json
+```
+
+The profile imports each immutable bundle in a separate process. Memory mode
+uses V8's heap snapshot after a real production mount, reporting each sampled
+record's own bytes plus its direct property/array-elements backing. It does not
+include nested DOM or closure retention. The sample's Block and slot array,
+including both compiler-owned memo cell arrays, total **1,072 → 1,096 bytes**:
+the fixed record costs 56 bytes, replacing 40 bytes of named slot-property
+backing, while the Block itself gains 8 bytes. Flat Block plus slots are
+**776 → 784 bytes**; lightweight Scope plus its empty slots are **232 → 240
+bytes**. Both builds keep fast Block, Scope, and slot-array maps. The new field
+costs 8 bytes on every Block and Scope, and a memo-bearing Block costs 24 bytes
+more in this direct graph. A rare second body in the same scope also allocates
+an overflow Map, which these single-body byte totals exclude.
+
+As container alternatives using the same live memo cell arrays, a four-field
+fixed object was 56 bytes and fast, a packed four-entry JSArray was 80 bytes,
+and `Object.create(null)` plus two named properties was 184 bytes with slow
+properties on Node 26.4.0 / V8 14.6. The array/object choice was checked with
+separate-process ABBA happy-dom samples of actual `createRoot`, mount, update,
+and unmount. The flat control and combined memo body both update visible DOM;
+typed text, input identity, and focus survive. Six warmed tuple-to-object pairs
+gave median update time 1.90 → 2.05 µs for flat and 2.63 → 2.75 µs for combined;
+the combined/flat normalized ratio was 0.97. Mount medians were 32.98 → 35.54
+µs for flat and 39.58 → 38.20 µs for combined. A separate frozen-base to
+isolated fixed-object comparison measured median update 2.02 → 1.94 µs flat
+and 2.87 → 2.47 µs combined; mount 35.41 → 32.60 µs flat and 41.78 → 35.21
+µs combined. Per-sample ranges overlap and host conditions vary, so these
+timings do not establish a speedup. The fixed object was selected for its
+measured 24-byte container saving over the tuple.
+
+The unified `--ratios hook-memo` run checks the two new cache-shape guards, both
+of which pass. At the time, eight older hook-allocation ratio guards breached
+with the frozen base and candidate identically (for example, eligible hit
+function expressions were 704 in both). Those breaches were independent of the
+memo cache storage layout. They were the root-update driver cost described under
+"What the numbers mean", which the runner now subtracts.
+
+### Driver attribution (2026-10-02)
+
+A bisect of `run.mjs` output found the first breaching commit to be `5f7a4579b`
+(#833, root render transactions), which did not touch this benchmark. Its parent
+measured 0 functions and 0 arrays on every eligible hit. The corrected runner,
+applied to both sources with dependencies from the current checkout, reports
+identical net memo counts on each side. Only `driver_hit_functions` (0 → 64) and
+`driver_hit_arrays` (0 → 320) per 32 renders change. Against `814a3c159`, the
+source before closure-free lowering (#788), the same runner still breaches the
+seven memo guards that the original measurement below recorded for its
+archived baseline. The subtraction therefore keeps the gate's sensitivity to
+the memo tier.
 
 The observer's own copy-on-write and counting control can be run with:
 

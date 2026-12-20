@@ -258,6 +258,25 @@ describe.sequential('real-browser Suspense and async hydration evidence', () => 
 		expect(after.globalFailures).toEqual([]);
 	});
 
+	it.each(['detached', 'foreign'])(
+		'restores an editor relocated to a %s container during a keyed update',
+		async (external) => {
+			await openCase(`case=relocated-focus-restoration&external=${external}`);
+			expect(await page!.evaluate(() => typeof Reflect.get(document.body, 'moveBefore'))).toBe(
+				'function',
+			);
+			await page!.evaluate(() => window.__suspenseHydration.urgent!());
+			expect(await snapshot()).toMatchObject({
+				values: ['field 2', 'field 3', 'field 4', 'unsaved draft'],
+				inputSame: true,
+				focused: true,
+				selection: [2, 7],
+				externalEmpty: true,
+				globalFailures: [],
+			});
+		},
+	);
+
 	it.each([
 		{
 			selection: 'backward',
@@ -325,14 +344,21 @@ describe.sequential('real-browser Suspense and async hydration evidence', () => 
 		let state = await snapshot();
 		expect(state.boundarySame).toBe(true);
 		expect(state.outsideSame).toBe(true);
-		expect(state.fallbackCount).toBe(1);
+		expect(state.fallbackCount).toBe(0);
+		expect(state.headingSame).toBe(true);
+		expect(state.headings).toEqual(['initial']);
+		expect(hydrationDiagnostics).toEqual([]);
 
 		await page.locator('#hydration-outside').click();
 		expect((await snapshot()).outsideText).toBe('outside:1');
 		await page.evaluate(() => window.__suspenseHydration.resolve());
 		await page.waitForFunction(() => {
 			const current = window.__suspenseHydration.snapshot();
-			return current.headings.length === 1 && current.fallbackCount === 0;
+			return (
+				current.headings.length === 1 &&
+				current.headings[0] === 'replaced' &&
+				current.fallbackCount === 0
+			);
 		});
 
 		state = await snapshot();
@@ -488,6 +514,7 @@ declare global {
 				| 'react-baseline'
 				| 'direct-ref-unmount'
 				| 'focus-restoration'
+				| 'relocated-focus-restoration'
 				| 'editable-focus-restoration';
 			prepareInput?: () => any;
 			prepareRange?: () => any;

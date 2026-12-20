@@ -1,15 +1,15 @@
 {
   "upstream": {
     "package": "zustand",
-    "version": "5.0.14"
+    "version": "5.0.15"
   },
   "surface": "Complete 1:1 port: the framework-agnostic vanilla store is reused verbatim; `create`/`useStore`, `shallow`/`useShallow`, the traditional equality-fn variants, and all middleware (persist, devtools, subscribeWithSelector, combine, redux).",
-  "divergences": [
-    "Unstable selectors (a new reference every render) settle after a bounded number of re-renders instead of hitting React's `useSyncExternalStore` warning loop \u2014 still prefer `useShallow`."
-  ],
+  "divergences": [],
   "ssr": "No SSR-specific surface; no dedicated SSR tests.",
   "verified": "2026-08-02",
   "notes": [
-    "2026-07-20: `UseBoundStore` type export added (was module-local; upstream zustand/react exports it \u2014 gap found by the tanstack-com port)."
+    "2026-07-20: `UseBoundStore` type export added (was module-local; upstream zustand/react exports it — gap found by the tanstack-com port).",
+    "2026-09-06: Uncached selector snapshots now reach the shared runtime maximum update depth guard, matching the existing useSyncExternalStore contract. Use useShallow for fresh object or array selections.",
+    "The 5.0.15 runtime dependency and React test oracle reuse unchanged adapter source from 5.0.14. Original copied-source provenance remains pinned to 5.0.14; dependency maintenance does not expand the recorded parity claim."
   ]
 }

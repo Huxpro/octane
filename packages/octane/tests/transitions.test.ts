@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mount, act, createLog } from './_helpers';
-import { flushSync } from '../src/index.js';
+import { createRoot, flushSync } from '../src/index.js';
 import {
 	TransitionBasics,
 	DeferredSpawnListenerApp,
@@ -8,6 +8,7 @@ import {
 	AsyncActionKeepsCommittedState,
 	StandaloneStartTransition,
 	DeferredValueWithSuspense,
+	DeferredOverlappingRequests,
 	UrgentPreemptsTransition,
 	EntangledTransitions,
 	IsPendingThroughReplay,
@@ -19,9 +20,13 @@ import {
 	TransitionAtomicity,
 	TransitionResumeAtomicity,
 	TransitionNamespacedAttr,
+	TransitionHeadAndDefault,
+	TransitionHeadInsideBoundary,
+	TransitionHeadListenerInsideBoundary,
 	TransitionControlledInput,
 	TransitionRadioGroup,
 	TransitionKeyedRemoval,
+	TransitionEffectsBeforeSuspension,
 	TransitionListToEmpty,
 	TransitionKeyedAddition,
 	TransitionKeyedEmptyFill,
@@ -454,7 +459,7 @@ describe('useDeferredValue — transition-priority deferral', () => {
 		expect(r.find('#value').className).toBe('fresh');
 
 		// Update with a new pending promise. The FIRST render returns the prior
-		// value via useDeferredValue (no suspend; stale flag set). A microtask
+		// value via useDeferredValue (no suspend; stale flag set). A task
 		// later, useDeferredValue commits the new value via startTransition;
 		// that suspends but keeps the prior DOM.
 		r.update(DeferredValueWithSuspense, { promise: d2.promise });
@@ -470,6 +475,45 @@ describe('useDeferredValue — transition-priority deferral', () => {
 		expect(r.findAll('#fallback')).toHaveLength(0);
 		r.unmount();
 	});
+
+	it.each([
+		['C', 'B'],
+		['B', 'C'],
+	])(
+		'shows the newest selection once its data resolves, whichever overlapping request resolves first (%s then %s)',
+		async (first) => {
+			const b = deferred<string>();
+			const c = deferred<string>();
+			const a = Promise.resolve('A');
+			await a;
+			const r = mount(DeferredOverlappingRequests, {
+				requests: { A: a, B: b.promise, C: c.promise },
+			});
+			await act(() => {});
+			const screen = () =>
+				`${r.find('#keys').textContent} ${r.find('#value').textContent} ${r.findAll('#fallback').length}`;
+			expect(screen()).toBe('A|A A=A 0');
+
+			// Each selection's deferred render suspends, so the committed content stays.
+			await act(() => r.click('#select-b'));
+			expect(screen()).toBe('B|A A=A 0');
+			await act(() => r.click('#select-c'));
+			expect(screen()).toBe('C|A A=A 0');
+
+			if (first === 'C') {
+				await act(() => c.resolve('C'));
+				expect(screen()).toBe('C|C C=C 0');
+				await act(() => b.resolve('B'));
+			} else {
+				// B is no longer selected: its data alone reveals nothing.
+				await act(() => b.resolve('B'));
+				expect(screen()).toBe('C|A A=A 0');
+				await act(() => c.resolve('C'));
+			}
+			expect(screen()).toBe('C|C C=C 0');
+			r.unmount();
+		},
+	);
 });
 
 describe('useTransition — urgent preempts', () => {
@@ -700,14 +744,7 @@ describe('Transitions — multiple-suspend edge cases', () => {
 		r.unmount();
 	});
 
-	it("deferred-swap 'deferred lane' tag does not leak to useTransition listener renders", async () => {
-		// Regression (PR review): spawnDeferredSwap's DEFERRED_SPAWN flag must
-		// wrap ONLY the scheduleRender for the deferred block. startTransition
-		// synchronously notifies useTransition listeners (tickTransitionCount)
-		// before running its callback; those listeners scheduleRender their own
-		// blocks. If the flag covered the whole startTransition call, the
-		// probe's render would be tagged as a deferred pass and a
-		// useDeferredValue mounting in it would wrongly skip its preview state.
+	it('deferred swaps leave unrelated transition hooks idle', async () => {
 		const log = createLog();
 		let setValue!: (v: number) => void;
 		const r = mount(DeferredSpawnListenerApp, {
@@ -715,20 +752,13 @@ describe('Transitions — multiple-suspend edge cases', () => {
 			log: log.push,
 		});
 		await act(() => {});
-		expect(r.find('#deferred').textContent).toBe('Deferred: 1');
-		expect(r.find('#probe-idle').textContent).toBe('idle');
-
-		// Urgent update → useDeferredValue defers and spawns its swap. The swap's
-		// startTransition flips isPending true, mounting the probe's inner
-		// useDeferredValue in the SAME flush as the deferred pass.
 		flushSync(() => setValue(2));
 		expect(r.find('#deferred').textContent).toBe('Deferred: 1');
 		await act(() => {});
 		expect(r.find('#deferred').textContent).toBe('Deferred: 2');
-		const entries = log.drain();
+		expect(r.find('#probe-idle').textContent).toBe('idle');
+		expect(log.drain()).toEqual([]);
 		r.unmount();
-		// The probe is NOT part of the deferred pass — its preview must render.
-		expect(entries[0]).toBe('render:Preview');
 	});
 });
 
@@ -759,23 +789,28 @@ describe('useTransition — async actions (React 19)', () => {
 		r.unmount();
 	});
 
-	it('drops isPending when the async action promise rejects (decrements exactly once)', async () => {
+	it('reports rejected actions through their owning root and unmounts the failed tree', async () => {
 		const gate = deferred<void>();
-		const r = mount(AsyncStartTransition, { gate: gate.promise });
-
-		r.click('#go');
-		expect(r.find('#pending').textContent).toBe('pending');
-		await act(() => {});
-		expect(r.find('#pending').textContent).toBe('pending');
-
-		// Reject the gate — the action's promise rejects; isPending must still
-		// drop (settle handles both fulfil and reject), and the setter never ran.
-		await act(() => {
-			gate.reject(new Error('action failed'));
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		const errors: unknown[] = [];
+		const root = createRoot(container, {
+			onUncaughtError: (error) => {
+				errors.push(error);
+			},
 		});
-		expect(r.find('#pending').textContent).toBe('idle');
-		expect(r.find('#n').textContent).toBe('0');
-		r.unmount();
+		try {
+			root.render(AsyncStartTransition, { gate: gate.promise });
+			flushSync(() => container.querySelector<HTMLButtonElement>('#go')!.click());
+			expect(container.querySelector('#pending')!.textContent).toBe('pending');
+			const error = new Error('action failed');
+			await act(() => gate.reject(error));
+			expect(errors).toEqual([error]);
+			expect(container.textContent).toBe('');
+		} finally {
+			root.unmount();
+			container.remove();
+		}
 	});
 
 	it('post-await setters keep transition priority (suspending render holds prior DOM, no fallback)', async () => {
@@ -972,6 +1007,174 @@ describe('useTransition — the old screen stays whole', () => {
 		r.unmount();
 	});
 
+	it('restores hoisted title attributes and an uncontrolled reset baseline while held', async () => {
+		const entries = new Map<number, Deferred<string>>();
+		const load = (step: number) => {
+			let entry = entries.get(step);
+			if (entry === undefined) {
+				entry = deferred<string>();
+				entries.set(step, entry);
+			}
+			return entry.promise;
+		};
+		load(0);
+		entries.get(0)!.resolve('zero');
+
+		const r = mount(TransitionHeadAndDefault, { load });
+		await act(() => {});
+		const title = document.head.querySelector('title[data-transition-title="yes"]')!;
+		const box = r.find('#default-box') as HTMLInputElement;
+		expect(title.textContent).toBe('Old');
+		expect(title.getAttribute('data-old')).toBe('old');
+		expect(box.checked).toBe(true);
+		expect(box.defaultChecked).toBe(true);
+
+		r.click('#bump');
+		expect(title.textContent).toBe('Old');
+		expect(title.getAttribute('data-old')).toBe('old');
+		expect(title.hasAttribute('data-new')).toBe(false);
+		expect(box.checked).toBe(true);
+		expect(box.defaultChecked).toBe(true);
+		expect(r.findAll('#fallback')).toHaveLength(0);
+
+		await act(() => entries.get(1)!.resolve('one'));
+		expect(document.head.querySelector('title[data-transition-title="yes"]')).toBe(title);
+		expect(title.textContent).toBe('New');
+		expect(title.hasAttribute('data-old')).toBe(false);
+		expect(title.getAttribute('data-new')).toBe('new');
+		expect(box.checked).toBe(true);
+		expect(box.defaultChecked).toBe(false);
+		r.unmount();
+	});
+
+	it('rolls back a retained title inside the held try body before its sibling suspends', async () => {
+		const first = deferred<string>();
+		const next = deferred<string>();
+		first.resolve('zero');
+		const load = (step: number) => (step === 0 ? first.promise : next.promise);
+		const r = mount(TransitionHeadInsideBoundary, { load });
+		try {
+			await act(() => {});
+			const title = document.head.querySelector('title[data-transition-held-title="yes"]')!;
+			const originalTextNode = title.firstChild;
+			expect(title.textContent).toBe('Old');
+			expect(title.getAttribute('data-old')).toBe('old');
+
+			r.click('#bump');
+			expect(document.head.querySelector('title[data-transition-held-title="yes"]')).toBe(title);
+			expect(title.textContent).toBe('Old');
+			expect(title.firstChild).toBe(originalTextNode);
+			expect(title.getAttribute('data-old')).toBe('old');
+			expect(title.hasAttribute('data-new')).toBe(false);
+			expect(r.findAll('#fallback')).toHaveLength(0);
+
+			await act(() => next.resolve('one'));
+			expect(document.head.querySelector('title[data-transition-held-title="yes"]')).toBe(title);
+			expect(title.textContent).toBe('New');
+			expect(title.hasAttribute('data-old')).toBe(false);
+			expect(title.getAttribute('data-new')).toBe('new');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it.each(['replace', 'remove', 'unset'] as const)(
+		'keeps the committed head listener while held, then %ss it on commit',
+		async (action) => {
+			const first = deferred<string>();
+			const next = deferred<string>();
+			first.resolve('zero');
+			const onOld = vi.fn();
+			const onNext = vi.fn();
+			const r = mount(TransitionHeadListenerInsideBoundary, {
+				load: (step: number) => (step === 0 ? first.promise : next.promise),
+				onOld,
+				onNext: action === 'replace' ? onNext : action === 'unset' ? null : undefined,
+			});
+			await act(() => {});
+			const title = document.head.querySelector('title[data-transition-held-listener="yes"]')!;
+			const clickTitle = () => title.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			try {
+				clickTitle();
+				expect(onOld).toHaveBeenCalledTimes(1);
+				expect(onNext).not.toHaveBeenCalled();
+
+				r.click('#bump');
+				const heldTitle = document.head.querySelector('title[data-transition-held-listener="yes"]');
+				const heldText = title.textContent;
+				const heldFallbackCount = r.findAll('#fallback').length;
+				clickTitle();
+				const heldOldCalls = onOld.mock.calls.length;
+				const heldNextCalls = onNext.mock.calls.length;
+
+				await act(() => next.resolve('one'));
+				expect(heldTitle).toBe(title);
+				expect(heldText).toBe('Old');
+				expect(heldFallbackCount).toBe(0);
+				expect(heldOldCalls).toBe(2);
+				expect(heldNextCalls).toBe(0);
+				expect(document.head.querySelector('title[data-transition-held-listener="yes"]')).toBe(
+					title,
+				);
+				expect(title.textContent).toBe('New');
+				clickTitle();
+				expect(onOld).toHaveBeenCalledTimes(2);
+				expect(onNext).toHaveBeenCalledTimes(action === 'replace' ? 1 : 0);
+			} finally {
+				r.unmount();
+			}
+			clickTitle();
+			expect(onOld).toHaveBeenCalledTimes(2);
+			expect(onNext).toHaveBeenCalledTimes(action === 'replace' ? 1 : 0);
+		},
+	);
+
+	it('restores aliased native head listeners when a candidate reuses an unchanged handler', async () => {
+		const first = deferred<string>();
+		const next = deferred<string>();
+		first.resolve('zero');
+		const onOld = vi.fn();
+		const onAlias = vi.fn();
+		const r = mount(TransitionHeadListenerInsideBoundary, {
+			load: (step: number) => (step === 0 ? first.promise : next.promise),
+			onOld,
+			onAlias,
+		});
+		await act(() => {});
+		const title = document.head.querySelector('title[data-transition-held-listener="yes"]')!;
+		const doubleClickTitle = () =>
+			title.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		try {
+			doubleClickTitle();
+			expect(onOld).toHaveBeenCalledTimes(1);
+			expect(onAlias).toHaveBeenCalledTimes(1);
+
+			r.click('#bump');
+			const heldTitle = document.head.querySelector('title[data-transition-held-listener="yes"]');
+			const heldText = title.textContent;
+			const heldFallbackCount = r.findAll('#fallback').length;
+			doubleClickTitle();
+			const heldOldCalls = onOld.mock.calls.length;
+			const heldAliasCalls = onAlias.mock.calls.length;
+
+			await act(() => next.resolve('one'));
+			expect(heldTitle).toBe(title);
+			expect(heldText).toBe('Old');
+			expect(heldFallbackCount).toBe(0);
+			expect(heldOldCalls).toBe(2);
+			expect(heldAliasCalls).toBe(2);
+			expect(title.textContent).toBe('New');
+			doubleClickTitle();
+			expect(onOld).toHaveBeenCalledTimes(2);
+			expect(onAlias).toHaveBeenCalledTimes(3);
+		} finally {
+			r.unmount();
+		}
+		doubleClickTitle();
+		expect(onOld).toHaveBeenCalledTimes(2);
+		expect(onAlias).toHaveBeenCalledTimes(3);
+	});
+
 	it('holds a controlled input and checkbox, records included', async () => {
 		const entries = new Map<number, Deferred<string>>();
 		const load = (step: number) => {
@@ -1082,6 +1285,134 @@ describe('useTransition — the old screen stays whole', () => {
 		await act(() => {});
 		expect(log.drain()).toEqual(['cleanup:b']);
 		r.unmount();
+	});
+
+	it('restores keyed order, focused row identity, and connected cleanup across a held removal', async () => {
+		const next = deferred<string>();
+		const load = (step: number) => (step === 0 ? fulfilledMemoValue('zero') : next.promise);
+		const events: string[] = [];
+		let removed: HTMLElement | null = null;
+		let connectedDuringCleanup: boolean | null = null;
+		const props = {
+			load,
+			initialItems: ['a', 'b', 'c', 'd'],
+			nextItems: ['d', 'a', 'c'],
+			log: (event: string) => events.push(event),
+			onLayoutCleanup: (id: string) => {
+				if (id === 'b') connectedDuringCleanup = removed!.isConnected;
+			},
+		};
+		const r = mount(TransitionKeyedRemoval, props);
+		const rows = () => r.findAll('#list li');
+		try {
+			await act(() => {});
+			// The key Map retains its original insertion order while the live chain
+			// takes this earlier committed order.
+			r.update(TransitionKeyedRemoval, {
+				...props,
+				initialItems: ['c', 'a', 'b', 'd'],
+			});
+			expect(rows().map((row) => row.id)).toEqual(['row-c', 'row-a', 'row-b', 'row-d']);
+			const original = rows();
+			removed = r.find('#row-b') as HTMLElement;
+			removed.focus();
+			expect(document.activeElement).toBe(removed);
+			events.length = 0;
+
+			r.click('#bump');
+			const held = rows();
+			expect(held).toHaveLength(original.length);
+			for (let i = 0; i < held.length; i++) expect(held[i]).toBe(original[i]);
+			expect(document.activeElement).toBe(removed);
+			expect(events).toEqual([]);
+			expect(r.findAll('#fallback')).toHaveLength(0);
+
+			await act(() => next.resolve('one'));
+			const committed = rows();
+			expect(committed).toHaveLength(3);
+			expect(committed.map((row) => row.id)).toEqual(['row-d', 'row-a', 'row-c']);
+			expect(committed[0]).toBe(original[3]);
+			expect(committed[1]).toBe(original[1]);
+			expect(committed[2]).toBe(original[0]);
+			expect(events).toEqual(['cleanup:b']);
+			expect(connectedDuringCleanup).toBe(true);
+			expect(removed.isConnected).toBe(false);
+
+			// A later edit must still see the restored chain and key index coherently.
+			r.update(TransitionKeyedRemoval, { ...props, nextItems: ['a', 'd'] });
+			const updated = rows();
+			expect(updated).toHaveLength(2);
+			expect(updated.map((row) => row.id)).toEqual(['row-a', 'row-d']);
+			expect(updated[0]).toBe(original[1]);
+			expect(updated[1]).toBe(original[3]);
+		} finally {
+			next.resolve('one');
+			r.unmount();
+		}
+	});
+
+	it('keeps effect dependencies and a conditional effect active until a suspended transition commits', async () => {
+		const next = deferred<string>();
+		const load = (step: number) => (step === 0 ? fulfilledMemoValue('zero') : next.promise);
+		const events: string[] = [];
+		const r = mount(TransitionEffectsBeforeSuspension, {
+			load,
+			log: (event: string) => events.push(event),
+		});
+		try {
+			await act(() => {});
+			expect(events).toEqual(['setup:optional', 'setup:changed:0']);
+			events.length = 0;
+
+			r.click('#bump');
+			expect(r.find('#changed-effect').textContent).toBe('0');
+			expect(r.find('#omitted-effect').textContent).toBe('present');
+			expect(events).toEqual([]);
+
+			await act(() => next.resolve('one'));
+			expect(r.find('#changed-effect').textContent).toBe('1');
+			expect(r.find('#omitted-effect').textContent).toBe('omitted');
+			expect(events).toContain('cleanup:optional');
+			expect(events).toContain('cleanup:changed:0');
+			expect(events).toContain('setup:changed:1');
+			expect(events.filter((event) => event === 'cleanup:optional')).toHaveLength(1);
+			expect(events.filter((event) => event === 'setup:changed:1')).toHaveLength(1);
+		} finally {
+			next.resolve('one');
+			r.unmount();
+		}
+	});
+
+	it('restores effect dependencies when an urgent suspension supersedes a held transition', async () => {
+		const first = deferred<string>();
+		const urgent = deferred<string>();
+		const load = (step: number) =>
+			step === 0 ? fulfilledMemoValue('zero') : step === 1 ? first.promise : urgent.promise;
+		const events: string[] = [];
+		const r = mount(TransitionEffectsBeforeSuspension, {
+			load,
+			log: (event: string) => events.push(event),
+		});
+		try {
+			await act(() => {});
+			events.length = 0;
+			r.click('#bump');
+			expect(r.find('#changed-effect').textContent).toBe('0');
+			expect(events).toEqual([]);
+
+			r.click('#urgent');
+			expect(r.find('#fallback').textContent).toBe('fallback');
+			expect(events).not.toContain('cleanup:changed:0');
+			await act(() => urgent.resolve('two'));
+			expect(r.find('#changed-effect').textContent).toBe('2');
+			expect(r.findAll('#fallback')).toHaveLength(0);
+			expect(events.filter((event) => event === 'cleanup:changed:0')).toHaveLength(1);
+			expect(events.filter((event) => event === 'setup:changed:2')).toHaveLength(1);
+		} finally {
+			first.resolve('one');
+			urgent.resolve('two');
+			r.unmount();
+		}
 	});
 
 	it('holds a list that emptied, and swaps to @empty only on commit', async () => {

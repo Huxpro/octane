@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/rsbuild-plugin",
-  "version": "0.1.42",
+  "version": "0.3.10",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -45,6 +45,11 @@
       "types": "./types/node.d.ts",
       "import": "./src/node.js",
       "default": "./src/node.js"
+    },
+    "./seeds": {
+      "types": "./types/seeds.d.ts",
+      "import": "./src/seeds.js",
+      "default": "./src/seeds.js"
     }
   },
   "dependencies": {
@@ -53,7 +58,7 @@
   },
   "peerDependencies": {
     "@rsbuild/core": "^2.0.0",
-    "octane": "workspace:*"
+    "octane": "workspace:^"
   },
   "devDependencies": {
     "@rsbuild/core": "catalog:default",
@@ -62,7 +67,6 @@
     "@types/node": "catalog:default",
     "octane": "workspace:*",
     "playwright": "catalog:default",
-    "type-fest": "catalog:default",
     "vitest": "catalog:default"
   }
 }

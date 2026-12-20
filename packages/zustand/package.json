@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/zustand",
-  "version": "0.1.46",
+  "version": "0.1.95",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -38,6 +38,8 @@
     "./universal": "./src/universal.ts",
     "./vanilla": "./src/vanilla.ts",
     "./shallow": "./src/shallow.ts",
+    "./react/shallow": "./src/shallow.ts",
+    "./vanilla/shallow": "./src/shallow.ts",
     "./middleware": "./src/middleware.ts",
     "./traditional": "./src/traditional.ts"
   },
@@ -48,7 +50,7 @@
     "zustand": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

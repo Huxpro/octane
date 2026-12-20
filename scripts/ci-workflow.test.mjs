@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
+import { projectSelects } from './react-parity/vitest-contract.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflow = readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8');
@@ -26,15 +27,13 @@ const baseVitestModule = await import(pathToFileURL(path.join(REPO, 'vitest.conf
 const parityVitestModule = await import(
 	pathToFileURL(path.join(REPO, 'vitest.react-parity.config.js'))
 );
-const { configureShardedProjects, default: shardedVitestConfig } = await import(
-	pathToFileURL(path.join(REPO, 'vitest.ci-sharded.config.js'))
-);
+const {
+	configureShardedProjects,
+	ISOLATED_COMPILER_SPEC,
+	default: shardedVitestConfig,
+} = await import(pathToFileURL(path.join(REPO, 'vitest.ci-sharded.config.js')));
 const publishWorkflow = readFileSync(path.join(REPO, '.github/workflows/publish.yml'), 'utf8');
 const releaseWorkflow = readFileSync(path.join(REPO, '.github/workflows/release.yml'), 'utf8');
-const draftWorkflow = readFileSync(
-	path.join(REPO, '.github/workflows/draft-agent-prs.yml'),
-	'utf8',
-);
 const labelWorkflow = readFileSync(path.join(REPO, '.github/workflows/label-pr.yml'), 'utf8');
 const reviewReadinessWorkflow = readFileSync(
 	path.join(REPO, '.github/workflows/review-readiness-label.yml'),
@@ -46,6 +45,12 @@ const reviewFeedbackWorkflow = readFileSync(
 );
 const vercelPreviewWorkflow = readFileSync(
 	path.join(REPO, '.github/workflows/vercel-preview.yml'),
+	'utf8',
+);
+const benchWorkflow = readFileSync(path.join(REPO, '.github/workflows/bench.yml'), 'utf8');
+const prBenchWorkflow = readFileSync(path.join(REPO, '.github/workflows/pr-bench.yml'), 'utf8');
+const prBenchCommentWorkflow = readFileSync(
+	path.join(REPO, '.github/workflows/pr-bench-comment.yml'),
 	'utf8',
 );
 const websiteVercelConfig = JSON.parse(
@@ -107,7 +112,7 @@ describe('CI workflow aggregation', () => {
 	test('runs only required-check reporters for draft pull requests', () => {
 		assert.match(
 			workflow,
-			/^  pull_request:\n    branches: \[main, new-lynx\]\n    types: \[opened, reopened, synchronize, ready_for_review, converted_to_draft, closed\]$/m,
+			/^  pull_request:\n    branches: \[main, next, new-lynx, "jon\/update-bindings-\*"\]\n    types: \[opened, reopened, synchronize, ready_for_review, converted_to_draft, closed\]$/m,
 		);
 
 		const draftGuard =
@@ -159,6 +164,20 @@ describe('CI workflow aggregation', () => {
 		assert.doesNotMatch(shard, /input-otp\/tests\/browser\/\*\*\/\*\.spec\.ts/);
 	});
 
+	test('checks the weekly Bench job Lynx fixture contracts on every pull request', () => {
+		// Bench runs these before its ratio guards. A Lynx source change that
+		// broke them only on the weekly schedule kept every guard from running.
+		const workflowTests = packageJson.scripts['ci:workflow:test'].split(' ');
+		for (const suite of [
+			'benchmarks/lynx-table/stages/*.test.mjs',
+			'benchmarks/lynx-list/*.test.mjs',
+			'benchmarks/lynx-render/*.test.mjs',
+		]) {
+			assert.ok(benchWorkflow.includes(`node --test ${suite}`), suite);
+			assert.ok(workflowTests.includes(suite), suite);
+		}
+	});
+
 	test('runs and reports tests only on Node 24 while retaining the Node 22 engine baseline', () => {
 		const shard = jobSource('test_shard');
 		assert.match(shard, /name: test shard \(Node 24, \$\{\{ matrix\.shard \}\}\)/);
@@ -181,6 +200,9 @@ describe('CI workflow aggregation', () => {
 
 	test('runs both Three compatibility lanes in one job with isolated worktrees', () => {
 		const compat = jobSource('three_compat');
+		const current = compat.slice(
+			compat.indexOf('      - name: Test Three compatibility (current)'),
+		);
 		const provenance = stepScript(workflow, 'Verify full-suite provenance');
 
 		assert.match(compat, /^    name: Three compatibility$/m);
@@ -203,9 +225,8 @@ describe('CI workflow aggregation', () => {
 		);
 		assert.match(
 			compat,
-			/name: Test Three compatibility \(current\)[\s\S]*?working-directory: \$\{\{ runner\.temp \}\}\/octane-three-compat-current[\s\S]*?TYPES_VERSION="\$\(pnpm view "@types\/three@latest" version\)"[\s\S]*?THREE_VERSION="\$\(pnpm view "three@\$\{TYPES_RELEASE_LINE\}\.x" version\)"/,
+			/name: Test Three compatibility \(current\)[\s\S]*?working-directory: \$\{\{ runner\.temp \}\}\/octane-three-compat-current[\s\S]*?THREE_VERSION_SPEC: latest/,
 		);
-		assert.doesNotMatch(compat, /THREE_VERSION_SPEC: latest/);
 		assert.match(
 			compat,
 			/if: \$\{\{ !cancelled\(\) && steps\.prepare_three_compat\.outcome == 'success' \}\}/,
@@ -216,15 +237,35 @@ describe('CI workflow aggregation', () => {
 			2,
 		);
 		assert.equal(
-			[...compat.matchAll(/test "\$RESOLVED_TYPES_VERSION" = "\$TYPES_VERSION"/g)].length,
+			[...compat.matchAll(/test "\$THREE_RELEASE_LINE" = "\$TYPES_RELEASE_LINE"/g)].length,
 			1,
 		);
-		assert.equal(
-			[...compat.matchAll(/test "\$THREE_RELEASE_LINE" = "\$TYPES_RELEASE_LINE"/g)].length,
-			2,
+		assert.match(current, /TYPES_VERSION="\$\(pnpm view @types\/three@latest version\)"/);
+		assert.match(current, /test "\$\{TYPED_THREE_VERSION%\.\*\}" = "\$TYPES_RELEASE_LINE"/);
+		assert.match(current, /test "\$RESOLVED_TYPES_VERSION" = "\$TYPES_VERSION"/);
+		const typedPairInstall = current.indexOf(
+			'"three@${TYPES_RELEASE_LINE}.x" "@types/three@$TYPES_VERSION"',
 		);
+		const typecheck = current.indexOf(
+			'pnpm exec tsc --noEmit -p packages/three/typetests/tsconfig.json',
+		);
+		const typedRuntimeTest = current.indexOf(
+			'OCTANE_THREE_COMPAT_VERSION="$TYPED_THREE_VERSION" pnpm --dir packages/three test:compat',
+		);
+		const latestRuntimeInstall = current.indexOf('"three@$THREE_VERSION"');
+		const latestRuntimeAssertion = current.indexOf(
+			'test "$RESOLVED_THREE_VERSION" = "$THREE_VERSION"',
+		);
+		const latestRuntimeTest = current.indexOf(
+			'OCTANE_THREE_COMPAT_VERSION="$THREE_VERSION" pnpm --dir packages/three test:compat',
+		);
+		assert.ok(typedPairInstall >= 0 && typedPairInstall < typecheck);
+		assert.ok(typecheck < typedRuntimeTest);
+		assert.ok(typedRuntimeTest < latestRuntimeInstall);
+		assert.ok(latestRuntimeInstall < latestRuntimeAssertion);
+		assert.ok(latestRuntimeAssertion < latestRuntimeTest);
 		assert.equal(
-			[...compat.matchAll(/pnpm exec tsgo --noEmit -p packages\/three\/tsconfig\.json/g)].length,
+			[...compat.matchAll(/pnpm exec octane-tsc -p packages\/three\/tsconfig\.json/g)].length,
 			2,
 		);
 		assert.equal(
@@ -232,7 +273,7 @@ describe('CI workflow aggregation', () => {
 				.length,
 			2,
 		);
-		assert.equal([...compat.matchAll(/pnpm --dir packages\/three test:compat/g)].length, 2);
+		assert.equal([...compat.matchAll(/pnpm --dir packages\/three test:compat/g)].length, 3);
 		assert.match(provenance, /^\s+"Three compatibility",$/m);
 		assert.doesNotMatch(provenance, /Three compatibility \(\$\{lane\}\)/);
 	});
@@ -264,6 +305,26 @@ describe('CI workflow aggregation', () => {
 		assert.doesNotMatch(provenance, /Lynx compatibility \(\$\{lane\}\)/);
 	});
 
+	test('checks the downstream @ui-sdk/octane adapter at one pinned commit, advisory', () => {
+		const downstream = jobSource('ui_sdk_downstream');
+		const provenance = stepScript(workflow, 'Verify full-suite provenance');
+		const script = readFileSync(path.join(REPO, 'scripts/ui-sdk-downstream.mjs'), 'utf8');
+
+		assert.match(downstream, /^    name: UI SDK downstream$/m);
+		assert.equal([...downstream.matchAll(/pnpm install --frozen-lockfile/g)].length, 1);
+		assert.match(
+			downstream,
+			/run: node scripts\/ui-sdk-downstream\.mjs --dir "\$RUNNER_TEMP\/octane-ui-sdk"\n/,
+		);
+		assert.match(downstream, /run: git diff --exit-code -- pnpm-lock\.yaml/);
+		assert.match(script, /^\trevision: '[0-9a-f]{40}',$/m);
+		// Advisory until the adapter lives in vercel-labs/ui: its failure fails
+		// neither the run, which publishing requires, nor CI provenance.
+		assert.match(downstream, /^    continue-on-error: true$/m);
+		assert.doesNotMatch(provenance, /UI SDK downstream/);
+		assert.doesNotMatch(jobSource('provenance'), /ui_sdk_downstream|UI_SDK_DOWNSTREAM/);
+	});
+
 	test('skips expensive jobs only after the committed scope classifier opts out', () => {
 		assert.match(
 			jobSource('release_change'),
@@ -283,6 +344,7 @@ describe('CI workflow aggregation', () => {
 			'example_shard',
 			'three_compat',
 			'lynx_compat',
+			'ui_sdk_downstream',
 			'package',
 		]) {
 			assert.match(
@@ -294,6 +356,10 @@ describe('CI workflow aggregation', () => {
 
 		assert.doesNotMatch(jobSource('lint_checks'), /outputs\.full_ci/);
 		assert.match(jobSource('lint_checks'), /run: pnpm ci:workflow:test/);
+		assert.match(
+			jobSource('lint_checks'),
+			/- name: Validate MCP skill catalogs\n\s+run: pnpm exec vitest run --project octane-mcp-server packages\/octane-mcp-server\/src\/index\.test\.js\n/,
+		);
 		assert.match(jobSource('lint'), /LINT_CHECKS_RESULT/);
 		assert.match(jobSource('typecheck'), /TYPECHECK_CHECKS_RESULT/);
 		assert.match(jobSource('test'), /\[ "\$FULL_CI" = false \]/);
@@ -330,6 +396,143 @@ describe('CI workflow aggregation', () => {
 		);
 	});
 
+	test('validates the generated release plan before restoring it', () => {
+		const plan = releaseWorkflow.indexOf('      - name: Check for pending releases\n');
+		const start = releaseWorkflow.indexOf('      - name: Validate generated release plan\n');
+		const restore = releaseWorkflow.indexOf(
+			'      - name: Restore checkout after release validation\n',
+		);
+		const reconcile = releaseWorkflow.indexOf(
+			'      - name: Create or update release pull request\n',
+		);
+		assert.ok(plan >= 0 && plan < start && start < restore && restore < reconcile);
+		const validation = releaseWorkflow.slice(start, restore);
+		assert.match(validation, /if: steps\.release_plan\.outputs\.has_releases == 'true'/);
+		assert.match(validation, /pnpm changeset:version\n\s+git diff --check/);
+		assert.doesNotMatch(validation, /continue-on-error:/);
+		// The codemod adapters accept any Octane release from 0.16.7, so a new
+		// release line needs no workflow-time smoke.
+		assert.doesNotMatch(validation, /vitest/);
+	});
+
+	test('records release checks from the fresh branch ref when pull request metadata is stale', async () => {
+		const currentMain = 'current-main';
+		const staleMain = 'stale-main';
+		const staleHead = 'stale-release';
+		const generatedHead = 'generated-release';
+		const listPulls = async () => undefined;
+		const listPullFiles = async () => undefined;
+		const getCommit = async ({ ref }) => {
+			if (ref === generatedHead) {
+				return {
+					data: {
+						sha: generatedHead,
+						commit: {
+							message: 'Version Packages',
+							author: {
+								email: '41898282+github-actions[bot]@users.noreply.github.com',
+							},
+							committer: {
+								email: '41898282+github-actions[bot]@users.noreply.github.com',
+							},
+						},
+						parents: [{ sha: currentMain }],
+					},
+				};
+			}
+			if (ref === staleHead) {
+				return {
+					data: {
+						sha: staleHead,
+						commit: {
+							message: 'Version Packages',
+							author: {
+								email: '41898282+github-actions[bot]@users.noreply.github.com',
+							},
+							committer: {
+								email: '41898282+github-actions[bot]@users.noreply.github.com',
+							},
+						},
+						parents: [{ sha: staleMain }],
+					},
+				};
+			}
+			assert.fail(`unexpected commit ${ref}`);
+		};
+		const pull = {
+			number: 915,
+			title: 'Version Packages',
+			user: { login: 'github-actions[bot]' },
+			base: {
+				ref: 'main',
+				sha: staleMain,
+				repo: { full_name: 'octanejs/octane' },
+			},
+			head: {
+				ref: 'changeset-release/main',
+				sha: staleHead,
+				repo: { full_name: 'octanejs/octane' },
+			},
+		};
+		const checks = [];
+		const github = {
+			rest: {
+				checks: {
+					create: async (check) => checks.push(check),
+				},
+				git: {
+					getRef: async () => ({
+						data: { object: { type: 'commit', sha: generatedHead } },
+					}),
+				},
+				pulls: {
+					get: async () => ({ data: pull }),
+					list: listPulls,
+					listFiles: listPullFiles,
+				},
+				repos: { getCommit },
+			},
+			paginate: async (method) => {
+				if (method === listPulls) return [pull];
+				if (method === getCommit) {
+					return [{ filename: 'packages/example/package.json', status: 'modified' }];
+				}
+				if (method === listPullFiles) {
+					assert.fail('stale pull request files must not authenticate the generated commit');
+				}
+				assert.fail('unexpected paginated request');
+			},
+		};
+		const execute = new AsyncFunction(
+			'github',
+			'context',
+			'core',
+			'setTimeout',
+			stepScript(releaseWorkflow, 'Record lightweight release pull request checks'),
+		);
+
+		await execute(
+			github,
+			{
+				repo: { owner: 'octanejs', repo: 'octane' },
+				runId: 33518770521,
+				serverUrl: 'https://github.com',
+				sha: currentMain,
+			},
+			{ info() {}, notice() {} },
+			(resolve) => resolve(),
+		);
+
+		assert.deepEqual(
+			checks.map(({ name, head_sha }) => ({ name, head_sha })),
+			[
+				{ name: 'lint', head_sha: generatedHead },
+				{ name: 'typecheck', head_sha: generatedHead },
+				{ name: 'bundle size / bundle size checks', head_sha: generatedHead },
+			],
+		);
+	});
+
 	test('keeps cheap parity validation universal and full execution on Node 24', () => {
 		const parity = jobSource('react_parity_shard');
 		const parityAggregate = jobSource('react_parity_checks');
@@ -348,6 +551,10 @@ describe('CI workflow aggregation', () => {
 			/REACT_PARITY_VITEST_REPORT: \$\{\{ runner\.temp \}\}\/react-parity-vitest\/shard-\$\{\{ matrix\.shard \}\}\.json/,
 		);
 		assert.match(parity, /actions\/upload-artifact@/);
+		assert.match(
+			parity,
+			/name: Upload failed React parity diagnostics\s+if: failure\(\)[\s\S]*?name: react-parity-diagnostics-\$\{\{ matrix\.shard \}\}[\s\S]*?\.json\.failed/,
+		);
 		assert.doesNotMatch(parity, /pnpm react-parity:(?:test|validate)/);
 		assert.match(parityAggregate, /^    name: React parity checks$/m);
 		assert.match(parityAggregate, /needs: \[release_change, react_parity_shard\]/);
@@ -357,6 +564,8 @@ describe('CI workflow aggregation', () => {
 		);
 		assert.match(parityAggregate, /actions\/checkout@/);
 		assert.match(parityAggregate, /actions\/download-artifact@/);
+		assert.match(parityAggregate, /pattern: react-parity-vitest-\*/);
+		assert.doesNotMatch(parityAggregate, /react-parity-diagnostics-/);
 		assert.match(
 			parityAggregate,
 			/node scripts\/react-parity\/verify-vitest-shards\.mjs\s+--reports-directory/,
@@ -473,7 +682,7 @@ describe('CI workflow aggregation', () => {
 			reactParityCheck,
 			/relativeFiles: nonVitestShard\.items\.map\(\(item\) => item\.relativeFile\)/,
 		);
-		assert.match(reactParityCheck, /const vitestLanes = loadRequiredVitestLanes\(REPO\)/);
+		assert.match(reactParityCheck, /const vitestLanes = await loadRequiredVitestLanes\(REPO\)/);
 		assert.doesNotMatch(reactParityCheck, /selectParityVitestShard|vitest-lane-timings/);
 		assert.match(reactParityCheck, /reportPath: process\.env\.REACT_PARITY_VITEST_REPORT/);
 		assert.match(reactParityCheck, /createRequiredNonVitestManifestShardPlan/);
@@ -531,6 +740,7 @@ describe('CI workflow aggregation', () => {
 			parityVitestModule.default.test.projects.map((project) => project.test.name).sort(),
 			requiredVitestProjects.sort(),
 		);
+		assert.equal(parityVitestModule.default.test.maxWorkers, process.env.CI ? 2 : undefined);
 		const inputOtpBrowser = parityVitestModule.default.test.projects.find(
 			(project) => project.test.name === 'input-otp-browser',
 		);
@@ -546,12 +756,18 @@ describe('CI workflow aggregation', () => {
 
 		assert.match(combined, new RegExp(`^    name: ${title.replace(/[()]/g, '\\$&')}$`, 'm'));
 		assert.doesNotMatch(combined, /^    strategy:|matrix\./m);
-		assert.equal([...combined.matchAll(/pnpm install --prod false --frozen-lockfile/g)].length, 1);
+		assert.equal([...combined.matchAll(/pnpm install --prod=false --frozen-lockfile/g)].length, 1);
 		assert.equal([...combined.matchAll(/oven-sh\/setup-bun/g)].length, 1);
 		assert.equal([...combined.matchAll(/playwright install --with-deps chromium/g)].length, 1);
+		assert.match(combined, /playwright install --with-deps chromium(?:\n|$)/);
+		assert.match(
+			combined,
+			/pnpm --filter @octanejs\/vite-plugin exec node node_modules\/playwright-webkit\/cli\.js install --with-deps webkit(?:\n|$)/,
+		);
 		for (const spec of [
 			'website-mcp/tests/built-handler.e2e.test.ts',
 			'packages/rspeedy-plugin-octane/tests/packed-consumer.test.ts',
+			'packages/vite-plugin-octane/tests/production.test.ts',
 			'packages/octane-evals/tests/user-app-corpus.test.ts',
 			'packages/octane/tests/register-hook.test.ts',
 			'packages/octane/tests/register-hook-bun.integration.test.mjs',
@@ -593,6 +809,34 @@ describe('CI workflow aggregation', () => {
 		assert.deepEqual(projects.get('rspeedy-plugin-browser').test.include, [browserGlob]);
 	});
 
+	test('keeps isolated compiler coverage in the required Node integration lane', () => {
+		const spec = ISOLATED_COMPILER_SPEC;
+		assert.ok(existsSync(path.join(REPO, spec)));
+		const baseProject = baseVitestModule.default.test.projects.find(
+			({ test }) => test?.name === 'octane',
+		);
+		const shardedProject = shardedVitestConfig.test.projects.find(
+			({ test }) => test?.name === 'octane',
+		);
+		assert.equal(baseProject.testExecution, undefined);
+		assert.deepEqual(shardedProject?.test.include, baseProject.test.include);
+		const owners = (projects) =>
+			projects.filter((entry) => projectSelects(entry, spec, REPO)).map(({ test }) => test.name);
+		assert.deepEqual(owners(baseVitestModule.default.test.projects), ['octane']);
+		assert.deepEqual(owners(shardedVitestConfig.test.projects), []);
+		const lane = jobSource('heavy_node_integration');
+		assert.equal(lane.split(spec).length - 1, 1);
+		assert.ok(
+			lane.includes(
+				[
+					'      - name: Run compiler Vite options tests',
+					"        if: ${{ !cancelled() && steps.install_heavy_node_dependencies.outcome == 'success' }}",
+					`        run: pnpm vitest run --project octane ${spec} --maxWorkers=1`,
+				].join('\n'),
+			),
+		);
+	});
+
 	test('derives sharded projects generically from execution-group ownership', () => {
 		const projects = configureShardedProjects([
 			{ test: { name: 'ordinary', include: ['ordinary/**/*.test.ts'] } },
@@ -622,15 +866,122 @@ describe('CI workflow aggregation', () => {
 		assert.equal(projects[1].testExecution, undefined);
 	});
 
+	test("releases each sharded project's transform cache after its last file", async () => {
+		const Sequencer = shardedVitestConfig.test.sequence.sequencer;
+		const reporter = shardedVitestConfig.test.reporters.at(-1);
+
+		const released = [];
+		const server = (name) => ({
+			environments: {
+				client: { moduleGraph: { invalidateAll: () => released.push(`${name}:client`) } },
+				ssr: { moduleGraph: { invalidateAll: () => released.push(`${name}:ssr`) } },
+			},
+		});
+		const project = (name, vite = server(name)) => ({
+			name,
+			vite,
+			config: { sequence: { groupOrder: 0 }, isolate: true },
+		});
+		const a = project('a');
+		const b = project('b');
+		// A browser instance shares its parent's server, so the two count together.
+		const aClone = project('a-clone', a.vite);
+		const spec = (testProject, file) => ({ project: testProject, moduleId: path.join(REPO, file) });
+		const sequencer = (watch) =>
+			new Sequencer({
+				config: { root: REPO, watch },
+				cache: { getFileTestResults() {}, getFileStats() {} },
+			});
+
+		// The sequencer sorts the files the shard selected, so only they count.
+		await sequencer(false).sort([spec(a, 'a1'), spec(b, 'b1'), spec(aClone, 'a2')]);
+		reporter.onTestModuleEnd({ project: a });
+		assert.deepEqual(released, []);
+		reporter.onTestModuleEnd({ project: b });
+		assert.deepEqual(released, ['b:client', 'b:ssr']);
+		reporter.onTestModuleEnd({ project: aClone });
+		assert.deepEqual(released, ['b:client', 'b:ssr', 'a:client', 'a:ssr']);
+
+		released.length = 0;
+		await sequencer(true).sort([spec(a, 'a1')]);
+		reporter.onTestModuleEnd({ project: a });
+		assert.deepEqual(released, []);
+	});
+
+	test('guards ordinary client framework work in Chromium CI and retains failed results', () => {
+		const steps = jobSource('heavy_integration').split(/\n      - name: /);
+		const guard = steps.find((step) =>
+			step.startsWith('Check ordinary js-framework benchmark work\n'),
+		);
+		const cleanup = steps.find((step) =>
+			step.startsWith('Check ordinary effect cleanup work after ViewTransition\n'),
+		);
+		const upload = steps.find((step) => step.startsWith('Upload js-framework work results\n'));
+		assert.ok(guard, 'missing ordinary client benchmark guard');
+		assert.ok(cleanup, 'missing ordinary effect cleanup guard');
+		assert.ok(upload, 'missing ordinary client benchmark result upload');
+		assert.match(
+			guard,
+			/if: \$\{\{ matrix\.lane == 'browser' && matrix\.playwright_browser == 'chromium' \}\}/,
+		);
+		assert.match(guard, /^        run: node benchmarks\/view-transitions\/js-framework\.mjs 1$/m);
+		assert.match(
+			guard,
+			/^          BENCH_JSON: benchmarks\/results\/view-transitions-js-framework\.json$/m,
+		);
+		assert.match(
+			cleanup,
+			/if: \$\{\{ matrix\.lane == 'browser' && matrix\.playwright_browser == 'chromium' \}\}/,
+		);
+		assert.match(cleanup, /^        run: node benchmarks\/view-transitions\/effect-cleanup\.mjs$/m);
+		assert.match(
+			cleanup,
+			/^          BENCH_JSON: benchmarks\/results\/view-transitions-effect-cleanup\.json$/m,
+		);
+		assert.match(
+			upload,
+			/if: \$\{\{ always\(\) && matrix\.lane == 'browser' && matrix\.playwright_browser == 'chromium' \}\}/,
+		);
+		assert.match(upload, /uses: actions\/upload-artifact@[a-f0-9]{40}/);
+		assert.match(
+			upload,
+			/^          path: \|\n            benchmarks\/results\/view-transitions-js-framework\.json\n            benchmarks\/results\/view-transitions-effect-cleanup\.json$/m,
+		);
+		assert.match(upload, /^          retention-days: 1$/m);
+	});
+
 	test('discovers ordinary browser suites only for Chromium', () => {
 		const heavyIntegration = jobSource('heavy_integration');
 
-		assert.match(heavyIntegration, /- lane: browser\n\s+playwright_browser: chromium/);
-		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 1);
+		const engines = [
+			...heavyIntegration.matchAll(/- lane: browser\n\s+playwright_browser: (\w+)/g),
+		];
+		assert.deepEqual(
+			engines.map((match) => match[1]),
+			['chromium', 'firefox', 'webkit'],
+		);
+		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 3);
+		// One engine failing must not cancel the others.
+		assert.match(heavyIntegration, /strategy:\n(?:\s+#.*\n)*\s+fail-fast: false\n/);
 		assert.equal((heavyIntegration.match(/playwright install --with-deps/g) ?? []).length, 1);
 		assert.match(heavyIntegration, /specs: discovered/);
-		assert.match(heavyIntegration, /SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs\)"/);
+		assert.match(heavyIntegration, /PLAYWRIGHT_BROWSER: \$\{\{ matrix\.playwright_browser \}\}/);
+		assert.match(
+			heavyIntegration,
+			/SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs "\$PLAYWRIGHT_BROWSER"\)"/,
+		);
 		assert.doesNotMatch(heavyIntegration, /packages\/draggable\/tests\/browser/);
+		// Other engines run only the suites whose project lists them.
+		for (const engine of ['firefox', 'webkit']) {
+			const specs = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs', engine], {
+				encoding: 'utf8',
+				cwd: REPO,
+			});
+			assert.deepEqual(specs.trim().split(/\s+/), [
+				'packages/octane/tests/browser/module-worker',
+				'packages/octane/tests/browser/worker-rpc',
+			]);
+		}
 
 		const discovered = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs'], {
 			encoding: 'utf8',
@@ -684,21 +1035,46 @@ describe('CI workflow aggregation', () => {
 				`${stalePrefix} must not remain in Octane Vitest project names`,
 			);
 		}
+		function selectsFile(project, file) {
+			const includes = project.test?.include ?? [];
+			const excludes = project.test?.exclude ?? [];
+			const matches = (pattern) => path.matchesGlob(file, pattern);
+			return (
+				includes.some((pattern) => !pattern.startsWith('!') && matches(pattern)) &&
+				!includes.some((pattern) => pattern.startsWith('!') && matches(pattern.slice(1))) &&
+				!excludes.some(matches)
+			);
+		}
+		const browserFiles = new Set();
 		for (const browserRoot of discovered) {
-			const owners = [...projects.values()].filter((project) => {
-				const includes = project.testExecution?.include ?? project.test?.include ?? [];
-				return includes.some(
-					(pattern) =>
-						typeof pattern === 'string' &&
-						!pattern.startsWith('!') &&
-						(pattern === browserRoot || pattern.startsWith(`${browserRoot}/`)),
-				);
-			});
-			assert.equal(owners.length, 1, `${browserRoot} must have exactly one Vitest project`);
+			const root = path.join(REPO, browserRoot);
+			const files = statSync(root).isDirectory()
+				? globSync('**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts,tsrx}', {
+						cwd: root,
+						exclude: ['**/node_modules/**', '**/.git/**'],
+					}).map((file) => `${browserRoot}/${file}`)
+				: [browserRoot];
+			assert.ok(files.length > 0, `${browserRoot} must contain browser test files`);
+			for (const file of files) browserFiles.add(file);
+		}
+		// Execution groups can share a discovery root while selecting disjoint files.
+		// Every actual test must still run once, in Chromium, outside the unit shards.
+		for (const file of browserFiles) {
+			const owners = [...projects.values()].filter((project) => selectsFile(project, file));
+			assert.equal(owners.length, 1, `${file} must have exactly one Vitest project`);
 			assert.equal(
 				owners[0].testExecution?.group,
 				'heavy-browser',
-				`${browserRoot} must be omitted from ordinary shards`,
+				`${file} must belong to the heavy browser group`,
+			);
+			assert.ok(
+				(owners[0].testExecution.browsers ?? ['chromium']).includes('chromium'),
+				`${file} must run in Chromium`,
+			);
+			assert.equal(
+				[...shardedProjects.values()].some((project) => selectsFile(project, file)),
+				false,
+				`${file} must be omitted from ordinary shards`,
 			);
 		}
 		assert.deepEqual(projects.get('pdf-feasibility').testExecution, {
@@ -728,8 +1104,17 @@ describe('CI workflow aggregation', () => {
 });
 
 describe('Publish workflow validation', () => {
+	test('normalizes generated changelogs before validating and committing a release', () => {
+		assert.match(
+			packageJson.scripts['changeset:version'],
+			/changeset version && node scripts\/normalize-changelogs\.mjs &&/,
+		);
+	});
+
 	test('owns GitHub tag and release reconciliation outside changesets/action', () => {
-		assert.match(publishWorkflow, /createGithubReleases:\s*false/);
+		assert.match(publishWorkflow, /create-github-releases:\s*false/);
+		assert.match(publishWorkflow, /push-git-tags:\s*false/);
+		assert.match(publishWorkflow, /publish-script: pnpm changeset:publish/);
 		assert.match(
 			publishWorkflow,
 			/- name: Reconcile GitHub tags and releases[\s\S]*?if: always\(\) && steps\.npm_release\.outcome == 'success'[\s\S]*?run: pnpm release:reconcile/,
@@ -780,93 +1165,6 @@ describe('Publish workflow validation', () => {
 	});
 });
 
-describe('Agent pull request draft policy', () => {
-	function runConversion({ pull, timeline = [] }) {
-		const converted = [];
-		const notices = [];
-		const failures = [];
-		const github = {
-			rest: {
-				pulls: { get: async () => ({ data: pull }) },
-				issues: { listEventsForTimeline: async () => undefined },
-			},
-			paginate: async () => timeline,
-			graphql: async (_query, variables) => {
-				converted.push(variables.id);
-				return {};
-			},
-		};
-		const execute = new AsyncFunction(
-			'github',
-			'context',
-			'core',
-			stepScript(draftWorkflow, 'Convert an agent-authored pull request back to draft'),
-		);
-
-		return execute(
-			github,
-			{
-				repo: { owner: 'octanejs', repo: 'octane' },
-				payload: { pull_request: { number: pull.number } },
-			},
-			{
-				notice: (message) => notices.push(message),
-				setFailed: (message) => failures.push(message),
-			},
-		).then(() => ({ converted, notices, failures }));
-	}
-
-	const agentPull = {
-		number: 423,
-		node_id: 'PR_node',
-		draft: false,
-		state: 'open',
-		labels: [{ name: 'feat' }, { name: 'agent-authored' }],
-	};
-
-	test('drafts an agent-authored pull request that was opened for review', async () => {
-		const { converted, failures } = await runConversion({ pull: agentPull });
-
-		assert.deepEqual(converted, ['PR_node']);
-		assert.deepEqual(failures, []);
-	});
-
-	test('leaves a pull request alone once it has been marked ready for review', async () => {
-		const { converted, notices } = await runConversion({
-			pull: agentPull,
-			timeline: [{ event: 'labeled' }, { event: 'ready_for_review' }],
-		});
-
-		assert.deepEqual(converted, []);
-		assert.match(notices.join('\n'), /already marked ready for review/);
-	});
-
-	test('ignores a pull request that is already a draft or carries no agent label', async () => {
-		const alreadyDraft = await runConversion({ pull: { ...agentPull, draft: true } });
-		const humanAuthored = await runConversion({
-			pull: { ...agentPull, labels: [{ name: 'feat' }] },
-		});
-
-		assert.deepEqual(alreadyDraft.converted, []);
-		assert.deepEqual(humanAuthored.converted, []);
-	});
-
-	test('runs with a writable token without checking out pull request code', () => {
-		assert.match(draftWorkflow, /on:\n {2}pull_request_target:\n {4}types: \[opened, labeled\]/);
-		assert.match(draftWorkflow, /^ {6}pull-requests: write$/m);
-		assert.match(draftWorkflow, /^ {6}issues: read$/m);
-		assert.match(draftWorkflow, /contains\(github\.event\.pull_request\.labels\.\*\.name/);
-		assert.doesNotMatch(draftWorkflow, /actions\/checkout/);
-		// GitHub's GraphQL permission mapping requires both grants even though
-		// converting a pull request to draft does not change repository content.
-		assert.match(draftWorkflow, /^ {6}contents: write$/m);
-		assert.match(
-			draftWorkflow,
-			/github-token: \$\{\{ secrets\.DRAFT_PR_TOKEN \|\| secrets\.GITHUB_TOKEN \}\}/,
-		);
-	});
-});
-
 describe('Agent pull request body policy', () => {
 	test('preserves bot-managed summaries when updating an existing pull request', () => {
 		assert.match(createPrSkill, /fetch its current body with `gh pr view`/);
@@ -892,18 +1190,13 @@ describe('Pull request labels', () => {
 		body = `## Provenance\n\n${EMPTY}\n`,
 		labels = [],
 		state = 'open',
-		runDraftPolicy = false,
-		timeline = [],
 	}) {
 		const added = [];
 		const removed = [];
-		const converted = [];
 		const notices = [];
 		const failures = [];
 		const pull = {
 			number: 500,
-			node_id: 'PR_node',
-			draft: false,
 			state,
 			title,
 			body,
@@ -924,13 +1217,7 @@ describe('Pull request labels', () => {
 						removed.push(name);
 						pull.labels = pull.labels.filter((label) => label.name !== name);
 					},
-					listEventsForTimeline: async () => undefined,
 				},
-			},
-			paginate: async () => timeline,
-			graphql: async (_query, variables) => {
-				converted.push(variables.id);
-				return {};
 			},
 		};
 		const executeLabeller = new AsyncFunction(
@@ -948,18 +1235,12 @@ describe('Pull request labels', () => {
 			setFailed: (message) => failures.push(message),
 		};
 
-		return executeLabeller(github, context, core)
-			.then(() => {
-				if (!runDraftPolicy) return;
-				const executeDraftPolicy = new AsyncFunction(
-					'github',
-					'context',
-					'core',
-					stepScript(labelWorkflow, 'Convert an agent-authored pull request back to draft'),
-				);
-				return executeDraftPolicy(github, context, core);
-			})
-			.then(() => ({ added, removed, converted, notices, failures }));
+		return executeLabeller(github, context, core).then(() => ({
+			added,
+			removed,
+			notices,
+			failures,
+		}));
 	}
 
 	test('reads the type off a conventional-commit title', async () => {
@@ -1036,29 +1317,6 @@ describe('Pull request labels', () => {
 
 		assert.deepEqual(added, ['feat', 'agent-authored']);
 		assert.deepEqual(failures, []);
-	});
-
-	test('labels and drafts a ready agent pull request in one workflow run', async () => {
-		const { added, converted, failures } = await runLabeller({
-			title: 'feat(zag): add bindings',
-			body: `## Provenance\n\n${TICKED}\n`,
-			runDraftPolicy: true,
-		});
-
-		assert.deepEqual(added, ['feat', 'agent-authored']);
-		assert.deepEqual(converted, ['PR_node']);
-		assert.deepEqual(failures, []);
-	});
-
-	test('does not redraft an agent pull request after a deliberate ready transition', async () => {
-		const { converted, notices } = await runLabeller({
-			body: `## Provenance\n\n${TICKED}\n`,
-			runDraftPolicy: true,
-			timeline: [{ event: 'ready_for_review' }],
-		});
-
-		assert.deepEqual(converted, []);
-		assert.match(notices.join('\n'), /already marked ready for review/);
 	});
 
 	test('tolerates the checkbox spellings a real body contains', async () => {
@@ -1165,16 +1423,14 @@ describe('Pull request labels', () => {
 	});
 
 	test('removes a stale agent label when provenance is missing', async () => {
-		const { added, removed, converted, failures } = await runLabeller({
+		const { added, removed, failures } = await runLabeller({
 			title: 'docs: a thing',
 			body: 'No template here.',
 			labels: ['docs', 'agent-authored'],
-			runDraftPolicy: true,
 		});
 
 		assert.deepEqual(added, []);
 		assert.deepEqual(removed, ['agent-authored']);
-		assert.deepEqual(converted, []);
 		assert.deepEqual(failures, []);
 	});
 
@@ -1209,21 +1465,16 @@ describe('Pull request labels', () => {
 		);
 		assert.match(labelWorkflow, /^ {6}issues: read$/m);
 		assert.match(labelWorkflow, /^ {6}pull-requests: write$/m);
-		assert.match(labelWorkflow, /^ {6}contents: write$/m);
-		assert.match(
-			labelWorkflow,
-			/- name: Convert an agent-authored pull request back to draft[\s\S]*?if: always\(\)/,
-		);
-		assert.match(
-			labelWorkflow,
-			/github-token: \$\{\{ secrets\.DRAFT_PR_TOKEN \|\| secrets\.GITHUB_TOKEN \}\}/,
-		);
+		assert.doesNotMatch(labelWorkflow, /contents: write/);
 		assert.doesNotMatch(labelWorkflow, /actions\/checkout/);
-		assert.equal(
-			(labelWorkflow.match(/^ {10}retries: 3$/gm) ?? []).length,
-			2,
-			'both GitHub API steps retry transient failures',
-		);
+		assert.match(labelWorkflow, /^ {10}retries: 3$/m);
+	});
+
+	test('leaves an agent pull request in the draft state its author chose', () => {
+		for (const name of readdirSync(path.join(REPO, '.github/workflows'))) {
+			const source = readFileSync(path.join(REPO, '.github/workflows', name), 'utf8');
+			assert.doesNotMatch(source, /convertPullRequestToDraft/, name);
+		}
 	});
 });
 
@@ -1411,6 +1662,154 @@ describe('Review readiness label', () => {
 		});
 
 		assert.match(result.failures.join('\n'), /remove failed with 500/);
+	});
+});
+
+describe('Pull request benchmark report', () => {
+	test('measures base and merge commit in one unprivileged job', () => {
+		assert.match(prBenchWorkflow, /^on:\n {2}pull_request:\n/m);
+		assert.match(prBenchWorkflow, /^permissions:\n {2}contents: read$/m);
+		assert.match(prBenchWorkflow, /if: github\.event\.pull_request\.draft == false/);
+		for (const results of ['base', 'head']) {
+			assert.ok(
+				prBenchWorkflow.includes(
+					`node benchmarks/bench.mjs --results-dir="$RESULTS/${results}" bundle-size bundle-reachability`,
+				),
+			);
+		}
+		assert.ok(
+			prBenchWorkflow.includes(
+				'node benchmarks/js-framework/pair.mjs --base-tree="$BASE_TREE" \\\n' +
+					'            --base-json="$RESULTS/base/js-framework.json" \\\n' +
+					'            --head-json="$RESULTS/head/js-framework.json"',
+			),
+		);
+		assert.ok(prBenchWorkflow.includes('--base="$RESULTS/base" --head="$RESULTS/head"'));
+		for (const suite of ['benchmarks/pr-report.test.mjs', 'benchmarks/lib/stats.test.mjs']) {
+			assert.ok(packageJson.scripts['ci:workflow:test'].split(' ').includes(suite), suite);
+		}
+	});
+
+	// The pull request's recorded base trails main once other merges land, so a
+	// delta against it included their changes (#1560, #1578, #1594).
+	test("compares against the merge commit's first parent", () => {
+		assert.match(prBenchWorkflow, /fetch-depth: 2\n/);
+		assert.match(prBenchWorkflow, /base=\$\(git rev-parse HEAD\^1\)\n/);
+		assert.match(prBenchWorkflow, /git worktree add --detach "\$RUNNER_TEMP\/base" "\$base"/);
+		assert.doesNotMatch(
+			prBenchWorkflow,
+			/^\s+BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha/m,
+		);
+	});
+
+	// #1055: the Lynx compiler backend is judged against this suite, so a pull
+	// request touching the Lynx path sees its numbers without being gated by them.
+	test('reports lynx-render, path-filtered, without gating on it', () => {
+		const step = prBenchWorkflow.slice(
+			prBenchWorkflow.indexOf('- name: Benchmark lynx-render (report only)'),
+			prBenchWorkflow.indexOf('- name: Render report'),
+		);
+		assert.match(step, /git diff --name-only HEAD\^1 HEAD \| grep -qE "\$lynx_paths"/);
+		for (const prefix of [
+			'packages/lynx/',
+			'packages/rspeedy-plugin-octane/',
+			'benchmarks/lynx-render/',
+		]) {
+			assert.ok(step.includes(prefix), prefix);
+		}
+		for (const results of ['base', 'head']) {
+			assert.ok(
+				step.includes(
+					`node benchmarks/bench.mjs --quick --results-dir="$RESULTS/${results}" lynx-render`,
+				),
+				results,
+			);
+		}
+		assert.equal(step.match(/\|\| echo "::warning::/g)?.length, 2);
+	});
+
+	test('fails after uploading the report when a gate fails', () => {
+		const render = prBenchWorkflow.indexOf('- name: Render report');
+		const upload = prBenchWorkflow.indexOf('- name: Upload report');
+		const fail = prBenchWorkflow.indexOf('- name: Fail on added work or a failed benchmark');
+		assert.ok(render !== -1 && render < upload && upload < fail);
+		assert.match(prBenchWorkflow, /--out="\$RESULTS\/report\/report\.md" \|\| status=\$\?/);
+		assert.match(
+			prBenchWorkflow,
+			/if: steps\.bytes\.outputs\.status != '0' \|\| steps\.report\.outputs\.status != '0'/,
+		);
+	});
+
+	test('posts the report from the default branch without running pull request code', () => {
+		assert.match(
+			prBenchCommentWorkflow,
+			/workflow_run:\n {4}workflows: \[PR bench\]\n {4}types: \[completed\]/,
+		);
+		assert.match(prBenchCommentWorkflow, /^permissions: \{\}$/m);
+		assert.equal(prBenchCommentWorkflow.match(/actions\/checkout@/g)?.length, 1);
+		assert.ok(
+			prBenchCommentWorkflow.includes('ref: ${{ github.event.repository.default_branch }}'),
+		);
+		assert.doesNotMatch(prBenchCommentWorkflow, /pnpm|node benchmarks|head_branch|head\.ref/);
+		assert.ok(prBenchCommentWorkflow.includes('candidate.head.sha === sha'));
+		assert.ok(prBenchCommentWorkflow.includes('read("head-sha").trim() !== sha'));
+		assert.ok(prBenchCommentWorkflow.includes('comment.body?.startsWith(COMMENT_MARKER)'));
+	});
+
+	// A newer cancelled rerun, or a run that produced no report, used to hide real data.
+	test('picks the newest completed run for the commit that produced data', async () => {
+		const sha = 'a'.repeat(40);
+		const run = (id, path, conclusion) => ({
+			id,
+			path: `.github/workflows/${path}`,
+			head_sha: sha,
+			conclusion,
+		});
+		const listed = {
+			'pr-bench.yml': [
+				run(30, 'pr-bench.yml', 'cancelled'),
+				run(20, 'pr-bench.yml', 'success'),
+				run(9, 'pr-bench.yml', 'failure'),
+			],
+		};
+		const artifacts = new Set([9, 30, 70]);
+		const queries = [];
+		const outputs = {};
+		const execute = new AsyncFunction(
+			'github',
+			'context',
+			'core',
+			stepScript(prBenchCommentWorkflow, 'Find runs for the commit'),
+		);
+		const github = {
+			rest: {
+				actions: {
+					listWorkflowRuns: async (query) => {
+						queries.push(query);
+						return { data: { workflow_runs: listed[query.workflow_id] } };
+					},
+					listWorkflowRunArtifacts: async ({ run_id }) => ({
+						data: { artifacts: artifacts.has(run_id) ? [{ expired: false }] : [] },
+					}),
+				},
+			},
+		};
+		const core = { setOutput: (name, value) => (outputs[name] = value) };
+		const context = (workflow_run) => ({
+			repo: { owner: 'o', repo: 'r' },
+			payload: { workflow_run },
+		});
+
+		await execute(github, context(run(20, 'pr-bench.yml', 'success')), core);
+		assert.deepEqual(outputs, { bench: '9' });
+		assert.ok(queries.every((query) => query.status === 'completed' && query.head_sha === sha));
+
+		await execute(github, context(run(70, 'pr-bench.yml', 'failure')), core);
+		assert.deepEqual(outputs, { bench: '70' });
+
+		artifacts.clear();
+		await execute(github, context(run(20, 'pr-bench.yml', 'success')), core);
+		assert.deepEqual(outputs, { bench: '' });
 	});
 });
 
@@ -1832,16 +2231,13 @@ describe('Vercel preview workflow', () => {
 		assert.match(writtenComments.at(-1).body, /URL pending/);
 	});
 
-	test('keeps production automatic and delegates labeled previews to the Vercel GitHub App', () => {
+	test('disables automatic Git deployments for both websites', () => {
 		for (const config of [websiteVercelConfig, mcpVercelConfig]) {
-			assert.deepEqual(config.git.deploymentEnabled, {
-				'*': false,
-				'**': false,
-				main: true,
-				'deploy-preview-pr-*': true,
-			});
+			assert.equal(config.git.deploymentEnabled, false);
 		}
+	});
 
+	test('publishes labeled preview branches and reports their deployment status', () => {
 		assert.match(
 			vercelPreviewWorkflow,
 			/on:\n {2}pull_request_target:\n {4}types: \[labeled, unlabeled, closed\]/,

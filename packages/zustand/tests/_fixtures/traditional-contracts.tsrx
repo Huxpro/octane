@@ -1,6 +1,7 @@
 import { useState } from 'octane';
 import { createStore } from '@octanejs/zustand/vanilla';
 import type { StoreApi } from '@octanejs/zustand/vanilla';
+import { shallow } from '@octanejs/zustand/shallow';
 import { useStoreWithEqualityFn } from '@octanejs/zustand/traditional';
 
 export type SelectionState = { first: number; second: number };
@@ -21,9 +22,29 @@ export function SelectionReader(props: {
 	generation?: number;
 }) @{
 	const selection = useStoreWithEqualityFn(props.api, props.selector, props.equalityFn);
-	<output id="selection" data-generation={String(props.generation ?? 0)}>{String(
-		selection.value,
-	) as string}</output>
+	<output id="selection" data-generation={String(props.generation ?? 0)}>
+		{String(selection.value) as string}
+	</output>
+}
+
+type EndpointState = { active: boolean; x: number };
+
+function selectEndpoint(state: EndpointState) {
+	return state.active ? { to: { x: state.x } } : { to: null };
+}
+
+export function EndpointReader() @{
+	const [api] = useState(() => createStore<EndpointState>(() => ({ active: false, x: 1 })));
+	const { to } = useStoreWithEqualityFn(api, selectEndpoint, shallow);
+	<section>
+		<button
+			id="advance-endpoint"
+			onClick={() => api.setState(({ x }) => ({ active: true, x: x + 1 }))}
+		>
+			Update
+		</button>
+		<output id="endpoint">{(to ? String(to.x) : 'idle') as string}</output>
+	</section>
 }
 
 type ErrorState = { value: string | number };
@@ -55,11 +76,12 @@ function EqualityErrorReader(props: { api: ErrorStore }) @{
 
 export function TraditionalErrors(props: { kind: 'selector' | 'equality' }) @{
 	const [api] = useState(() => createStore<ErrorState>(() => ({ value: 'ready' })));
-	const Reader =
-		props.kind === 'selector' ? SelectorErrorReader : EqualityErrorReader;
+	const Reader = props.kind === 'selector' ? SelectorErrorReader : EqualityErrorReader;
 
 	<section>
-		<button id="break-selection" onClick={() => api.setState({ value: 1 })}>break</button>
+		<button id="break-selection" onClick={() => api.setState({ value: 1 })}>
+			break
+		</button>
 		<button id="repair-selection" onClick={() => api.setState({ value: 'recovered' })}>
 			repair
 		</button>
@@ -68,7 +90,9 @@ export function TraditionalErrors(props: { kind: 'selector' | 'equality' }) @{
 		} @catch (error, reset) {
 			<div>
 				<output id="selection-error">{String(error) as string}</output>
-				<button id="retry-selection" onClick={() => reset()}>retry</button>
+				<button id="retry-selection" onClick={() => reset()}>
+					retry
+				</button>
 			</div>
 		}
 	</section>

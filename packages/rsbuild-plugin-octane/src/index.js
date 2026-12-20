@@ -25,12 +25,15 @@ import {
 	write_project_generated_file,
 } from '@octanejs/app-core/codegen';
 import { OctaneRspackPlugin } from '@octanejs/rspack-plugin';
-import { createOctaneCompiler } from 'octane/compiler/bundler';
+import {
+	INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
+	createOctaneCompiler,
+} from 'octane/compiler/bundler';
 
 import { finalizeOctaneRsbuildOutput } from './build.js';
 import { OctaneClientAssetsPlugin } from './client-assets-plugin.js';
 import { createOctaneDevMiddleware } from './dev-server.js';
-import { markHydrationEntry } from './html.js';
+import { assertEarlyHydrationEntry, markHydrationEntry } from './html.js';
 import {
 	collectClientEntries,
 	discoverServerModules,
@@ -133,6 +136,21 @@ function hasRoutes(config) {
 }
 
 /**
+ * The renderer-free islands entry and its shell checks exist only in the Vite
+ * integration so far. Refuse the route option rather than hydrating the shell.
+ * @param {import('@octanejs/app-core').ResolvedOctaneConfig | null} config
+ */
+function assertSupportedHydration(config) {
+	const route = config?.router.routes.find(
+		(candidate) => candidate.type === 'render' && candidate.hydrate === 'islands',
+	);
+	if (route)
+		throw new Error(
+			`[@octanejs/rsbuild-plugin] RenderRoute ${JSON.stringify(route.path)} uses hydrate: 'islands', which this integration does not support yet. Use @octanejs/vite-plugin or remove the option.`,
+		);
+}
+
+/**
  * @param {import('@octanejs/app-core').ResolvedOctaneConfig} config
  * @param {boolean | undefined} strongOverride
  */
@@ -147,15 +165,20 @@ function configSignature(config, strongOverride) {
 						entry: route.entry,
 						layout: route.layout,
 						status: route.status,
+						hydrate: route.hydrate,
 					}
-				: { type: route.type, path: route.path, methods: route.methods },
+				: route.type === 'router'
+					? { type: route.type, path: route.path, routes: route.routes }
+					: { type: route.type, path: route.path, methods: route.methods },
 		),
 		preHydrate: config.router.preHydrate,
 		rootBoundary: config.rootBoundary,
+		data: config.data,
 		server: config.server,
 		compiler: {
 			renderers: config.compiler.renderers.signature,
 			strong: strongOverride ?? config.compiler.strong,
+			strongDependencies: config.compiler.strongDependencies,
 		},
 	});
 }
@@ -235,6 +258,7 @@ function assertRootPublicPaths(config, clientEnvironment) {
  *   hmr?: boolean,
  *   parallel?: boolean | { maxWorkers?: number },
  *   cssModuleConstants?: import('@octanejs/rspack-plugin').OctaneRspackPluginOptions['cssModuleConstants'],
+ *   textTypes?: import('@octanejs/rspack-plugin').OctaneRspackPluginOptions['textTypes'],
  *   profile?: boolean,
  *   strong?: boolean,
  *   exclude?: string[],
@@ -265,14 +289,20 @@ export function pluginOctane(inlineOptions = {}) {
 					})
 				: null;
 			const initialConfig = initialLoaded?.config ?? null;
+			assertSupportedHydration(initialConfig);
 			const strong = inlineOptions.strong ?? initialConfig?.compiler.strong;
+			const strongDependencies = initialConfig?.compiler.strongDependencies;
 			const appEnabled = hasRoutes(initialConfig);
 			const buildTargetPlan =
 				initialConfig?.build.target === undefined
 					? null
 					: createBuildTargetPlan(initialConfig.build.target);
 			const neutralCompiler = appEnabled
-				? createOctaneCompiler({ root, ...(strong === undefined ? null : { strong }) })
+				? createOctaneCompiler({
+						root,
+						...(strong === undefined ? null : { strong }),
+						...(strongDependencies === undefined ? null : { strongDependencies }),
+					})
 				: null;
 			let currentConfig = initialConfig;
 			let lastConfigSignature = initialLoaded
@@ -324,6 +354,7 @@ export function pluginOctane(inlineOptions = {}) {
 					throw error;
 				}
 				registerConfigDependencies(context, loaded);
+				assertSupportedHydration(loaded.config);
 				const signature = configSignature(loaded.config, inlineOptions.strong);
 				if (lastConfigSignature && signature !== lastConfigSignature) configNeedsReload = true;
 				lastConfigSignature = signature;
@@ -393,6 +424,18 @@ export function pluginOctane(inlineOptions = {}) {
 					server: { htmlFallback: false, historyApiFallback: false },
 					environments: {
 						[clientEnvironment]: {
+							// Keep the generated bootstrap self-contained by default, including
+							// downlevel helpers. Explicit splitting remains subject to the
+							// emitted-entry ownership check instead of being silently replaced.
+							...(watchedConfig.splitChunks !== false &&
+							Object.keys(watchedConfig.splitChunks ?? {}).length === 0 &&
+							watchedConfig.environments?.[clientEnvironment]?.splitChunks !== false &&
+							Object.keys(watchedConfig.environments?.[clientEnvironment]?.splitChunks ?? {})
+								.length === 0 &&
+							watchedConfig.performance?.chunkSplit === undefined &&
+							watchedConfig.environments?.[clientEnvironment]?.performance?.chunkSplit === undefined
+								? { splitChunks: { chunks: 'async' } }
+								: {}),
 							...targetConfig,
 							source: { entry: { [CLIENT_ENTRY_NAME]: clientEntryFile } },
 							html: { template },
@@ -476,7 +519,12 @@ export function pluginOctane(inlineOptions = {}) {
 						}));
 						return create_client_entry_source({
 							staticEntries: entries,
+							clientBuildIdExpression: '__webpack_hash__',
 							generatedBy: PLUGIN_NAME,
+							data: Boolean(loaded.config.data),
+							dataRootModuleId: localRequire.resolve('@octanejs/app-core/data-root'),
+							seedsModuleId: localRequire.resolve('@octanejs/app-core/seeds'),
+							router: loaded.config.router.routes.some((route) => route.type === 'router'),
 						});
 					},
 				);
@@ -513,10 +561,16 @@ export function pluginOctane(inlineOptions = {}) {
 							octaneConfigPath: loaded.configPath,
 							configImportPath: loaded.configPath,
 							rootBoundary: loaded.config.rootBoundary,
+							data: loaded.config.data,
+							dataRootModuleId: localRequire.resolve('@octanejs/app-core/data-root'),
 							rpcModulePaths: serverModules.ids,
 							...(webWorkerServer ? { mode: 'webworker' } : null),
 							...(production && !webWorkerServer
-								? { clientAssetMapFile: CLIENT_ASSET_MAP }
+								? {
+										clientAssetMapFile: CLIENT_ASSET_MAP,
+										clientBuildFile: 'octane-client-build.json',
+										independentHydrationManifestFile: INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
+									}
 								: { clientAssetMap: {} }),
 							resolveImport: (id) => resolveProjectModule(id, root),
 							configModuleId: localRequire.resolve('@octanejs/app-core/config'),
@@ -547,12 +601,17 @@ export function pluginOctane(inlineOptions = {}) {
 					new OctaneRspackPlugin({
 						root,
 						environment,
+						clientBuildMode: productionBuild ? 'production' : 'development',
 						transpile: false,
 						...(inlineOptions.parallel === undefined ? null : { parallel: inlineOptions.parallel }),
 						...(inlineOptions.cssModuleConstants === undefined
 							? null
 							: { cssModuleConstants: inlineOptions.cssModuleConstants }),
+						...(inlineOptions.textTypes === undefined
+							? null
+							: { textTypes: inlineOptions.textTypes }),
 						...(strong === undefined ? null : { strong }),
+						...(strongDependencies === undefined ? null : { strongDependencies }),
 						...(inlineOptions.hmr === undefined ? null : { hmr: inlineOptions.hmr }),
 						...(inlineOptions.profile === undefined
 							? null
@@ -638,6 +697,9 @@ export function pluginOctane(inlineOptions = {}) {
 
 			api.modifyHTML((html, context) => {
 				if (context.environment.name !== clientEnvironment) return html;
+				if (isProductionBuild()) {
+					assertEarlyHydrationEntry(context.compilation, CLIENT_ENTRY_NAME, clientEntryFile);
+				}
 				const entrypoint = context.compilation.entrypoints.get(CLIENT_ENTRY_NAME);
 				const entryFiles = entrypoint?.getEntrypointChunk().files ?? [];
 				return markHydrationEntry(html, entryFiles);
@@ -678,6 +740,7 @@ export function pluginOctane(inlineOptions = {}) {
 					root,
 					config: loaded.config,
 					assetMapFilename: CLIENT_ASSET_MAP,
+					independentHydrationManifestFilename: INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
 					log: createLog(api.logger),
 				});
 			});

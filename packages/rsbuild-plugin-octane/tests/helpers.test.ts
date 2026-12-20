@@ -15,6 +15,7 @@ import * as appCore from '@octanejs/app-core';
 import { resolveOctaneConfig } from '@octanejs/app-core/config';
 import * as rsbuildPlugin from '../src/index.js';
 import { finalizeOctaneRsbuildOutput } from '../src/build.js';
+import { createOctaneDevMiddleware } from '../src/dev-server.js';
 import { isRsbuildOwnedUrl, markHydrationEntry } from '../src/html.js';
 import {
 	collectClientEntries,
@@ -237,6 +238,16 @@ describe('production output finalization', () => {
 	it('moves late client metadata beside the server entry before invoking the adapter', async () => {
 		write(root, 'build/client/index.html', '<html>client</html>');
 		write(root, 'build/client/octane-client-assets.json', '{"/src/Page.tsrx":{}}\n');
+		write(
+			root,
+			'build/client/octane-client-build.json',
+			'{"version":1,"buildId":"fixture","mode":"production","capabilities":{"independentHydration":false}}\n',
+		);
+		write(
+			root,
+			'build/client/octane-independent-hydration.json',
+			'{"version":1,"buildId":"fixture","widgets":{}}\n',
+		);
 		write(root, 'build/client/static/js/octane.js', 'client');
 		write(root, 'build/server/entry.js', 'export const handler = true;\n');
 		write(root, 'build/server/index.html', '<html>stale</html>');
@@ -255,6 +266,10 @@ describe('production output finalization', () => {
 		expect(readFileSync(join(root, 'build/server/octane-client-assets.json'), 'utf8')).toContain(
 			'/src/Page.tsrx',
 		);
+		expect(existsSync(join(root, 'build/client/octane-independent-hydration.json'))).toBe(false);
+		expect(
+			readFileSync(join(root, 'build/server/octane-independent-hydration.json'), 'utf8'),
+		).toContain('"buildId":"fixture"');
 		expect(existsSync(join(root, 'build/client/static/js/octane.js'))).toBe(true);
 		expect(adapt).toHaveBeenCalledOnce();
 		expect(adapt).toHaveBeenCalledWith(
@@ -278,5 +293,55 @@ describe('production output finalization', () => {
 			'Client asset metadata was not emitted',
 		);
 		expect(readFileSync(join(root, 'dist/client/index.html'), 'utf8')).toBe('<html>client</html>');
+	});
+});
+
+describe('Rsbuild dev middleware routing', () => {
+	async function passedToRsbuild(url: string) {
+		const middleware = createOctaneDevMiddleware({
+			server: {
+				environments: {
+					web: {
+						getStats: async () => ({
+							hasErrors: () => false,
+							hash: 'dev-build',
+							toJson: () => ({ assets: [] }),
+						}),
+						getTransformedHtml: async () => {
+							throw new Error('Octane claimed the request');
+						},
+					},
+					node: {
+						loadBundle: async () => ({
+							manifest: {
+								routes: [
+									new ServerRoute({ path: '/api/health', handler: () => new Response('ok') }),
+								],
+							},
+							rendererDeps: {},
+						}),
+					},
+				},
+			} as any,
+			clientEnvironment: 'web',
+			serverEnvironment: 'node',
+			clientEntry: 'index',
+			serverEntry: 'server',
+			logError: () => {},
+		});
+		const next = vi.fn();
+		const response = { headersSent: false, statusCode: 0, setHeader() {}, end() {} };
+		await middleware(
+			{ url, method: 'GET', headers: { host: '127.0.0.1:3000' } } as any,
+			response as any,
+			next,
+		);
+		return next.mock.calls.length === 1;
+	}
+
+	it('matches routes against the whole request path', async () => {
+		expect(await passedToRsbuild('/api/health')).toBe(false);
+		expect(await passedToRsbuild('//evil.example/api/health')).toBe(true);
+		expect(await passedToRsbuild('/\\evil.example/api/health')).toBe(true);
 	});
 });

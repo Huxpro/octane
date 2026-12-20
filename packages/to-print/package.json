@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/to-print",
-  "version": "0.0.3",
+  "version": "0.0.50",
   "description": "Octane binding for react-to-print 3.3.0.",
   "license": "MIT",
   "type": "module",
@@ -41,10 +41,10 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --config vitest.config.js --project to-print",
-    "typecheck": "tsrx-tsc --noEmit"
+    "typecheck": "octane-tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

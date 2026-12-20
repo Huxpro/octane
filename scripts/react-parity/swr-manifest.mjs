@@ -79,7 +79,7 @@ const manifest = {
 			node: '>=22',
 			platform: 'any',
 			arch: 'any',
-			packageManager: 'pnpm@11.15.1',
+			packageManager: 'pnpm@12.9.1',
 			lockfile: 'pnpm-lock.yaml',
 			lockfileSha256: sha('pnpm-lock.yaml'),
 		},
@@ -93,7 +93,7 @@ const manifest = {
 			project: 'swr-pristine',
 			evidenceOrigin: 'upstream-suite',
 			notes:
-				'Runs the byte-exact SWR 2.4.2 Jest suite. A testing-library harness holds superseded or initial request completion in three mutation race cases until the competing mutation starts or the shared in-flight state is observed, preserving the upstream assertions without wall-clock ordering.',
+				'Runs the byte-exact SWR 2.4.2 Jest suite. A testing-library harness holds superseded or initial request completion in three mutation race cases until the competing mutation starts or the shared in-flight state is observed, and holds each refreshInterval polling round in the two broadcast cases until the previous count is observed, preserving the upstream assertions without wall-clock ordering. The latest onErrorRetry callback test uses a virtual clock so the first retry cannot settle before the test rerenders.',
 			execution: {
 				kind: 'jest-full',
 				config: 'packages/swr/audit/jest-pristine.config.mjs',

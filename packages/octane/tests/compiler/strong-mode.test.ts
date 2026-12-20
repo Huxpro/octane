@@ -1,16 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { compile } from '../../src/compiler/compile.js';
+import { collectDiagnostics, compile } from '../../src/compiler/compile.js';
 import { slotHooks } from '../../src/compiler/slot-hooks.js';
 import { compileToVolarMappings } from '../../src/compiler/volar.js';
 
 const RENDER_STATE_UPDATE = 'OCTANE_STRONG_RENDER_STATE_UPDATE';
+const RENDER_STATE_GETTER_CALL = 'OCTANE_STRONG_RENDER_STATE_GETTER_CALL';
+const RENDER_MODULE_STATE_READ = 'OCTANE_STRONG_RENDER_MODULE_STATE_READ';
+const RENDER_AMBIENT_READ = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
 const EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
 const RENDER_REF_WRITE = 'OCTANE_STRONG_RENDER_REF_WRITE';
+const RENDER_REF_READ = 'OCTANE_STRONG_RENDER_REF_READ';
 const RENDER_SNAPSHOT_MUTATION = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
+const RETAINED_ROW_MUTATION = 'OCTANE_STRONG_RETAINED_ROW_MUTATION';
 const RENDER_IMPURE_CALL = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
 const RENDER_EFFECT_EVENT_CALL = 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL';
 const EFFECT_EVENT_DEPENDENCY = 'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY';
 const DIRECTIVE_PLACEMENT = 'OCTANE_STRONG_DIRECTIVE_PLACEMENT';
+const HOOK_LOCALITY = 'OCTANE_STRONG_HOOK_LOCALITY';
+const EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY';
+const EFFECT_DATA_FETCH = 'OCTANE_STRONG_EFFECT_DATA_FETCH';
+const RENDER_SIDE_EFFECT = 'OCTANE_STRONG_RENDER_SIDE_EFFECT';
+
+/**
+ * Strong reports nothing in `source` except scheduling work during render. A
+ * timer registered in render still has a deferred body, so these fixtures keep
+ * covering what that body may do.
+ */
+function expectOnlyRenderScheduling(source: string, filename: string) {
+	expect(() => compile(source, filename)).toThrow(RENDER_SIDE_EFFECT);
+	const codes = compileToVolarMappings(source, filename)
+		.diagnostics.filter((diagnostic: { severity: string }) => diagnostic.severity === 'error')
+		.map((diagnostic: { code: string }) => diagnostic.code);
+	expect(new Set(codes)).toEqual(new Set([RENDER_SIDE_EFFECT]));
+}
 
 describe('Strong mode immutable render inputs', () => {
 	const component = (
@@ -108,8 +130,8 @@ export function App(props) @{
 
 	it('allows local copies, shadowed hooks, and snapshot methods without an array proof', () => {
 		const source =
-			component(`const [state] = useState({ count: 0, sort() { return 1; }, set() { return 2; } });
-  const [items] = useState([2, 1]);
+			component(`const [state, _setState] = useState({ count: 0, sort() { return 1; }, set() { return 2; } });
+  const [items, _setItems] = useState([2, 1]);
   const copy = { ...state };
   copy.count++;
   delete copy.count;
@@ -129,12 +151,68 @@ export function App(props) @{
 		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).not.toThrow();
 	});
 
+	it.each([
+		['scalar updates', 'let index = 0;', 'index++;'],
+		['member updates', 'const cursor = { position: 0 };', 'cursor.position++;'],
+		['destructuring writes', 'let index = 0;', '[index] = [1];'],
+		['known array mutations', 'const labels = [];', 'labels.push(item.label);'],
+		['captured helper writes', 'let index = 0; function next() { index++; }', 'next();'],
+	])(
+		'rejects %s from a keyed row to a binding owned by its outer render scope',
+		(_label, declaration, mutation) => {
+			const source = `
+export function App(props) @{
+  ${declaration}
+  <ul>
+    @for (const item of props.items; key item.id) {
+      ${mutation}
+      <li>{item.label as string}</li>
+    }
+  </ul>
+}`;
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+			const strong = `"use strong";${source}`;
+			expect(() => compile(strong, '/src/App.tsrx')).toThrow(RETAINED_ROW_MUTATION);
+			for (const options of [
+				{ mode: 'client', dev: true },
+				{ mode: 'client', dev: false },
+				{ mode: 'server', dev: true },
+				{ mode: 'server', dev: false },
+			] as const) {
+				expect(() => compile(source, '/src/App.tsrx', { ...options, strong: true })).toThrow(
+					RETAINED_ROW_MUTATION,
+				);
+			}
+			expect(compileToVolarMappings(strong, '/src/App.tsrx').diagnostics).toContainEqual(
+				expect.objectContaining({ code: RETAINED_ROW_MUTATION, severity: 'error' }),
+			);
+		},
+	);
+
+	it('allows fresh mutable data in setup and inside one keyed row', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const labels = [];
+  for (const item of props.items) labels.push(item.label);
+  <ul data-labels={labels.join(',')}>
+    @for (const item of props.items; key item.id) {
+      let rowIndex = 0;
+      rowIndex++;
+      const local = { count: 0 };
+      local.count++;
+      <li>{(item.label + local.count + rowIndex) as string}</li>
+    }
+  </ul>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
 	it('keeps immutable event updates and local effect work legal', () => {
 		const source = `"use strong";
 import { useState, useEffect } from 'octane';
 export function App() @{
   const [state, setState] = useState({ count: 0 });
-  useEffect(() => { const local = { count: state.count }; local.count++; }, [state]);
+  useEffect(() => { const local = { count: state.count }; local.count++; });
   <button onClick={() => setState({ count: state.count + 1 })}>{state.count as string}</button>
 }`;
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
@@ -201,8 +279,8 @@ describe('Strong mode nondeterministic render calls', () => {
 			'export default function() { return <div>{Date.now()}</div>; }',
 		],
 	])('enforces nondeterministic render calls in %s', (_label, source) => {
-		expect(() => compile(source, '/src/App.tsx')).not.toThrow();
-		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsx')).toThrow(RENDER_IMPURE_CALL);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_IMPURE_CALL);
 	});
 
 	it('does not treat shadowed memo utilities or lazy module loaders as component bodies', () => {
@@ -212,7 +290,7 @@ const memo = (callback) => callback;
 const App = memo(() => <div>{Date.now()}</div>);
 const Deferred = lazy(() => { Date.now(); return import('./Deferred'); });
 export function Controls() { return <button onClick={App}>Create preview</button>; }`;
-		expect(() => compile(source, '/src/App.tsx')).not.toThrow();
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
 	});
 
 	it('keeps uppercase initialization and event helpers outside render', () => {
@@ -221,10 +299,10 @@ import { useState } from 'octane';
 function InitialTime() { return Date.now(); }
 function Clock() { this.started = Date.now(); }
 export function App() {
-  const [time] = useState(InitialTime);
+  const [time, _setTime] = useState(InitialTime);
   return <button onClick={() => new Clock()}>{time}</button>;
 }`;
-		expect(() => compile(source, '/src/App.tsx')).not.toThrow();
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
 	});
 
 	it.each(['Date.now()', 'Math.random()', 'performance.now()', 'new Date()', 'Date()'])(
@@ -261,11 +339,16 @@ export function Fixed() @{ const date = new Date(0); <div>{date.getTime() as str
 		const source = `"use strong";
 import { useEffect } from 'octane';
 export function App() @{
-  useEffect(() => { Date.now(); Math.random(); performance.now(); }, []);
-  setTimeout(() => new Date(), 0);
-  <button onClick={() => Date.now()}>Read clock</button>
+  useEffect(() => { Date.now(); Math.random(); performance.now(); });
+  <button onClick={() => setTimeout(() => new Date(), 0)}>Read clock</button>
 }`;
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		// Registering the timer during render is the side effect. Its deferred
+		// callback still reads the clock outside render.
+		expectOnlyRenderScheduling(
+			source.replace('  <button', '  setTimeout(() => new Date(), 0);\n  <button'),
+			'/src/App.tsrx',
+		);
 	});
 
 	it('allows time and randomness in lazy state initializers but not memo calculations', () => {
@@ -276,15 +359,15 @@ export function App() @{
 import { useState, useReducer, useMemo } from 'octane';
 function initialTime() { return Date.now(); }
 export function App() @{
-  const [date] = useState(() => new Date());
-  const [time] = useState(initialTime);
-  const [seed] = useState(() => Math.random());
+  const [date, _setDate] = useState(() => new Date());
+  const [time, _setTime] = useState(initialTime);
+  const [seed, _setSeed] = useState(() => Math.random());
   const [stamp] = useReducer((value) => value, null, () => performance.now());
   <div />
 }`;
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
 		const memo = source.replace(
-			'const [time] = useState(initialTime);',
+			'const [time, _setTime] = useState(initialTime);',
 			'useMemo(initialTime, []);',
 		);
 		expect(() => compile(memo, '/src/App.tsrx')).toThrow(RENDER_IMPURE_CALL);
@@ -294,8 +377,8 @@ export function App() @{
 		const plain = '"use strong"; export function useClock() { return Date.now(); }';
 		const jsx = '"use strong"; export const App = () => <div>{Math.random()}</div>;';
 		expect(() => slotHooks(plain, '/src/useClock.ts')).toThrow(RENDER_IMPURE_CALL);
-		expect(() => compile(jsx, '/src/App.tsx')).toThrow(RENDER_IMPURE_CALL);
-		expect(compileToVolarMappings(jsx, '/src/App.tsx').diagnostics).toContainEqual(
+		expect(() => compile(jsx, '/src/App.tsrx')).toThrow(RENDER_IMPURE_CALL);
+		expect(compileToVolarMappings(jsx, '/src/App.tsrx').diagnostics).toContainEqual(
 			expect.objectContaining({ code: RENDER_IMPURE_CALL, severity: 'error' }),
 		);
 	});
@@ -309,6 +392,1178 @@ export function Counter() @{
   <button onClick={() => setCount(count + 1)}>{count as string}</button>
 }`;
 }
+
+// Inside an effect, awaiting a settled promise resumes before the next paint,
+// so it is still setup. Effect variants of the yield matrices await a pending
+// load instead; an update after that yield is an asynchronous continuation.
+function pending(body: string): string {
+	return body.replaceAll('Promise.resolve(', 'load(');
+}
+
+function pendingEffectComponent(effect: string): string {
+	return `import { load } from './load';\n${stateComponent(effect, 'useState, useEffect')}`;
+}
+
+function expectYieldedUpdates(body: string) {
+	const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
+	const effect = `"use strong";\n${pendingEffectComponent(
+		`useEffect(() => { (async () => { ${pending(body)} })(); });`,
+	)}`;
+	const asyncEffect = `"use strong";\n${pendingEffectComponent(
+		`useEffect(async () => { ${pending(body)} });`,
+	)}`;
+
+	expect(() => compile(render, '/src/Counter.tsrx')).not.toThrow();
+	// Deferred, so not a setup update; uncancelled, so it needs cleanup.
+	expect(() => compile(effect, '/src/Counter.tsrx')).toThrow(EFFECT_DATA_FETCH);
+	expect(() => compile(asyncEffect, '/src/Counter.tsrx')).toThrow(EFFECT_DATA_FETCH);
+}
+
+describe('Strong mode template locality', () => {
+	const armState = `import { useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  <div>
+    @if (props.show) {
+      <button onClick={() => setCount(count + 1)}>{count as string}</button>
+    }
+  </div>
+}`;
+
+	it('keeps a state hook at its parent across @if visibility changes', () => {
+		const source = `"use strong";\n${armState}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(armState, '/src/App.tsrx', { mode })).not.toThrow();
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a parent effect with state used by one @if arm', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  useEffect(() => props.observe(count));
+  <div>
+    @if (props.show) {
+      <button onClick={() => setCount(count + 1)}>{count as string}</button>
+    }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps parent state observed by an effect inside one @if arm', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>@if (props.show) {
+    useEffect(() => props.observe(count));
+    <span>shown</span>
+  }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps state at the parent when an effect also observes parent-owned state', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  const [shared, _setShared] = useState(0);
+  useEffect(() => props.observe(count, shared));
+  <div>
+    <output>{shared as string}</output>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }
+  </div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps state at the parent when a second effect cannot move with it', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  const [shared, _setShared] = useState(0);
+  useEffect(() => props.observe(count));
+  useEffect(() => props.observe(count, shared));
+  <div>
+    <output>{shared as string}</output>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }
+  </div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps chained effect dependencies together when one effect must stay at the parent', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  const [observed, _setObserved] = useState(0);
+  const [shared, _setShared] = useState(0);
+  useEffect(() => props.observe(count, observed));
+  useEffect(() => props.observe(observed, shared));
+  <div>
+    <output>{shared as string}</output>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }
+  </div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps an effect and all its state values at their original lifetime', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  const [observed, _setObserved] = useState(0);
+  useEffect(() => props.observe(count, observed));
+  <div>@if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps state observed by effects belonging to sibling arms in their common scope', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [left, _setLeft] = useState(0);
+  const [right, _setRight] = useState(0);
+  const [shared, _setShared] = useState(0);
+  useEffect(() => props.observe(left, shared));
+  useEffect(() => props.observe(right, shared));
+  <div>
+    @if (props.left) { <output>{left as string}</output> }
+    @if (props.right) { <output>{right as string}</output> }
+  </div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps effect-only values stable across nested arm lifetimes', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [outer, _setOuter] = useState(0);
+  const [inner, _setInner] = useState(0);
+  const [shared, _setShared] = useState(0);
+  useEffect(() => props.observe(outer, shared));
+  useEffect(() => props.observe(inner, shared));
+  <div>@if (props.show) {
+    <>
+      <output>{outer as string}</output>
+      @if (props.nested) { <output>{inner as string}</output> }
+    </>
+  }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('accepts hooks beside the template arm that owns them in client and server output', () => {
+		const source = `import { useEffect, useState } from 'octane';
+export function App(props) @{
+  <div>
+    @if (props.show) {
+      const [count, setCount] = useState(0);
+      useEffect(() => props.observe(count));
+      <button onClick={() => setCount(count + 1)}>{count as string}</button>
+    }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			const ordinary = compile(source, '/src/App.tsrx', { mode });
+			const strong = compile(`"use strong";\n${source}`, '/src/App.tsrx', { mode });
+			expect(strong.code).toContain('App');
+			expect(strong.diagnostics).toEqual(ordinary.diagnostics);
+		}
+	});
+
+	it.each([
+		['@for', '@for (const item of props.items; key item.id) { <li>{count + item.id}</li> }'],
+		['@case', '@switch (props.kind) { @case "one": { <li>{count as string}</li> } }'],
+		['@try', '@try { <li>{count as string}</li> } @catch (error) { <li>error</li> }'],
+		[
+			'@if',
+			'@if (props.kind === "one") { <li>one</li> } @else if (props.kind === "two") { <li>{count as string}</li> }',
+		],
+	])('keeps state stable across a single %s template arm', (_arm, template) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <ul>${template}</ul>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps state at the common owner when root output or both branches use it', () => {
+		const sources = [
+			`"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  <div>
+    <output>{count as string}</output>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>increment</button> }
+  </div>
+}`,
+			`"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  <div>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>increment</button> }
+    @else { <output>{count as string}</output> }
+  </div>
+}`,
+		];
+		for (const source of sources) {
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		}
+	});
+
+	it('keeps list selection state above keyed rows and query state across @if remounts', () => {
+		const sources = [
+			`"use strong";
+import { useState } from 'octane';
+export function Choices(props) @{
+  const [selected, setSelected] = useState(() => props.initial);
+  <ul>@for (const choice of props.choices; key choice.id) {
+    <li><button aria-pressed={selected === choice.id} onClick={() => setSelected(choice.id)}>{choice.label as string}</button></li>
+  }</ul>
+}`,
+			`"use strong";
+import { useState } from 'octane';
+export function Search(props) @{
+  const [query, setQuery] = useState('');
+  <section>@if (props.visible) {
+    <input value={query} onInput={(event) => setQuery(event.target.value)} />
+  }</section>
+}`,
+		];
+		for (const source of sources) {
+			for (const mode of ['client', 'server'] as const) {
+				expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+			}
+			expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+		}
+	});
+
+	it('does not move root state through a nested template block inside an @if arm', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>@if (props.show) { @{ <span>{count as string}</span> } }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('diagnoses state and derived hooks together when only a nested block uses them', () => {
+		const source = `"use strong";
+import { useCallback, useMemo, useState } from 'octane';
+export function App() @{
+  const [count, setCount] = useState(0);
+  const doubled = useMemo(() => count * 2);
+  const increment = useCallback(() => setCount(count + 1));
+  <div>@{ <button onClick={increment}>{doubled as string}</button> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		for (const hook of ['useState(0)', 'useMemo(', 'useCallback(']) {
+			expect(diagnostics).toContainEqual(
+				expect.objectContaining({
+					code: HOOK_LOCALITY,
+					start: expect.objectContaining({ offset: source.indexOf(hook) }),
+				}),
+			);
+		}
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(HOOK_LOCALITY);
+	});
+
+	it('does not mistake a callback captured by a memo for a native event handler', () => {
+		const source = `"use strong";
+import { useMemo } from 'octane';
+export function App(props) @{
+  const handle = () => props.compute();
+  const value = useMemo(() => handle, []);
+  <div>@{ <span>{value.name as string}</span> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(
+			diagnostics
+				.filter(({ code }) => code === HOOK_LOCALITY || code === EVENT_HANDLER_LOCALITY)
+				.map(({ code }) => code),
+		).toEqual([HOOK_LOCALITY]);
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(HOOK_LOCALITY);
+	});
+
+	it('moves each named event handler while shared state remains in its parent', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, setCount] = useState(0);
+  const left = () => setCount(count + 1);
+  const right = () => setCount(count - 1);
+  <div><output>{count as string}</output>
+    @{ <button onClick={left}>+</button> }
+    @{ <button onClick={right}>-</button> }
+  </div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.map(({ code }) => code)).toEqual([
+			EVENT_HANDLER_LOCALITY,
+			EVENT_HANDLER_LOCALITY,
+		]);
+		expect(diagnostics.map(({ start }) => start.offset)).toEqual([
+			source.indexOf('left ='),
+			source.indexOf('right ='),
+		]);
+		const fixed = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, setCount] = useState(0);
+  <div><output>{count as string}</output>
+    @{ const left = () => setCount(count + 1); <button {left}>+</button> }
+    @{ const right = () => setCount(count - 1); <button {right}>-</button> }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(fixed, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(fixed, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a hook, its helper, and its effect together when a nested block uses its value', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  function observe() { props.record(count); }
+  useEffect(observe);
+  <div>@{ <output>{count as string}</output> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		for (const hook of ['useState(0)', 'useEffect(']) {
+			expect(diagnostics).toContainEqual(
+				expect.objectContaining({
+					code: HOOK_LOCALITY,
+					start: expect.objectContaining({ offset: source.indexOf(hook) }),
+				}),
+			);
+		}
+	});
+
+	it('locates an event helper called indirectly from a nested block event', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@{ <button onClick={() => handle()}>run</button> }</div>
+}`;
+		const start = source.indexOf('handle =');
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: EVENT_HANDLER_LOCALITY,
+				start: expect.objectContaining({ offset: start }),
+			}),
+		);
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(EVENT_HANDLER_LOCALITY);
+	});
+
+	it('treats JSX-returning callbacks as helpers and parenthesized components as boundaries', () => {
+		const helper = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  const renderLabel = () => (<span>{count as string}</span>);
+  <div>@{ <section>{renderLabel()}</section> }</div>
+}`;
+		expect(compileToVolarMappings(helper, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: HOOK_LOCALITY,
+				start: expect.objectContaining({ offset: helper.indexOf('useState(0)') }),
+			}),
+		);
+		const component = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  const Child = () => (<span>{count as string}</span>);
+  <div>@{ <Child /> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(component, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.map((item: any) => item.code)).toEqual(['OCTANE_STRONG_NESTED_COMPONENT']);
+		expect(diagnostics).not.toContainEqual(expect.objectContaining({ code: HOOK_LOCALITY }));
+	});
+
+	it('keeps a hook used by a parent custom effect hook above a nested block', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+function useObserve(value, observe) { useEffect(() => observe(value)); }
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  useObserve(count, props.observe);
+  <div>@{ <output>{count as string}</output> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('recognizes the useFormState alias in nested block locality diagnostics', () => {
+		const source = `"use strong";
+import { useFormState } from 'octane';
+export function App() @{
+  const [count, increment] = useFormState((value) => value + 1, 0);
+  <div>@{ <button onClick={() => increment()}>{count as string}</button> }</div>
+}`;
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: HOOK_LOCALITY,
+				start: expect.objectContaining({ offset: source.indexOf('useFormState(') }),
+			}),
+		);
+	});
+
+	it.each([
+		['import.meta', 'meta', 'const url = import.meta.url;'],
+		['new.target', 'target', 'const constructor = new.target;'],
+		['an accessor key', 'value', 'class Item { accessor value = 1; }'],
+	])('does not treat %s syntax as a root read of similarly named state', (_label, name, setup) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [${name}] = useState(0);
+  ${setup}
+  <div>@{ <span>{${name} as string}</span> }</div>
+}`;
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: HOOK_LOCALITY,
+				start: expect.objectContaining({ offset: source.indexOf('useState(0)') }),
+			}),
+		);
+	});
+
+	it('rejects a nested template var that redeclares hook state', () => {
+		// The redeclaration fails first; the editor also reports the nested `var`.
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>@{
+    if (props.ready) { var count = 1; }
+    <span>{count as string}</span>
+  }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).toThrow(
+				expect.objectContaining({
+					name: 'Error',
+					code: 'TS2300',
+					message: "Identifier 'count' has already been declared",
+				}),
+			);
+		}
+		const result = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(result.errors).toEqual([
+			expect.objectContaining({ message: expect.stringContaining("'count'") }),
+			expect.objectContaining({ code: 'TSRX2030' }),
+		]);
+		expect(result.diagnostics).toEqual([]);
+	});
+
+	it('rejects a var in a nested template block (TSRX2030)', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>
+    {count as string}
+    @{
+      if (props.ready) { var shown = 'ready'; }
+      <span>{shown as string}</span>
+    }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).toThrow(
+				expect.objectContaining({ code: 'TSRX2030' }),
+			);
+		}
+		const result = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(result.errors).toEqual([expect.objectContaining({ code: 'TSRX2030' })]);
+		expect(result.diagnostics).toEqual([]);
+	});
+
+	it.each([
+		['an enum initializer', 'enum Choice { One = count }'],
+		['a namespace initializer', 'namespace Choice { export const one = count; }'],
+	])('counts a parent state read by %s', (_label, setup) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  ${setup}
+  <div>@{ <span>{count as string}</span> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it.each([
+		['a declaration default', 'const { selected = count } = props.value;'],
+		['a computed declaration key', 'const { [count]: selected } = props.value;'],
+		[
+			'a nested parameter default',
+			'function read({ selected = count } = props.value) { return selected; }',
+		],
+		[
+			'a parameter default shadowed by a body local',
+			'function read({ selected = count } = props.value) { const count = 1; return selected; }',
+		],
+		['a computed parameter key', 'function read({ [count]: selected }) { return selected; }'],
+		[
+			'a catch binding key',
+			'try { props.run(); } catch ({ [count]: selected }) { props.observe(selected); }',
+		],
+	])('keeps state at its parent when read by %s', (_label, setup) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  ${setup}
+  <div>@if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('locates a handler declared outside the template block that owns its event', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@{ <button onClick={handle}>run</button> }</div>
+}`;
+		const start = source.indexOf('handle =');
+		let failure: unknown;
+		try {
+			compile(source, '/src/App.tsrx');
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toMatchObject({
+			code: EVENT_HANDLER_LOCALITY,
+			filename: '/src/App.tsrx',
+			pos: start,
+		});
+		expect((failure as Error).message).toMatch(
+			/Move the handle handler into the @\{\} block at line 4, before the JSX event attribute that uses it\. Alternatively, define the callback inline at that event attribute/,
+		);
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: EVENT_HANDLER_LOCALITY,
+				start: expect.objectContaining({ offset: start }),
+				message: expect.stringMatching(/Move the handle handler.*Alternatively.*inline/),
+			}),
+		);
+		expect(() => compile(source.replace('"use strong";\n', ''), '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['a shorthand event attribute', '{onClick}'],
+		['an explicit event attribute', 'onClick={onClick}'],
+	])('accepts a named handler beside %s in a template block', (_label, attribute) => {
+		const source = `"use strong";
+export function App(props) @{
+  <div>@{
+    const onClick = () => props.onAction();
+    <button ${attribute}>run</button>
+  }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			for (const dev of [true, false]) {
+				expect(() => compile(source, '/src/App.tsrx', { mode, dev })).not.toThrow();
+			}
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('accepts a named handler beside JSX in the root template and an @if arm', () => {
+		const sources = [
+			`"use strong";
+export function App(props) @{
+  const onClick = () => props.onAction();
+  <div><button {onClick}>run</button>@{ <span>other block</span> }</div>
+}`,
+			`"use strong";
+export function App(props) @{
+  <div>@if (props.ready) {
+    const onClick = () => props.onAction();
+    <button {onClick}>run</button>
+  }</div>
+}`,
+		];
+		for (const source of sources) {
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		}
+	});
+
+	it('locates a hook used only by derived markup in a nested template block', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [label, _setLabel] = useState('ready');
+  <div>@{
+    const displayedLabel = label.toUpperCase();
+    <span>{displayedLabel}</span>
+  }</div>
+}`;
+		const start = source.indexOf("useState('ready')");
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: HOOK_LOCALITY,
+				start: expect.objectContaining({ offset: start }),
+				message: expect.stringMatching(/useState.*@\{.*line/),
+			}),
+		);
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(HOOK_LOCALITY);
+	});
+
+	it.each([
+		['an unused arrow helper', 'const read = () => count;', false],
+		['an unused function helper', 'function read() { return count; }', false],
+		['an unused helper beside an effect', 'const read = () => count;', true],
+	])('locates state despite %s in its parent scope', (_label, helper, withEffect) => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  ${helper}
+  ${withEffect ? 'useEffect(() => props.observe(count));' : ''}
+  <div>@{ <span>{count as string}</span> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.map(({ code }) => code)).toEqual(
+			withEffect ? [HOOK_LOCALITY, HOOK_LOCALITY] : [HOOK_LOCALITY],
+		);
+		expect(diagnostics.map(({ start }) => start.offset)).toEqual(
+			withEffect
+				? [source.indexOf('useState(0)'), source.indexOf('useEffect(')]
+				: [source.indexOf('useState(0)')],
+		);
+		expect(diagnostics[0].message).toMatch(
+			/Move useState into the @\{\} block.*Remove unused helper read/,
+		);
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(HOOK_LOCALITY);
+
+		const fixed = source.replace(
+			`  const [count, _setCount] = useState(0);\n  ${helper}\n  ${withEffect ? 'useEffect(() => props.observe(count));' : ''}\n  <div>@{ <span>{count as string}</span> }</div>`,
+			`  <div>@{\n    const [count, _setCount] = useState(0);\n    ${withEffect ? 'useEffect(() => props.observe(count));' : ''}\n    <span>{count as string}</span>\n  }</div>`,
+		);
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(fixed, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(fixed, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a helper and captured state at the parent when the helper is used there', () => {
+		for (const consumer of ['<button onClick={read}>read</button>', '<Dialog onRead={read} />']) {
+			const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  const read = () => count;
+  <div>${consumer}@{ <span>{count as string}</span> }</div>
+}`;
+			for (const mode of ['client', 'server'] as const) {
+				expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+			}
+			expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+		}
+	});
+
+	it('keeps state shared by sibling blocks at its parent despite an unused helper', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  const read = () => count;
+  <div>@{ <span>{count as string}</span> }@{ <output>{count as string}</output> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('locates independent hooks in sibling blocks despite a shared unused helper', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [left, _setLeft] = useState('left');
+  const [right, _setRight] = useState('right');
+  const read = () => left + right;
+  <div>@{ <span>{left as string}</span> }@{ <output>{right as string}</output> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.map(({ code }) => code)).toEqual([HOOK_LOCALITY, HOOK_LOCALITY]);
+		expect(diagnostics.map(({ start }) => start.offset)).toEqual([
+			source.indexOf("useState('left')"),
+			source.indexOf("useState('right')"),
+		]);
+		for (const diagnostic of diagnostics) {
+			expect(diagnostic.message).toMatch(
+				/Move useState into the @\{\} block.*Remove unused helper read/,
+			);
+			expect(diagnostic.message).toContain('line 7');
+		}
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(HOOK_LOCALITY);
+
+		const fixed = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  <div>
+    @{ const [left, _setLeft] = useState('left'); <span>{left as string}</span> }
+    @{ const [right, _setRight] = useState('right'); <output>{right as string}</output> }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(fixed, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(fixed, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a helper captured by a parent effect with parent-owned state', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function App(props) @{
+  const [root, _setRoot] = useState(0);
+  const [count, _setCount] = useState(0);
+  const read = () => count;
+  useEffect(() => props.observe(root, read()));
+  <div><output>{root as string}</output>@{ <span>{count as string}</span> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a hook in root setup when ordinary JSX consumes it directly', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function Label() @{
+  const [label, _setLabel] = useState('ready');
+  <div><span>{label as string}</span></div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/Label.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/Label.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('explains how to move state and its effect beside JSX in a nested template block', () => {
+		const source = `"use strong";
+import { useEffect, useState } from 'octane';
+export function Counter({ title, observe }) @{
+  const [count, setCount] = useState(0);
+  useEffect(() => observe(count));
+  <div>
+    <h2>{title as string}</h2>
+    @{
+      const onClick = () => setCount(count + 1);
+      <button {onClick}>{count as string}</button>
+    }
+  </div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/Counter.tsrx').diagnostics;
+		expect(diagnostics.filter(({ code }) => code === HOOK_LOCALITY)).toHaveLength(2);
+		expect(diagnostics).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: HOOK_LOCALITY,
+					start: expect.objectContaining({ offset: source.indexOf('useState(0)') }),
+					message: expect.stringMatching(
+						/Move useState into the @\{\} block at line 8, before the JSX or local effect that uses its value/,
+					),
+				}),
+				expect.objectContaining({
+					code: HOOK_LOCALITY,
+					start: expect.objectContaining({ offset: source.indexOf('useEffect(') }),
+					message: expect.stringMatching(
+						/Move useEffect into the @\{\} block at line 8, beside the local hook values it reads and before that scope's JSX output/,
+					),
+				}),
+			]),
+		);
+	});
+
+	it('accepts hooks and effects beside their JSX in a nested template block', () => {
+		const source = `"use strong";
+import { useState, useEffect } from 'octane';
+export function Counter({ title, observe }) @{
+  <div>
+    <h2>{title as string}</h2>
+    @{
+      const [count, setCount] = useState(0);
+      useEffect(() => observe(count));
+      const onClick = () => setCount(count + 1);
+      <button {onClick}>{count as string}</button>
+    }
+  </div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			for (const dev of [true, false]) {
+				expect(() => compile(source, '/src/App.tsrx', { mode, dev })).not.toThrow();
+			}
+		}
+	});
+
+	it('keeps a hook shared by separate template blocks at their parent', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  <div>@{ <span>{count as string}</span> }@{ <output>{count as string}</output> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps a handler shared by events in one arm at its parent', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@if (props.show) { <button onClick={handle} onMouseDown={handle}>run</button> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps a one-site parent event handler through @if visibility changes', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@if (props.show) { <button onClick={handle}>run</button> }</div>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('keeps state through a local event handler or helper across an arm lifetime', () => {
+		for (const [setup, use] of [
+			['const handle = () => setCount(count + 1);', 'onClick={handle}'],
+			['const handle = () => setCount(count + 1);', 'onClick={() => handle()}'],
+			[
+				'const label = () => count; const handle = () => setCount(label() + 1);',
+				'onClick={handle}',
+			],
+		]) {
+			const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, setCount] = useState(0);
+  ${setup}
+  <div>@if (props.show) { <button ${use}>{count as string}</button> }</div>
+}`;
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		}
+	});
+
+	it('handles repeated helper fanout without expanding every call path', () => {
+		const helpers = ['const h0 = () => count;'];
+		for (let index = 1; index <= 18; index++) {
+			helpers.push(`const h${index} = () => { h${index - 1}(); h${index - 1}(); };`);
+		}
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  ${helpers.join('\n  ')}
+  <div>@if (props.show) { <button onClick={h18}>run</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('locates events through a long flat helper chain without exhausting the stack', () => {
+		const length = 4_000;
+		const helpers = ['const h0 = () => {};'];
+		for (let index = 1; index <= length; index++) {
+			helpers.push(`const h${index} = () => h${index - 1}();`);
+		}
+		const source = `"use strong";
+export function App() @{
+  ${helpers.join('\n  ')}
+  <div>@{ <button onClick={h0}>first</button><button onClick={h${length}}>last</button> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.filter(({ code }) => code === EVENT_HANDLER_LOCALITY)).toHaveLength(2);
+		expect(diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: EVENT_HANDLER_LOCALITY,
+				start: expect.objectContaining({ offset: source.indexOf('h0 =') }),
+			}),
+		);
+	});
+
+	it('locates every event in a long chain of named handlers', () => {
+		const length = 1_600;
+		const helpers = ['const h0 = () => {};'];
+		const buttons = ['<button onClick={h0}>0</button>'];
+		for (let index = 1; index <= length; index++) {
+			helpers.push(`const h${index} = () => h${index - 1}();`);
+			buttons.push(`<button onClick={h${index}}>${index}</button>`);
+		}
+		const source = `"use strong";
+export function App() @{
+  ${helpers.join('\n  ')}
+  <div>@{ <>${buttons.join('')}</> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		const eventDiagnostics = diagnostics.filter(({ code }) => code === EVENT_HANDLER_LOCALITY);
+		expect(eventDiagnostics).toHaveLength(length + 1);
+		for (const index of [0, Math.floor(length / 2), length]) {
+			expect(eventDiagnostics).toContainEqual(
+				expect.objectContaining({
+					start: expect.objectContaining({ offset: source.indexOf(`h${index} =`) }),
+				}),
+			);
+		}
+	});
+
+	it('keeps shared handler uses and recursive handler cycles in their common scope', () => {
+		const shared = `"use strong";
+export function App(props) @{
+  const shared = () => props.action();
+  const left = () => shared();
+  const right = () => shared();
+  <div>@{ <button onClick={left}>left</button> }@{ <button onClick={right}>right</button> }</div>
+}`;
+		const sharedDiagnostics = compileToVolarMappings(shared, '/src/App.tsrx').diagnostics;
+		expect(sharedDiagnostics.map(({ code }) => code)).toEqual([
+			EVENT_HANDLER_LOCALITY,
+			EVENT_HANDLER_LOCALITY,
+		]);
+		expect(sharedDiagnostics.map(({ start }) => start.offset)).toEqual([
+			shared.indexOf('left ='),
+			shared.indexOf('right ='),
+		]);
+
+		const recursive = `"use strong";
+export function App() @{
+  const first = () => second();
+  const second = () => first();
+  <div>@{ <><button onClick={first}>first</button><button onClick={second}>second</button></> }</div>
+}`;
+		const recursiveDiagnostics = compileToVolarMappings(recursive, '/src/App.tsrx').diagnostics;
+		expect(recursiveDiagnostics.map(({ code }) => code)).toEqual([
+			EVENT_HANDLER_LOCALITY,
+			EVENT_HANDLER_LOCALITY,
+		]);
+		expect(recursiveDiagnostics.map(({ start }) => start.offset)).toEqual([
+			recursive.indexOf('first ='),
+			recursive.indexOf('second ='),
+		]);
+	});
+
+	it('keeps shared, forwarded, and imported callbacks available for events', () => {
+		const sources = [
+			`"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div><button onClick={handle}>one</button>@{ <button onClick={handle}>two</button> }</div>
+}`,
+			`"use strong";
+export function App(props) @{ <div><button onClick={props.onAction}>run</button>@{ <span>other block</span> }</div> }`,
+			`"use strong";
+import { onAction } from './actions';
+export function App() @{ <div><button onClick={onAction}>run</button>@{ <span>other block</span> }</div> }`,
+			`"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div><button onClick={props.ready ? handle : props.onFallback}>run</button>@{ <span>other block</span> }</div>
+}`,
+			`"use strong";
+function Dialog(props) @{ <button onClick={props.onClose}>close</button> }
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div><Dialog onClose={handle} />@{ <span>other block</span> }</div>
+}`,
+		];
+		for (const source of sources) {
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		}
+	});
+
+	it.each([
+		[
+			'an aliased import',
+			"import { useState as useCounterState } from 'octane';",
+			'useCounterState',
+		],
+		['a namespace import', "import * as Octane from 'octane';", 'Octane.useState'],
+	])('keeps %s state at the parent of an arm', (_label, declaration, callee) => {
+		const source = `"use strong";
+${declaration}
+export function App(props) @{
+  const [count, setCount] = ${callee}(0);
+  <div>
+    @if (props.show) { <button onClick={() => setCount(count + 1)}>{count as string}</button> }
+  </div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('does not mistake a shadowed function for an Octane hook', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const useState = (initial) => [initial, () => {}];
+  const [count, setCount] = useState(0);
+  <div>@{ <button onClick={() => setCount(count + 1)}>{count as string}</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('does not mistake a hoisted local var for an imported hook', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  if (true) { var useState = (value) => [value, () => {}]; }
+  const [count, setCount] = useState(0);
+  <div>@{ <button onClick={() => setCount(count + 1)}>{count as string}</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('rejects a nested template var before it can shadow a hook (TSRX2030)', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>@{ var useState = () => 1; <span>{count as string}</span> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(
+			expect.objectContaining({ code: 'TSRX2030' }),
+		);
+	});
+
+	it.each([
+		'try { throw 1; } catch (count) { props.observe(count); }',
+		'for (const count of props.items) { props.observe(count); }',
+		'for (let count = 0; count < props.items.length; count++) { props.observe(count); }',
+		'switch (props.kind) { case "one": const count = 1; props.observe(count); break; default: break; }',
+		'const C = class { count = 1; countMethod() { return 1; } };',
+		'const C = class count { value() { return count; } };',
+		'const C = class { static { let count = 1; props.observe(count); } };',
+		'count: { break count; }',
+	])('respects shadowing in JavaScript control flow: %s', (setup) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  <div>@{ ${setup} <span /> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps a state-derived component tag at its parent owner', () => {
+		for (const tag of ['Component', 'pkg.Component']) {
+			const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [${tag.split('.')[0]}, _setComponent] = useState(() => props.Component);
+  <div>@if (props.show) { <${tag} /> }</div>
+}`;
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		}
+	});
+
+	it('keeps a parent state hook independent of an @for index with the same name', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [index, _setIndex] = useState(0);
+  <ul>@for (const item of props.items; index index; key item.id) { <li>{index as string}</li> }</ul>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		'function Child() @{ <span>{count as string}</span> }',
+		'function Child() { return <span>{count as string}</span>; }',
+		'function Child() { if (props.ready) return <span>{count as string}</span>; return <i />; }',
+		'const Child = () => props.ready ? <span>{count as string}</span> : <i />;',
+		'const Child = () => { const view = <span>{count as string}</span>; return view; };',
+	])('keeps parent state captured by a nested component at its original owner', (child) => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  const [count, _setCount] = useState(0);
+  ${child}
+  <div>@if (props.show) { <Child /> }</div>
+}`;
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics).not.toContainEqual(expect.objectContaining({ code: HOOK_LOCALITY }));
+		expect(diagnostics).toContainEqual(
+			expect.objectContaining({ code: 'OCTANE_STRONG_NESTED_COMPONENT' }),
+		);
+	});
+
+	it('recognizes capture events but leaves lowercase native attributes alone', () => {
+		const source = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@{ <button onClickCapture={handle}>run</button> }</div>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(EVENT_HANDLER_LOCALITY);
+		expect(() =>
+			compile(source.replace('onClickCapture', 'onclick'), '/src/App.tsrx'),
+		).not.toThrow();
+	});
+
+	it.each([
+		{ mode: 'client', dev: true },
+		{ mode: 'client', dev: false },
+		{ mode: 'server', dev: true },
+		{ mode: 'server', dev: false },
+	])('enforces nested template locality in $mode compilation with dev=$dev', (options) => {
+		const state = `"use strong";
+import { useState } from 'octane';
+export function App() @{
+  const [count, _setCount] = useState(0);
+  <div>@{ <span>{count as string}</span> }</div>
+}`;
+		expect(() => compile(state, '/src/App.tsrx', options)).toThrow(HOOK_LOCALITY);
+		const event = `"use strong";
+export function App(props) @{
+  const handle = () => props.onAction();
+  <div>@{ <button onClick={handle}>run</button> }</div>
+}`;
+		expect(() => compile(event, '/src/App.tsrx', options)).toThrow(EVENT_HANDLER_LOCALITY);
+	});
+});
 
 describe('Strong mode compiler enforcement', () => {
 	it('preserves existing behavior until the compiler or module opts in', () => {
@@ -327,7 +1582,7 @@ describe('Strong mode compiler enforcement', () => {
 		).toThrow(RENDER_STATE_UPDATE);
 	});
 
-	it('does not change emitted client or server code for valid globally opted-in modules', () => {
+	it('preserves emitted code for globally opted-in modules without cache-eligible declarations', () => {
 		const source = stateComponent('');
 
 		for (const mode of ['client', 'server'] as const) {
@@ -338,6 +1593,22 @@ describe('Strong mode compiler enforcement', () => {
 			expect(strong.diagnostics).toEqual(standard.diagnostics);
 		}
 	});
+
+	it.each(['client', 'server'] as const)(
+		'caches eligible effect inputs under global Strong in %s',
+		(mode) => {
+			const source = `import { useEffect } from 'octane';
+export function App(props) @{
+  const input = { label: props.label };
+  useEffect(() => props.observe(input));
+  <div />
+}`;
+			const standard = compile(source, '/src/EffectInput.tsrx', { mode });
+			const strong = compile(source, '/src/EffectInput.tsrx', { mode, strong: true });
+			expect(strong.diagnostics).toEqual([]);
+			expect(strong.code).not.toBe(standard.code);
+		},
+	);
 
 	it('only recognizes the exact module directive prologue', () => {
 		const source = stateComponent('setCount(count + 1);');
@@ -352,7 +1623,7 @@ describe('Strong mode compiler enforcement', () => {
 		expect(() => compile(`"use stronger";\n${source}`, '/src/Counter.tsrx')).not.toThrow();
 		expect(() =>
 			compile(stateComponent('"use strong"; setCount(count + 1);'), '/src/Counter.tsrx'),
-		).not.toThrow();
+		).toThrow(DIRECTIVE_PLACEMENT);
 	});
 
 	it('rejects misplaced top-level Strong directives instead of silently ignoring them', () => {
@@ -362,6 +1633,38 @@ describe('Strong mode compiler enforcement', () => {
 		expect(() => slotHooks(source, '/src/Counter.ts')).toThrow(DIRECTIVE_PLACEMENT);
 		expect(compileToVolarMappings(source, '/src/Counter.tsrx').diagnostics).toContainEqual(
 			expect.objectContaining({ code: DIRECTIVE_PLACEMENT, severity: 'error' }),
+		);
+	});
+
+	it.each([
+		[
+			'a component body',
+			`import { useState } from 'octane';
+export function Counter() @{
+  "use strong";
+  const [count, setCount] = useState(0);
+  <button onClick={() => setCount(count + 1)}>{count as string}</button>
+}`,
+		],
+		[
+			'a nested function body',
+			`export function useLabel() {
+  const read = () => {
+    'use strong';
+    return 'label';
+  };
+  return read();
+}`,
+		],
+	])('rejects a Strong directive in %s instead of compiling it as compat', (_, source) => {
+		expect(() => compile(source, '/src/Counter.tsrx')).toThrow(DIRECTIVE_PLACEMENT);
+		expect(() => slotHooks(source, '/src/Counter.ts')).toThrow(DIRECTIVE_PLACEMENT);
+		expect(compileToVolarMappings(source, '/src/Counter.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: DIRECTIVE_PLACEMENT,
+				severity: 'error',
+				message: expect.stringContaining('whole module'),
+			}),
 		);
 	});
 
@@ -409,8 +1712,8 @@ import { useState } from 'octane';
 export function App() @{
   const [count, setCount] = useState(0);
   const later = () => setCount(count + 1);
-  setTimeout(() => setCount(count + 1), 0);
-  Promise.resolve().then(() => setCount(count + 1));
+  setTimeout(() => setCount((current) => current + 1), 0);
+  Promise.resolve().then(() => setCount((current) => current + 1));
   {
     const setCount = () => {};
     setCount();
@@ -418,7 +1721,7 @@ export function App() @{
   <button onClick={() => setCount(count + 1)}>{count as string}</button>
 }`;
 
-		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
 	});
 
 	it('rejects render updates inside immediately executed functions and useMemo callbacks', () => {
@@ -1051,7 +2354,7 @@ export function App(props) @{
 		],
 		[
 			'conditional reconcilers',
-			'useLinkedState(0, ref.current ? (value) => value : (value) => { ref.current = value; return value; });',
+			'useLinkedState(0, props.enabled ? (value) => value : (value) => { ref.current = value; return value; });',
 		],
 		[
 			'named computed comparators',
@@ -1064,7 +2367,7 @@ export function App(props) @{
 	])('rejects render-time ref writes from %s', (_label, setup) => {
 		const source = `"use strong";
 import { useLinkedState, useReducer, useRef, useState } from 'octane';
-export function App() @{
+export function App(props) @{
   const ref = useRef(0);
   ${setup}
   <div />
@@ -1243,7 +2546,7 @@ export function App(props) @{
   <div />
 }`;
 
-		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
 	});
 
 	it('keeps overridden, deferred, dynamic, and unrelated linked-state comparators legal', () => {
@@ -1266,7 +2569,7 @@ export function App(props) @{
   <div />
 }`;
 
-		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
 	});
 
 	it('keeps unreachable, overridden, deferred, and dynamic logical callbacks legal', () => {
@@ -1280,7 +2583,7 @@ export function App(props) @{
   useState(false && unsafe);
   useState(safe || unsafe);
   useState((() => count) ?? unsafe);
-  useMemo(safe || unsafe, [count]);
+  (safe || unsafe)(count);
   useLinkedState(count, props.reconcile ?? safe, {
     ...(props.options ?? { sourceEqual: unsafe }),
     sourceEqual: Object.is,
@@ -1351,7 +2654,7 @@ export function App(props) @{
   const [count, setCount] = useState(0);
   const ref = useRef(0);
   ${setup}
-  <div />
+  <div>{count as string}</div>
 }`;
 
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
@@ -1403,7 +2706,7 @@ import { useLinkedState, useState } from 'octane';
 export function App(props) @{
   const [count, setCount] = useState(0);
   ${setup}
-  <div />
+  <div>{count as string}</div>
 }`;
 
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
@@ -1591,20 +2894,20 @@ export function App() @{ const [, update] = Octane.useState(0); Octane['useMemo'
 		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_STATE_UPDATE);
 	});
 
-	it('keeps deferred, unknown, and shadowed named memo callbacks legal', () => {
+	it('keeps deferred and unknown callback invocation and callback creation legal', () => {
 		const source = `"use strong";
 import { useMemo, useState } from 'octane';
 export function App(props) @{
   const [count, setCount] = useState(0);
-  const apply = () => setTimeout(() => setCount(count + 1), 0);
+  const apply = () => setTimeout(() => setCount((current) => current + 1), 0);
   const external = props.calculate;
-  useMemo(apply, [count]);
-  useMemo(external, [count]);
-  useMemo(() => () => setCount(count + 1), [count]);
+  apply();
+  external(count);
+  const updateLater = () => setCount(count + 1);
   <div />
 }`;
 
-		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
 	});
 
 	it('publishes named memo state updates as editor errors', () => {
@@ -1775,7 +3078,7 @@ export function App() @{
 		'rejects synchronous state updates in %s setup',
 		(effect) => {
 			const source = `"use strong";\n${stateComponent(
-				`${effect}(() => { setCount(count + 1); }, [count]);`,
+				`${effect}(() => { setCount(count + 1); });`,
 				`useState, ${effect}`,
 			)}`;
 
@@ -1838,12 +3141,12 @@ export function App() @{
 		expect(() => compile(source, '/src/App.tsrx')).toThrow(code);
 	});
 
-	it('allows state tuple memo callbacks after yielded dependency arguments', () => {
+	it('allows state tuple callbacks after an earlier argument yields', () => {
 		const source = `"use strong";
 import { useMemo, useState } from 'octane';
 export function App() @{
   const state = useState(0);
-  (async () => { useMemo(state[1], [await Promise.resolve(state[0])]); })();
+  (async () => { ((apply, value) => apply(value))(state[1], await Promise.resolve(1)); })();
   <div />
 }`;
 
@@ -1852,7 +3155,7 @@ export function App() @{
 
 	it('catches synchronous local callback invocation inside effect setup', () => {
 		const source = `"use strong";\n${stateComponent(
-			'useEffect(() => { const apply = () => setCount(1); apply(); }, []);',
+			'useEffect(() => { const apply = () => setCount(1); apply(); });',
 			'useState, useEffect',
 		)}`;
 
@@ -1871,7 +3174,7 @@ export function App() @{
 import { useEffect, useState } from 'octane';
 export function App(props) @{
   const [, setCount] = useState(0);
-  useEffect(() => { ${invocation} }, []);
+  useEffect(() => { ${invocation} });
   <div />
 }`;
 
@@ -1880,10 +3183,10 @@ export function App(props) @{
 
 	it.each([
 		['effect callbacks', 'useEffect(update, []);'],
-		['direct calls in effect setup', 'useEffect(() => { update(1); }, []);'],
+		['direct calls in effect setup', 'useEffect(() => { update(1); });'],
 		[
 			'concatenated tuple indexes in effect setup',
-			'useEffect(() => { const index = "" + "1"; const selected = tuple[index]; selected(1); }, []);',
+			'useEffect(() => { const index = "" + "1"; const selected = tuple[index]; selected(1); });',
 		],
 	])('rejects aliased tuple setters used as %s', (_label, effect) => {
 		const source = `"use strong";
@@ -1901,8 +3204,9 @@ export function App() @{
 	it('keeps selected callbacks legal after async render and effect work has yielded', () => {
 		const source = `"use strong";
 import { useEffect, useState } from 'octane';
+import { load } from './load';
 export function App(props) @{
-  const [, setCount] = useState(0);
+  const [count, setCount] = useState(0);
   (async () => {
     await Promise.resolve();
     const selected = (props.trace, setCount);
@@ -1910,34 +3214,49 @@ export function App(props) @{
     (props.enabled ? setCount : () => {})(1);
   })();
   useEffect(() => {
+    const controller = new AbortController();
     (async () => {
-      await Promise.resolve();
+      await load(controller.signal);
       (props.trace, setCount)(1);
     })();
-  }, []);
-  <div />
+    return () => controller.abort();
+  });
+  <div>{count as string}</div>
 }`;
 
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
 	});
 
-	it('allows cleanup callbacks and asynchronous state updates from effects', () => {
+	it('allows cleanup callbacks and interval state updates from effects', () => {
 		const source = `"use strong";\n${stateComponent(
 			`useEffect(() => {
-      setTimeout(() => setCount(count + 1), 0);
-      Promise.resolve().then(() => setCount(count + 1));
-      return () => setCount(count + 1);
-    }, [count]);`,
+      const id = setInterval(() => setCount((current) => current + 1), 100);
+      return () => {
+        clearInterval(id);
+        setCount(count + 1);
+      };
+    });`,
 			'useState, useEffect',
 		)}`;
 
 		expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
 	});
 
-	it('allows state updates after an async function has yielded', () => {
-		const effect = `"use strong";\n${stateComponent(
-			'useEffect(() => { (async () => { await Promise.resolve(); setCount(1); })(); }, []);',
+	it('treats deferred effect callbacks as setup', () => {
+		const source = `"use strong";\n${stateComponent(
+			`useEffect(() => {
+      setTimeout(() => setCount((current) => current + 1), 0);
+      Promise.resolve().then(() => setCount((current) => current + 1));
+    });`,
 			'useState, useEffect',
+		)}`;
+
+		expect(() => compile(source, '/src/Counter.tsrx')).toThrow(EFFECT_STATE_UPDATE);
+	});
+
+	it('allows state updates after an async function has yielded', () => {
+		const effect = `"use strong";\n${pendingEffectComponent(
+			'useEffect(() => { const controller = new AbortController(); (async () => { await load(controller.signal); setCount(1); })(); return () => controller.abort(); });',
 		)}`;
 		const render = `"use strong";\n${stateComponent(
 			'(async () => { await Promise.resolve(); setCount(1); })();',
@@ -1948,9 +3267,8 @@ export function App(props) @{
 		const awaitedArgument = `"use strong";\n${stateComponent(
 			'(async () => { setCount(await Promise.resolve(1)); })();',
 		)}`;
-		const effectAwaitedArgument = `"use strong";\n${stateComponent(
-			'useEffect(() => { (async () => { setCount(await Promise.resolve(1)); })(); }, []);',
-			'useState, useEffect',
+		const effectAwaitedArgument = `"use strong";\n${pendingEffectComponent(
+			'useEffect(() => { let active = true; (async () => { const next = await load(1); if (active) setCount(next); })(); return () => { active = false; }; });',
 		)}`;
 		const conditional = `"use strong";\n${stateComponent(
 			'(async () => { if (false) await Promise.resolve(); setCount(1); })();',
@@ -1985,7 +3303,7 @@ export function App(props) @{
 		['statements after standalone blocks', '{ await Promise.resolve(); } setCount(1);'],
 		[
 			'deeply nested blocks',
-			'{ { const next = await Promise.resolve(count + 1); setCount(next); } }',
+			'{ { const delta = await Promise.resolve(1); setCount((current) => current + delta); } }',
 		],
 		['conditional branches', 'if (count > -1) { await Promise.resolve(); setCount(1); }'],
 		[
@@ -1999,7 +3317,7 @@ export function App(props) @{
 		],
 		[
 			'try blocks',
-			'try { const next = await Promise.resolve(count + 1); setCount(next); } catch {}',
+			'try { const delta = await Promise.resolve(1); setCount((current) => current + delta); } catch {}',
 		],
 		[
 			'catch blocks',
@@ -2014,20 +3332,16 @@ export function App(props) @{
 			'statements after awaited finally blocks',
 			'try {} finally { await Promise.resolve(); } setCount(1);',
 		],
+		[
+			'catch branches entered only after yielding',
+			'try { await Promise.resolve(); } catch {} setCount(1);',
+		],
+		[
+			'finally blocks entered only after yielding',
+			'try { await Promise.resolve(); } finally { setCount(1); }',
+		],
 	])('allows updates after guaranteed awaits in nested %s', (_label, body) => {
-		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(() => { (async () => { ${body} })(); }, [count]);`,
-			'useState, useEffect',
-		)}`;
-		const asyncEffect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
-		)}`;
-
-		for (const source of [render, effect, asyncEffect]) {
-			expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
-		}
+		expectYieldedUpdates(body);
 	});
 
 	it.each([
@@ -2155,19 +3469,7 @@ export function App(props) @{
 			'let value; [value = setCount(1)] = await Promise.resolve([]);',
 		],
 	])('allows expression updates after guaranteed yields in %s', (_label, body) => {
-		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(() => { (async () => { ${body} })(); }, [count]);`,
-			'useState, useEffect',
-		)}`;
-		const asyncEffect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
-		)}`;
-
-		for (const source of [render, effect, asyncEffect]) {
-			expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
-		}
+		expectYieldedUpdates(body);
 	});
 
 	it.each([
@@ -2261,9 +3563,8 @@ export function App(props) @{
 		['inline constructors invoked before an await', 'new (function Update() { setCount(1); })();'],
 	])('still rejects expression updates in %s', (_label, body) => {
 		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
+		const effect = `"use strong";\n${pendingEffectComponent(
+			`useEffect(async () => { ${pending(body)} });`,
 		)}`;
 
 		expect(() => compile(render, '/src/Counter.tsrx')).toThrow(RENDER_STATE_UPDATE);
@@ -2271,12 +3572,18 @@ export function App(props) @{
 	});
 
 	it.each([
-		['inline memo callbacks', 'useMemo(() => setCount(1), [await Promise.resolve(count)]);'],
 		[
-			'named memo callbacks',
-			'const calculate = () => setCount(1); useMemo(calculate, [await Promise.resolve(count)]);',
+			'inline callbacks',
+			'((apply, value) => apply(value))(() => setCount(1), await Promise.resolve(count));',
 		],
-		['state updaters as memo callbacks', 'useMemo(setCount, [await Promise.resolve(count)]);'],
+		[
+			'named callbacks',
+			'const calculate = () => setCount(1); ((apply, value) => apply(value))(calculate, await Promise.resolve(count));',
+		],
+		[
+			'state updaters as callbacks',
+			'((apply, value) => apply(value))(setCount, await Promise.resolve(1));',
+		],
 	])('allows %s when earlier arguments have yielded', (_label, body) => {
 		const source = `"use strong";\n${stateComponent(
 			`(async () => { ${body} })();`,
@@ -2336,17 +3643,20 @@ export function App(props) @{
 		],
 		[
 			'catch branches that can continue without yielding',
-			'try { await Promise.resolve(); } catch {} setCount(1);',
+			'try { JSON.parse("{}"); await Promise.resolve(); } catch {} setCount(1);',
 		],
 		[
 			'finally blocks that can run synchronously',
-			'try { await Promise.resolve(); } finally { setCount(1); }',
+			'try { if (count > 0) return; await Promise.resolve(); } finally { setCount(1); }',
+		],
+		[
+			'catch branches after awaited calls with synchronous arguments',
+			'try { await Promise.resolve(JSON.parse("1")); } catch { setCount(1); }',
 		],
 	])('still rejects %s', (_label, body) => {
 		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
+		const effect = `"use strong";\n${pendingEffectComponent(
+			`useEffect(async () => { ${pending(body)} });`,
 		)}`;
 
 		expect(() => compile(render, '/src/Counter.tsrx')).toThrow(RENDER_STATE_UPDATE);
@@ -2357,11 +3667,11 @@ export function App(props) @{
 		['async iterator bodies', 'for await (const value of [count]) { setCount(value); }'],
 		[
 			'statements after empty async iterations',
-			'for await (const value of []) {} setCount(count + 1);',
+			'for await (const value of []) {} setCount((current) => current + 1);',
 		],
 		[
 			'async iterator destructuring defaults',
-			'for await (const { value = setCount(count + 1) } of [{}]) {}',
+			'for await (const { value = setCount((current) => current + 1) } of [{}]) {}',
 		],
 		[
 			'ordinary iterator bodies after an awaited iterable',
@@ -2369,19 +3679,19 @@ export function App(props) @{
 		],
 		[
 			'statements after empty awaited iterables',
-			'for (const value of await Promise.resolve([])) {} setCount(count + 1);',
+			'for (const value of await Promise.resolve([])) {} setCount((current) => current + 1);',
 		],
 		[
 			'ordinary iterator destructuring defaults after an awaited iterable',
-			'for (const { value = setCount(count + 1) } of await Promise.resolve([{}])) {}',
+			'for (const { value = setCount((current) => current + 1) } of await Promise.resolve([{}])) {}',
 		],
 		[
 			'for-in bodies after an awaited object',
-			'for (const key in await Promise.resolve({ count })) { setCount(count + 1); }',
+			'for (const key in await Promise.resolve({ count })) { setCount((current) => current + 1); }',
 		],
 		[
 			'statements after empty awaited for-in objects',
-			'for (const key in await Promise.resolve({})) {} setCount(count + 1);',
+			'for (const key in await Promise.resolve({})) {} setCount((current) => current + 1);',
 		],
 		[
 			'for-loop bodies after an awaited initializer',
@@ -2389,7 +3699,7 @@ export function App(props) @{
 		],
 		[
 			'statements after skipped loops with an awaited initializer',
-			'for (let index = await Promise.resolve(count); index < 0; index++) {} setCount(count + 1);',
+			'for (let index = await Promise.resolve(count); index < 0; index++) {} setCount((current) => current + 1);',
 		],
 		[
 			'for-loop bodies after an awaited test',
@@ -2397,96 +3707,99 @@ export function App(props) @{
 		],
 		[
 			'statements after an awaited false for-loop test',
-			'for (let index = 0; await Promise.resolve(index < 0); index++) {} setCount(count + 1);',
+			'for (let index = 0; await Promise.resolve(index < 0); index++) {} setCount((current) => current + 1);',
 		],
 		[
 			'while-loop bodies after an awaited test',
-			'while (await Promise.resolve(count > -1)) { setCount(count); break; }',
+			'while (await Promise.resolve(count > -1)) { setCount((current) => current); break; }',
 		],
 		[
 			'statements after an awaited false while-loop test',
-			'while (await Promise.resolve(false)) {} setCount(count + 1);',
+			'while (await Promise.resolve(false)) {} setCount((current) => current + 1);',
 		],
 		[
 			'statements after an awaited false do-while test',
-			'do {} while (await Promise.resolve(false)); setCount(count + 1);',
+			'do {} while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
 		[
 			'labeled do-while loops with awaited tests',
-			'outer: do {} while (await Promise.resolve(false)); setCount(count + 1);',
+			'outer: do {} while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
-		['labeled await expressions', 'completed: await Promise.resolve(); setCount(count + 1);'],
+		[
+			'labeled await expressions',
+			'completed: await Promise.resolve(); setCount((current) => current + 1);',
+		],
 		[
 			'labeled blocks with unavoidable awaits',
-			'completed: { await Promise.resolve(); } setCount(count + 1);',
+			'completed: { await Promise.resolve(); } setCount((current) => current + 1);',
 		],
 		[
 			'nested labeled blocks with unavoidable awaits',
-			'outer: { inner: { await Promise.resolve(); } } setCount(count + 1);',
+			'outer: { inner: { await Promise.resolve(); } } setCount((current) => current + 1);',
 		],
 		[
 			'labeled while loops with awaited tests',
-			'outer: while (await Promise.resolve(false)) {} setCount(count + 1);',
+			'outer: while (await Promise.resolve(false)) {} setCount((current) => current + 1);',
 		],
 		[
 			'switch cases after an awaited discriminant',
-			'switch (await Promise.resolve(count)) { case 0: setCount(count + 1); break; }',
+			'switch (await Promise.resolve(count)) { case 0: setCount((current) => current + 1); break; }',
 		],
 		[
 			'statements after awaited switch discriminants',
-			'switch (await Promise.resolve(count)) {} setCount(count + 1);',
+			'switch (await Promise.resolve(count)) {} setCount((current) => current + 1);',
 		],
 		[
 			'switch case updates after an awaited case label',
-			'switch (count) { case await Promise.resolve(0): setCount(count + 1); break; }',
+			'switch (count) { case await Promise.resolve(0): setCount((current) => current + 1); break; }',
 		],
 		[
 			'statements after an unavoidable awaited first case label',
-			'switch (count) { case await Promise.resolve(0): break; } setCount(count + 1);',
+			'switch (count) { case await Promise.resolve(0): break; } setCount((current) => current + 1);',
 		],
 		[
 			'switch case updates after their own awaits',
-			'switch (count) { case 0: await Promise.resolve(); setCount(count + 1); break; }',
+			'switch (count) { case 0: await Promise.resolve(); setCount((current) => current + 1); break; }',
 		],
 		[
 			'statements after switches where every branch awaits',
-			'switch (count) { case 0: await Promise.resolve(); break; default: await Promise.resolve(); } setCount(count + 1);',
+			'switch (count) { case 0: await Promise.resolve(); break; default: await Promise.resolve(); } setCount((current) => current + 1);',
 		],
 		[
 			'fall-through switch branches with a shared unavoidable await',
-			'switch (count) { case 0: case 1: await Promise.resolve(); setCount(count + 1); break; default: await Promise.resolve(); }',
+			'switch (count) { case 0: case 1: await Promise.resolve(); setCount((current) => current + 1); break; default: await Promise.resolve(); }',
 		],
 		[
 			'labeled switches with an awaited discriminant',
-			'outer: switch (await Promise.resolve(count)) { case 0: break outer; } setCount(count + 1);',
+			'outer: switch (await Promise.resolve(count)) { case 0: break outer; } setCount((current) => current + 1);',
 		],
 		[
 			'do-while tests after an awaited loop body',
-			'do { await Promise.resolve(); } while (false); setCount(count + 1);',
+			'do { await Promise.resolve(); } while (false); setCount((current) => current + 1);',
 		],
 		[
 			'continue paths that still reach the awaited do-while test',
-			'do { if (count > 0) continue; } while (await Promise.resolve(false)); setCount(count + 1);',
+			'do { if (count > 0) continue; } while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
 		[
 			'do-while test updates after yielding paths while other paths break',
-			'do { if (count > 0) break; await Promise.resolve(); } while ((setCount(count + 1), false));',
+			'do { if (count > 0) break; await Promise.resolve(); } while ((setCount((current) => current + 1), false));',
 		],
 		[
 			'breaks belonging to a nested while loop',
-			'do { while (true) { break; } } while (await Promise.resolve(false)); setCount(count + 1);',
+			'do { while (true) { break; } } while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
 		[
 			'breaks belonging to a nested for loop',
-			'do { for (;;) { break; } } while (await Promise.resolve(false)); setCount(count + 1);',
+			'do { for (;;) { break; } } while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
 		[
 			'breaks belonging to a nested switch',
-			'do { switch (count) { case 0: break; default: break; } } while (await Promise.resolve(false)); setCount(count + 1);',
+			'do { switch (count) { case 0: break; default: break; } } while (await Promise.resolve(false)); setCount((current) => current + 1);',
 		],
 		[
 			'breaks after an unavoidable await in the do-while body',
-			'do { await Promise.resolve(); break; } while (false); setCount(count + 1);',
+			'do { await Promise.resolve(); break; } while (false); setCount((current) => current + 1);',
 		],
 		[
 			'nested yielding loop heads',
@@ -2497,19 +3810,7 @@ export function App(props) @{
 			'for (let index = 0; index < 1; setCount(await Promise.resolve(++index))) {}',
 		],
 	])('allows updates after guaranteed yields in %s', (_label, body) => {
-		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(() => { (async () => { ${body} })(); }, [count]);`,
-			'useState, useEffect',
-		)}`;
-		const asyncEffect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
-		)}`;
-
-		for (const source of [render, effect, asyncEffect]) {
-			expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
-		}
+		expectYieldedUpdates(body);
 	});
 
 	it.each([
@@ -2631,9 +3932,8 @@ export function App(props) @{
 		],
 	])('still rejects updates in %s', (_label, body) => {
 		const render = `"use strong";\n${stateComponent(`(async () => { ${body} })();`)}`;
-		const effect = `"use strong";\n${stateComponent(
-			`useEffect(async () => { ${body} }, [count]);`,
-			'useState, useEffect',
+		const effect = `"use strong";\n${pendingEffectComponent(
+			`useEffect(async () => { ${pending(body)} });`,
 		)}`;
 
 		expect(() => compile(render, '/src/Counter.tsrx')).toThrow(RENDER_STATE_UPDATE);
@@ -2675,43 +3975,45 @@ export function App() @{
 		expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
 	});
 
+	// A cancellable effect: its async work awaits loads that receive the
+	// controller's signal, and the returned cleanup aborts them.
+	const cancellable = (body: string) => `useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    (async () => { ${body} })();
+    return () => controller.abort();
+  });`;
+	const cancellableHook = (body: string) => `"use strong";
+import { useEffect, useState } from 'octane';
+import { load } from './load';
+export function useCounter() {
+  const [count, setCount] = useState(0);
+  ${cancellable(body)}
+  return count;
+}`;
+	const loopBody =
+		'for await (const value of load(signal)) { setCount(value); } for (const value of await load(signal, [])) {} setCount((current) => current + 1);';
+	const nestedBody =
+		'try { const delta = await load(signal, 1); setCount((current) => current + delta); } catch { await load(signal); setCount(0); }';
+	const expressionBody =
+		'(await load(signal, count > 0)) ? setCount(1) : setCount(2); load(signal, await load(signal, count), setCount(3)); const { value = setCount(4) } = await load(signal, {});';
+
 	it.each([
 		{ mode: 'client', dev: true },
 		{ mode: 'client', dev: false },
 		{ mode: 'server', dev: true },
 		{ mode: 'server', dev: false },
 	])('preserves yielding loop heads during $mode compilation with dev=$dev', (options) => {
-		const source = `"use strong";\n${stateComponent(
-			`useEffect(async () => {
-      for await (const value of [count]) {
-        setCount(value);
-      }
-      for (const value of await Promise.resolve([])) {}
-      setCount(count + 1);
-    }, [count]);`,
-			'useState, useEffect',
-		)}`;
+		const source = `"use strong";\n${pendingEffectComponent(cancellable(loopBody))}`;
 
 		expect(() => compile(source, '/src/Counter.tsrx', options)).not.toThrow();
 	});
 
 	it('applies yielding loop rules to plain TypeScript custom hooks', () => {
-		const source = `"use strong";
-import { useEffect, useState } from 'octane';
-export function useCounter() {
-  const [count, setCount] = useState(0);
-  useEffect(async () => {
-    for await (const value of [count]) {
-      setCount(value);
-    }
-    for (const value of await Promise.resolve([])) {}
-    setCount(count + 1);
-  }, [count]);
-  return count;
-}`;
+		const source = cancellableHook(loopBody);
 		const synchronous = source.replace(
-			'for await (const value of [count])',
-			'for await (const value of (setCount(count + 1), [count]))',
+			'for await (const value of load(signal))',
+			'for await (const value of (setCount(count + 1), load(signal)))',
 		);
 
 		expect(() => slotHooks(source, '/src/useCounter.ts')).not.toThrow();
@@ -2719,17 +4021,12 @@ export function useCounter() {
 	});
 
 	it('publishes editor errors only for synchronous updates in yielding loops', () => {
-		const source = `"use strong";\n${stateComponent(
-			`useEffect(async () => {
-      for await (const value of [count]) {
-        setCount(value);
-      }
-    }, [count]);`,
-			'useState, useEffect',
+		const source = `"use strong";\n${pendingEffectComponent(
+			cancellable('for await (const value of load(signal)) { setCount(value); }'),
 		)}`;
 		const synchronous = source.replace(
-			'for await (const value of [count])',
-			'for await (const value of (setCount(count + 1), [count]))',
+			'for await (const value of load(signal))',
+			'for await (const value of (setCount(count + 1), load(signal)))',
 		);
 		const valid = compileToVolarMappings(source, '/src/Counter.tsrx');
 		const rejected = compileToVolarMappings(synchronous, '/src/Counter.tsrx');
@@ -2750,45 +4047,16 @@ export function useCounter() {
 		{ mode: 'server', dev: true },
 		{ mode: 'server', dev: false },
 	])('preserves nested async effect updates during $mode compilation with dev=$dev', (options) => {
-		const source = `"use strong";\n${stateComponent(
-			`useEffect(() => {
-      (async () => {
-        try {
-          const next = await Promise.resolve(count + 1);
-          setCount(next);
-        } catch {
-          await Promise.resolve();
-          setCount(0);
-        }
-      })();
-    }, [count]);`,
-			'useState, useEffect',
-		)}`;
+		const source = `"use strong";\n${pendingEffectComponent(cancellable(nestedBody))}`;
 
 		expect(() => compile(source, '/src/Counter.tsrx', options)).not.toThrow();
 	});
 
 	it('accepts nested async effect updates in plain TypeScript custom hooks', () => {
-		const source = `"use strong";
-import { useEffect, useState } from 'octane';
-export function useCounter() {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    (async () => {
-      try {
-        const next = await Promise.resolve(count + 1);
-        setCount(next);
-      } catch {
-        await Promise.resolve();
-        setCount(0);
-      }
-    })();
-  }, [count]);
-  return count;
-}`;
+		const source = cancellableHook(nestedBody);
 		const synchronous = source.replace(
-			'const next = await Promise.resolve(count + 1);\n        setCount(next);',
-			'setCount(count + 1);\n        await Promise.resolve();',
+			'const delta = await load(signal, 1); setCount((current) => current + delta);',
+			'setCount(count + 1); await load(signal);',
 		);
 
 		expect(() => slotHooks(source, '/src/useCounter.ts')).not.toThrow();
@@ -2796,24 +4064,18 @@ export function useCounter() {
 	});
 
 	it('does not publish editor errors for legitimately deferred nested async updates', () => {
-		const source = `"use strong";\n${stateComponent(
-			`useEffect(async () => {
-      try {
-        const next = await Promise.resolve(count + 1);
-        setCount(next);
-      } catch {
-        await Promise.resolve();
-        setCount(0);
-      }
-    }, [count]);`,
-			'useState, useEffect',
-		)}`;
+		const source = `"use strong";\n${pendingEffectComponent(cancellable(nestedBody))}`;
 		const result = compileToVolarMappings(source, '/src/Counter.tsrx');
 		const synchronous = source.replace(
-			'const next = await Promise.resolve(count + 1);\n        setCount(next);',
-			'setCount(count + 1);\n        await Promise.resolve();',
+			'const delta = await load(signal, 1); setCount((current) => current + delta);',
+			'setCount(count + 1); await load(signal);',
 		);
 		const rejected = compileToVolarMappings(synchronous, '/src/Counter.tsrx');
+		// An async effect callback returns a promise, so it cannot cancel its updates.
+		const uncancellable = compileToVolarMappings(
+			`"use strong";\n${pendingEffectComponent(`useEffect(async () => { ${pending('const next = await Promise.resolve(1); setCount((current) => current + next);')} });`)}`,
+			'/src/Counter.tsrx',
+		);
 
 		expect(result.diagnostics).toEqual([]);
 		expect(result.errors).toEqual([]);
@@ -2823,6 +4085,9 @@ export function useCounter() {
 		expect(rejected.errors).toContainEqual(
 			expect.objectContaining({ code: EFFECT_STATE_UPDATE, type: 'usage' }),
 		);
+		expect(uncancellable.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
+			EFFECT_DATA_FETCH,
+		]);
 	});
 
 	it.each([
@@ -2833,33 +4098,17 @@ export function useCounter() {
 	])(
 		'preserves yielded expression evaluation during $mode compilation with dev=$dev',
 		(options) => {
-			const source = `"use strong";\n${stateComponent(
-				`useEffect(async () => {
-      (await Promise.resolve(count > 0)) ? setCount(1) : setCount(2);
-      Promise.resolve(await Promise.resolve(count), setCount(3));
-      const { value = setCount(4) } = await Promise.resolve({});
-    }, [count]);`,
-				'useState, useEffect',
-			)}`;
+			const source = `"use strong";\n${pendingEffectComponent(cancellable(expressionBody))}`;
 
 			expect(() => compile(source, '/src/Counter.tsrx', options)).not.toThrow();
 		},
 	);
 
 	it('applies yielded expression ordering to plain TypeScript custom hooks', () => {
-		const source = `"use strong";
-import { useEffect, useState } from 'octane';
-export function useCounter() {
-  const [count, setCount] = useState(0);
-  useEffect(async () => {
-    (await Promise.resolve(count > 0)) ? setCount(1) : setCount(2);
-    Promise.resolve(await Promise.resolve(count), setCount(3));
-  }, [count]);
-  return count;
-}`;
+		const source = cancellableHook(expressionBody);
 		const synchronous = source.replace(
-			'(await Promise.resolve(count > 0)) ? setCount(1) : setCount(2);',
-			'count > 0 ? setCount(1) : await Promise.resolve(count);',
+			'(await load(signal, count > 0)) ? setCount(1) : setCount(2);',
+			'count > 0 ? setCount(1) : await load(signal, count);',
 		);
 
 		expect(() => slotHooks(source, '/src/useCounter.ts')).not.toThrow();
@@ -2867,15 +4116,12 @@ export function useCounter() {
 	});
 
 	it('publishes editor errors only for synchronously evaluated expression updates', () => {
-		const source = `"use strong";\n${stateComponent(
-			`useEffect(async () => {
-      (await Promise.resolve(count > 0)) ? setCount(1) : setCount(2);
-    }, [count]);`,
-			'useState, useEffect',
+		const source = `"use strong";\n${pendingEffectComponent(
+			cancellable('(await load(signal, count > 0)) ? setCount(1) : setCount(2);'),
 		)}`;
 		const synchronous = source.replace(
-			'(await Promise.resolve(count > 0)) ? setCount(1) : setCount(2);',
-			'count > 0 ? setCount(1) : await Promise.resolve(count);',
+			'(await load(signal, count > 0)) ? setCount(1) : setCount(2);',
+			'count > 0 ? setCount(1) : await load(signal, count);',
 		);
 		const valid = compileToVolarMappings(source, '/src/Counter.tsrx');
 		const rejected = compileToVolarMappings(synchronous, '/src/Counter.tsrx');
@@ -2892,7 +4138,6 @@ export function useCounter() {
 
 	it.each([
 		['assignments', 'ref.current = await Promise.resolve(1);'],
-		['compound assignments', 'ref.current += await Promise.resolve(1);'],
 		[
 			'awaited conditional tests',
 			'(await Promise.resolve(true)) ? (ref.current = 1) : (ref.current = 2);',
@@ -2908,6 +4153,18 @@ export function App() @{
 }`;
 
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('rejects the ref read that precedes an awaited compound-assignment operand', () => {
+		const source = `"use strong";
+import { useRef } from 'octane';
+export function App() @{
+  const ref = useRef(0);
+  (async () => { ref.current += await Promise.resolve(1); })();
+  <div />
+}`;
+
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
 	});
 
 	it('still rejects ref writes evaluated before a later yield', () => {
@@ -2959,17 +4216,23 @@ export function App() {
   return <button onClick={() => setCount(count + 1)}>{count}</button>;
 }`;
 
-		expect(() => compile(source, '/src/App.tsx')).toThrow(RENDER_STATE_UPDATE);
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_STATE_UPDATE);
 	});
 
-	it('keeps opaque crypto methods outside the bounded purity diagnostics', () => {
-		const source = `"use strong";
+	it('rejects random crypto calls in render but keeps other crypto methods opaque', () => {
+		const random = `"use strong";
 export function App() @{
 	  const value = crypto.randomUUID();
 	  <p>{value as string}</p>
 }`;
+		const opaque = `"use strong";
+export function App() @{
+	  const subtle = crypto.subtle;
+	  <button onClick={() => subtle.digest('SHA-256', new Uint8Array(crypto.getRandomValues(new Uint8Array(4))))}>{crypto.randomUUID.name as string}</button>
+}`;
 
-		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(random, '/src/App.tsrx')).toThrow(RENDER_IMPURE_CALL);
+		expect(() => compile(opaque, '/src/App.tsrx')).not.toThrow();
 	});
 
 	it('reports the original filename, location, stable code, and migration guidance', () => {
@@ -3035,6 +4298,1298 @@ export function useCounter() {
 		expect(
 			compileToVolarMappings(source, '/src/Counter.tsrx', { strong: true } as any).diagnostics,
 		).toContainEqual(expect.objectContaining({ code: RENDER_STATE_UPDATE, severity: 'error' }));
+	});
+});
+
+describe('Strong mode render-time ref reads', () => {
+	function component(setup: string): string {
+		return `import { useRef, useEffect, useCallback, useMemo, useState } from 'octane';
+export function App(props) @{
+  const ref = useRef({ foo: 0 });
+  ${setup}
+  <div />
+}`;
+	}
+
+	it.each([
+		['direct property access', 'const value = ref.current;'],
+		['an immediate hook result', 'const value = useRef(0).current;'],
+		['an immutable ref alias', 'const alias = ref; const value = alias.current;'],
+		['a computed literal key', "const value = ref['current' as const];"],
+		['a computed constant key', "const key = 'current' as const; const value = ref[key];"],
+		['optional property access', 'const value = ref?.current;'],
+		['nested property mutation', 'ref.current.foo = 1;'],
+		['object destructuring', 'const { current: value } = ref;'],
+		['computed object destructuring', "const { ['current']: value } = ref;"],
+		['object spread', 'const copy = { ...ref };'],
+		['object rest', 'const { ...copy } = ref;'],
+		['sequence-tail members', 'const value = (0, ref).current;'],
+		['sequence-tail spreads', 'const copy = { ...(0, ref) };'],
+		['lazy state initializers', 'useState(() => ref.current);'],
+	])('rejects %s during render', (_label, setup) => {
+		const source = component(setup);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
+	});
+
+	it('rejects a ref read used directly by rendered JSX', () => {
+		const source = `"use strong";
+import { useRef } from 'octane';
+export function App() @{
+  const ref = useRef(0);
+  <p>{ref.current as string}</p>
+}`;
+
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
+	});
+
+	it.each([
+		['named helpers', 'function read() { return ref.current; } const value = read();'],
+		['argument aliases', 'function read(value) { return value.current; } const value = read(ref);'],
+		['immediately invoked callbacks', 'const value = (() => ref.current)();'],
+		['memo factories', 'const value = useMemo(() => ref.current, []);'],
+		['invoked useCallback results', 'const read = useCallback(() => ref.current, []); read();'],
+		[
+			'destructured helper parameters',
+			'function read({ current }) { return current; } const value = read(ref);',
+		],
+		[
+			'default destructured helper parameters',
+			'function read({ current } = ref) { return current; } const value = read();',
+		],
+	])('follows render-time ref reads through %s', (_label, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).toThrow(
+			RENDER_REF_READ,
+		);
+	});
+
+	it('allows ref identities and reads in event, effect, cleanup, and deferred callbacks', () => {
+		const source = `"use strong";
+import { useRef, useEffect, useCallback } from 'octane';
+export function App(props) @{
+  const ref = useRef(null);
+  const readLater = () => ref.current;
+  const identity = { ref };
+  useEffect(() => {
+    const mounted = ref.current;
+    setTimeout(() => ref.current, 0);
+    return () => { const cleaned = ref.current; };
+  });
+  (async () => { await Promise.resolve(); const afterYield = ref.current; })();
+  <button ref={ref} onClick={() => { const clicked = readLater(); }} />
+}`;
+
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['unrelated objects', 'const other = { current: 1 }; const value = other.current;'],
+		['lexically shadowed refs', '{ const ref = { current: 1 }; const value = ref.current; }'],
+		[
+			'helper parameters with unrelated arguments',
+			'function read(value) { return value.current; } const value = read({ current: 1 });',
+		],
+		[
+			'destructured parameters with unrelated arguments',
+			'function read({ current }) { return current; } const value = read({ current: 1 });',
+		],
+		['unknown computed keys', 'const key = props.field; const value = ref[key];'],
+	])('preserves %s', (_label, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['aliased imports', "import { useRef as createRef } from 'octane';", 'createRef(0)'],
+		['namespace imports', "import * as Octane from 'octane';", "Octane['useRef' as const](0)"],
+	])('recognizes useRef through %s', (_label, imported, hook) => {
+		const source = `"use strong";
+${imported}
+export function App() @{
+  const ref = ${hook};
+  <p>{ref.current as string}</p>
+}`;
+
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
+	});
+
+	it.each(['client', 'server'] as const)('preserves valid ref code in %s output', (mode) => {
+		const source = component('const readLater = () => ref.current;');
+		const standard = compile(source, '/src/App.tsrx', { mode });
+		const strong = compile(source, '/src/App.tsrx', { mode, strong: true } as any);
+
+		expect(strong.code).toBe(standard.code);
+	});
+
+	it.each(['ref.current = 1;', 'ref.current += 1;', 'ref.current++;'])(
+		'keeps %s under the ref-write diagnostic',
+		(write) => {
+			const result = compileToVolarMappings(`"use strong";\n${component(write)}`, '/src/App.tsrx');
+			expect(result.diagnostics.map(({ code }) => code)).toEqual([RENDER_REF_WRITE]);
+		},
+	);
+
+	it('does not classify a deleted ref property as a read', () => {
+		const result = compileToVolarMappings(
+			`"use strong";\n${component('delete ref.current;')}`,
+			'/src/App.tsrx',
+		);
+		expect(result.diagnostics.map(({ code }) => code)).not.toContain(RENDER_REF_READ);
+	});
+
+	it.each([
+		{ mode: 'client', dev: true },
+		{ mode: 'server', dev: false },
+	])('enforces the same read diagnostic during $mode compilation', (options) => {
+		expect(() =>
+			compile(
+				`"use strong";\n${component('const value = ref.current;')}`,
+				'/src/App.tsrx',
+				options,
+			),
+		).toThrow(RENDER_REF_READ);
+	});
+
+	it('reports the ref expression location to the compiler and Volar', () => {
+		const source = `"use strong";\n${component('const value = ref.current;')}`;
+		const position = source.indexOf('ref.current');
+
+		try {
+			compile(source, '/src/App.tsrx');
+			throw new Error('expected a Strong render-time ref-read diagnostic');
+		} catch (error: any) {
+			expect(error).toMatchObject({
+				code: RENDER_REF_READ,
+				filename: '/src/App.tsrx',
+				loc: { line: 5 },
+			});
+		}
+
+		const result = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(result.diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_REF_READ,
+				severity: 'error',
+				filename: '/src/App.tsrx',
+				start: expect.objectContaining({ line: 5 }),
+			}),
+		);
+		expect(result.errors).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_REF_READ,
+				type: 'usage',
+				fileName: '/src/App.tsrx',
+				pos: position,
+				loc: expect.objectContaining({ start: expect.objectContaining({ line: 5 }) }),
+			}),
+		);
+	});
+
+	it('enforces reads in plain hook modules and Octane TSX components', () => {
+		const hook = `"use strong";
+import { useRef } from 'octane';
+export function useValue() {
+  const ref = useRef(0);
+  return ref.current;
+}`;
+		const component = `/** @jsxImportSource octane */
+"use strong";
+import { useRef } from 'octane';
+export function App() {
+  const ref = useRef(0);
+  return <p>{ref.current}</p>;
+}`;
+
+		expect(() => slotHooks(hook, '/src/useValue.ts')).toThrow(RENDER_REF_READ);
+		expect(() => compile(component, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
+	});
+});
+
+describe('Strong mode render-time state getters', () => {
+	function component(setup: string): string {
+		return `import { useState, useReducer, useLinkedState, useEffect, useCallback, useMemo } from 'octane';
+export function App(props) @{
+  ${setup}
+  <div />
+}`;
+	}
+
+	it('rejects a live state getter during render while compatibility remains live', () => {
+		const source = `import { useState } from 'octane';
+export function App() @{
+  const [count, setCount, getCount] = useState(0);
+  const latest = getCount();
+  <button onClick={() => setCount(count + 1)}>{latest as string}</button>
+}`;
+
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_STATE_GETTER_CALL,
+		);
+	});
+
+	it.each([
+		['useState', 'const [, , get] = useState(0); get();'],
+		['useReducer', 'const [, , get] = useReducer((value) => value, 0); get();'],
+		['useLinkedState', 'const [, , get] = useLinkedState(props.value, (value) => value); get();'],
+	])('diagnoses the latest-value getter from %s', (_hook, setup) => {
+		const source = component(setup);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_STATE_GETTER_CALL,
+		);
+	});
+
+	it.each([
+		['direct tuple indexing', 'const tuple = useState(0); tuple[2]();'],
+		['a tuple alias', 'const tuple = useState(0); const pair = tuple; pair[2]();'],
+		[
+			'a constant computed index',
+			'const tuple = useState(0); const index = 2 as const; tuple[index]?.();',
+		],
+		['a string index', "const tuple = useState(0); tuple['2']();"],
+		['direct hook indexing', 'useState(0)[2]();'],
+		['object destructuring', 'const { 2: get } = useState(0); get();'],
+		['a computed object key', 'const { [2]: get } = useState(0); get();'],
+		[
+			'array destructuring of an alias',
+			'const tuple = useState(0); const [, , get] = tuple; get();',
+		],
+		[
+			'getter aliases',
+			'const tuple = useState(0); const [, , get] = tuple; const latest = get; latest();',
+		],
+		['optional calls', 'const [, , get] = useState(0); get?.();'],
+	])('follows state getter calls through %s', (_shape, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).toThrow(
+			RENDER_STATE_GETTER_CALL,
+		);
+	});
+
+	it.each([
+		['getter arguments', 'function read(getter) { return getter(); } read(getCount);'],
+		['tuple arguments', 'function read(pair) { return pair[2](); } read(tuple);'],
+		[
+			'destructured tuple parameters',
+			'function read([, , getter]) { return getter(); } read(tuple);',
+		],
+		['immediate callbacks', '((getter) => getter())(getCount);'],
+		['memo calculations', 'useMemo(() => getCount(), []);'],
+	])('follows render-time calls through %s', (_shape, expression) => {
+		const setup = `const tuple = useState(0); const [, , getCount] = tuple; ${expression}`;
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).toThrow(
+			RENDER_STATE_GETTER_CALL,
+		);
+	});
+
+	it.each([
+		[
+			'getter parameter',
+			'const [, , get] = useState(0); function read(value = get) { return value(); } read(props.maybe);',
+		],
+		[
+			'destructured tuple parameter',
+			'const tuple = useState(0); function read([, , value] = tuple) { return value(); } read(props.maybe);',
+		],
+	])('checks a possible %s default when an argument can be undefined', (_shape, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).toThrow(
+			RENDER_STATE_GETTER_CALL,
+		);
+	});
+
+	it.each([
+		[
+			'getter parameter',
+			'const [, , get] = useState(0); function read(value = get) { return value(); } read(() => 1);',
+		],
+		[
+			'destructured tuple parameter',
+			'const tuple = useState(0); function read([, , value] = tuple) { return value(); } read([0, () => {}, () => 1]);',
+		],
+	])('allows a definitely provided safe %s argument', (_shape, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['aliased hook imports', "import { useState as createState } from 'octane';", 'createState(0)'],
+		['namespace hook imports', "import * as Octane from 'octane';", 'Octane.useState(0)'],
+	])('recognizes %s', (_shape, imported, hook) => {
+		const source = `"use strong";
+${imported}
+export function App() @{
+  const [, , get] = ${hook};
+  <p>{get() as string}</p>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_STATE_GETTER_CALL);
+	});
+
+	it('keeps getters live in events, Effect Events, cleanup, and deferred callbacks', () => {
+		const source = `"use strong";
+import { useState, useEffect, useEffectEvent, useCallback } from 'octane';
+export function App(props) @{
+  const [count, setCount, getCount] = useState(0);
+  const readLater = () => getCount();
+  const readEvent = useEffectEvent(() => props.record(getCount()));
+  useEffect(() => {
+    readEvent();
+    return () => { props.record(getCount()); };
+  });
+  setTimeout(() => props.record(getCount()), 0);
+  Promise.resolve().then(() => props.record(getCount()));
+  (async () => { await Promise.resolve(); props.record(getCount()); })();
+  <button onClick={() => { setCount(count + 1); props.record(readLater()); }}>
+    {count as string}
+  </button>
+}`;
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
+	});
+
+	it.each([
+		['unrelated tuple indexing', 'const tuple = [0, () => {}, () => 1]; tuple[2]();'],
+		[
+			'unrelated tuple arguments',
+			'function read([, , getter]) { return getter(); } read([0, () => {}, () => 1]);',
+		],
+		[
+			'shadowed getters',
+			'const [, , getCount] = useState(0); { const getCount = () => 1; getCount(); }',
+		],
+		['unknown tuple keys', 'const tuple = useState(0); const key = props.index; tuple[key]();'],
+	])('preserves %s', (_shape, setup) => {
+		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each(['client', 'server'] as const)('preserves valid getter code in %s output', (mode) => {
+		const source = component('const [, , get] = useState(0); const readLater = () => get();');
+		const standard = compile(source, '/src/App.tsrx', { mode });
+		const strong = compile(source, '/src/App.tsrx', { mode, strong: true } as any);
+		expect(strong.code).toBe(standard.code);
+		expect(strong.diagnostics).toEqual(standard.diagnostics);
+	});
+
+	it('locates the getter call in compiler and Volar diagnostics', () => {
+		const source = `"use strong";\n${component('const [, , getCount] = useState(0); getCount();')}`;
+		const position = source.indexOf('getCount();');
+		const result = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(result.diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_STATE_GETTER_CALL,
+				severity: 'error',
+				filename: '/src/App.tsrx',
+				start: expect.objectContaining({ offset: position }),
+				end: expect.objectContaining({ offset: position + 'getCount'.length }),
+			}),
+		);
+		expect(result.errors).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_STATE_GETTER_CALL,
+				type: 'usage',
+				fileName: '/src/App.tsrx',
+				pos: position,
+			}),
+		);
+	});
+
+	it('enforces getters in plain custom hooks and Octane TSX components', () => {
+		const plain = `"use strong";
+import { useState } from 'octane';
+export function useCurrent() {
+  const [, , get] = useState(0);
+  return get();
+}`;
+		const tsx = `/** @jsxImportSource octane */
+"use strong";
+import { useReducer } from 'octane';
+export function App() {
+  const [, , get] = useReducer((value) => value, 0);
+  return <p>{get()}</p>;
+}`;
+		expect(() => slotHooks(plain, '/src/useCurrent.ts')).toThrow(RENDER_STATE_GETTER_CALL);
+		expect(() => compile(tsx, '/src/App.tsrx')).toThrow(RENDER_STATE_GETTER_CALL);
+	});
+});
+
+describe('Strong mode template switch arms', () => {
+	it('allows an arm-local value to shadow mutable module state', () => {
+		const source = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App(props) @{
+  @switch (props.kind) {
+    @case 'current': {
+      const revision = props.revision;
+      <p>{revision as string}</p>
+    }
+    @default: { <p /> }
+  }
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('checks a case test before entering its arm scope', () => {
+		const source = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App(props) @{
+  @switch (props.kind) {
+    @case revision: {
+      const revision = props.revision;
+      <p>{revision as string}</p>
+    }
+    @default: { <p /> }
+  }
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_MODULE_STATE_READ);
+	});
+
+	it.each([
+		{ mode: 'client', dev: true },
+		{ mode: 'server', dev: false },
+	])('preserves valid switch output in $mode compilation', (options) => {
+		const source = `let revision = 0;
+function advance() { revision++; }
+export function App(props) @{
+  @switch (props.kind) {
+    @case 'current': {
+      const revision = props.revision;
+      <p>{revision as string}</p>
+    }
+    @default: { <p /> }
+  }
+}`;
+		const ordinary = compile(source, '/src/App.tsrx', options);
+		const strong = compile(source, '/src/App.tsrx', { ...options, strong: true } as any);
+		expect(strong.code).toBe(ordinary.code);
+	});
+
+	it.each([
+		['refs', 'ref', 'const ref = useRef(0);', 'props.other', 'ref.current', RENDER_REF_READ],
+		[
+			'state getters',
+			'getN',
+			'const [, , getN] = useState(0);',
+			'() => 1',
+			'getN()',
+			RENDER_STATE_GETTER_CALL,
+		],
+		[
+			'state setters',
+			'setN',
+			'const [n, setN] = useState(0);',
+			'() => {}',
+			'setN(n + 1)',
+			RENDER_STATE_UPDATE,
+		],
+		[
+			'state arrays',
+			'items',
+			'const [items] = useState([1]);',
+			'[2]',
+			'items.push(3)',
+			RENDER_SNAPSHOT_MUTATION,
+		],
+	])(
+		'keeps %s from one arm visible in a sibling arm',
+		(_shape, name, declaration, other, read, code) => {
+			const source = `"use strong";
+import { useRef, useState } from 'octane';
+export function App(props) @{
+  ${declaration}
+  @switch (props.kind) {
+    @case 'other': {
+      const ${name} = ${other};
+      <p>{String(${name})}</p>
+    }
+    @default: { <p>{String(${read})}</p> }
+  }
+}`;
+			expect(() => compile(source, '/src/App.tsrx')).toThrow(code);
+		},
+	);
+
+	it('does not treat a shadowed ref read as a render ref read', () => {
+		const source = `"use strong";
+import { useRef } from 'octane';
+export function App(props) @{
+  const ref = useRef(0);
+  @switch (props.kind) {
+    @case 'other': {
+      const ref = props.other;
+      <p>{ref.current as string}</p>
+    }
+    @default: { <p /> }
+  }
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('follows an arm-local function called while rendering', () => {
+		const source = `"use strong";
+import { useRef } from 'octane';
+export function App(props) @{
+  const ref = useRef(0);
+  @switch (props.kind) {
+    @case 'read': {
+      function read() { return ref.current; }
+      <p>{read() as string}</p>
+    }
+    @default: { <p /> }
+  }
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_REF_READ);
+	});
+
+	it('keeps same-named bindings in separate arms when tracing a state updater', () => {
+		const source = `"use strong";
+import { useState } from 'octane';
+export function App(props) @{
+  @switch (props.kind) {
+    @case 'update': {
+      const [n, update] = useState(0);
+      update(n + 1);
+      <p />
+    }
+    @default: {
+      const update = () => {};
+      <p />
+    }
+  }
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_STATE_UPDATE);
+	});
+});
+
+describe('Strong mode render-time mutable module state reads', () => {
+	function component(
+		render: string,
+		moduleSetup = 'let revision = 0; function advance() { revision++; }',
+	) {
+		return `${moduleSetup}
+export function App(props) @{
+  ${render}
+}`;
+	}
+
+	it('rejects an updated module binding during render while compatibility remains live', () => {
+		const source = component('<p>{revision as string}</p>');
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it.each([
+		['a scalar read', 'const current = revision; <p>{current as string}</p>'],
+		['an attribute value', '<p data-revision={revision} />'],
+		[
+			'a synchronous module helper',
+			'function read() { return revision; } <p>{read() as string}</p>',
+		],
+		[
+			'a helper argument',
+			'function identity(value) { return value; } <p>{identity(revision) as string}</p>',
+		],
+		['an immediate callback', '<p>{(() => revision)() as string}</p>'],
+		['a computed property', 'const record = {}; <p>{record[revision] as string}</p>'],
+		[
+			'an optional computed property',
+			'const record = props.record; <p>{record?.[revision] as string}</p>',
+		],
+		['a memo calculation', 'useMemo(() => revision, []); <p />'],
+	])('rejects a mutable module read through %s', (_shape, render) => {
+		const source = `import { useMemo } from 'octane';\n${component(render)}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it.each([
+		['a reassigned var', 'var revision = 0; function advance() { revision++; }'],
+		[
+			'a destructured let',
+			'let { revision } = { revision: 0 }; function advance() { revision = 1; }',
+		],
+		['a reassigned exported let', 'export let revision = 0; function advance() { revision++; }'],
+	])('tracks %s at module scope', (_shape, setup) => {
+		expect(() =>
+			compile(`"use strong";\n${component('<p>{revision as string}</p>', setup)}`, '/src/App.tsrx'),
+		).toThrow(RENDER_MODULE_STATE_READ);
+	});
+
+	it.each(['(revision as number) += 1;', '(revision as number)++;'])(
+		'rejects the module-state read in %s',
+		(expression) => {
+			const source = component(`${expression} <p />`);
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+			expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+				RENDER_MODULE_STATE_READ,
+			);
+		},
+	);
+
+	it.each([
+		[
+			'an ordinary component tag',
+			'let Current = () => <p />; Current = () => <span />;',
+			'<Current />',
+		],
+		[
+			'an optional component expression',
+			'let Current = () => <p />; Current = () => <span />;',
+			'const tag = Current?.displayName; <p>{tag as string}</p>',
+		],
+		[
+			'an underscore-prefixed component tag',
+			'let _Widget = () => <p />; _Widget = () => <span />;',
+			'<_Widget />',
+		],
+		[
+			'a dollar-prefixed component tag',
+			'let $Widget = () => <p />; $Widget = () => <span />;',
+			'<$Widget />',
+		],
+		[
+			'a Unicode component tag',
+			'let ÄWidget = () => <p />; ÄWidget = () => <span />;',
+			'<ÄWidget />',
+		],
+		[
+			'a lowercase member component tag',
+			'let widget = { Part: () => <p /> }; widget = { Part: () => <span /> };',
+			'<widget.Part />',
+		],
+	])('rejects a mutable module component through %s', (_shape, setup, render) => {
+		const source = component(render, setup);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it.each([
+		['memo alias', "import { memo as wrap } from 'octane';", 'wrap(() => <p>{revision}</p>)'],
+		[
+			'memo namespace import',
+			"import * as Octane from 'octane';",
+			'Octane.memo(() => <p>{revision}</p>)',
+		],
+	])('checks module reads in a render root reached through %s', (_shape, imported, wrapped) => {
+		const source = `${imported}
+let revision = 0;
+function advance() { revision++; }
+export const App = ${wrapped};`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it('keeps module reads in events, Effect Events, cleanup, and deferred work legal', () => {
+		const source = `"use strong";
+import { useEffect, useEffectEvent } from 'octane';
+let revision = 0;
+function advance() { revision++; }
+function readRevision() { return revision; }
+export function App(props) @{
+  const record = useEffectEvent(() => props.record(readRevision()));
+  useEffect(() => {
+    record();
+    return () => props.record(revision);
+  });
+  setTimeout(() => props.record(revision), 0);
+  Promise.resolve().then(() => props.record(revision));
+  (async () => { await Promise.resolve(); props.record(revision); })();
+  <button onClick={() => { advance(); props.record(readRevision()); }}>Check</button>
+}`;
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
+	});
+
+	it.each([
+		[
+			'a module binding that is never reassigned',
+			'let revision = 0;',
+			'<p>{revision as string}</p>',
+		],
+		[
+			'a module constant object',
+			'const revision = { value: 0 }; revision.value = 1;',
+			'<p>{revision.value as string}</p>',
+		],
+		[
+			'a local shadow',
+			'let revision = 0; function advance() { revision++; }',
+			'const revision = props.value; <p>{revision as string}</p>',
+		],
+		[
+			'an unrelated prop',
+			'let revision = 0; function advance() { revision++; }',
+			'<p>{props.revision as string}</p>',
+		],
+		[
+			'a hoisted local var',
+			'let revision = 0; function advance() { revision++; }',
+			'const old = revision; var revision = 1; <p>{old as string}</p>',
+		],
+		[
+			'a module snapshot alias',
+			'let revision = 0; function advance() { revision++; } const captured = revision;',
+			'<p>{captured as string}</p>',
+		],
+		['an intrinsic tag', 'let Current = () => <p />; Current = () => <span />;', '<div />'],
+		[
+			'a shadowed component tag',
+			'let Current = () => <p />; Current = () => <span />;',
+			'const Current = props.Current; <Current />',
+		],
+		[
+			'an optional chain that cannot evaluate its key',
+			'let revision = 0; function advance() { revision++; }',
+			'<p>{null?.[revision] as string}</p>',
+		],
+		[
+			'an optional call that cannot evaluate its argument',
+			'let revision = 0; function advance() { revision++; }',
+			'null?.(revision); <p />',
+		],
+		[
+			'an optional method that cannot evaluate its argument',
+			'let revision = 0; function advance() { revision++; }',
+			'null?.x(revision); <p />',
+		],
+		[
+			'an optional call of a skipped member',
+			'let revision = 0; function advance() { revision++; }',
+			'(null?.x)?.(revision); <p />',
+		],
+		[
+			'an optional property of a skipped member',
+			'let revision = 0; function advance() { revision++; }',
+			'(null?.x)?.[revision]; <p />',
+		],
+	])('allows %s', (_shape, setup, render) => {
+		expect(() =>
+			compile(`"use strong";\n${component(render, setup)}`, '/src/App.tsrx'),
+		).not.toThrow();
+	});
+
+	it.each([
+		['the `meta` name in `import.meta`', 'meta', 'const url = import.meta.url; <p>{url}</p>'],
+		[
+			'the `target` name in `new.target`',
+			'target',
+			'const ctor = new.target; <p>{ctor?.name as string}</p>',
+		],
+		[
+			'a public class field name',
+			'revision',
+			'class Entry { revision = 1; } const entry = new Entry(); <p>{entry.revision as string}</p>',
+		],
+		[
+			'a class method name',
+			'revision',
+			'class Entry { revision() { return 1; } } <p>{new Entry().revision() as string}</p>',
+		],
+		[
+			'a class getter name',
+			'revision',
+			'class Entry { get revision() { return 1; } } <p>{new Entry().revision as string}</p>',
+		],
+		[
+			'a named class expression binding',
+			'revision',
+			'const Entry = class revision { static self = revision; }; <p>{Entry.self.name}</p>',
+		],
+		['a break label', 'revision', 'revision: { break revision; } <p />'],
+		[
+			'a continue label',
+			'revision',
+			'revision: for (let index = 0; index < 1; index++) { continue revision; } <p />',
+		],
+	])('allows %s when a module variable has the same name', (_shape, name, render) => {
+		const source = `let ${name} = 0; function advance() { ${name}++; }
+export function App() @{
+  ${render}
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['a computed class field name', 'class Entry { [revision] = 1; } <p />'],
+		['a computed class method name', 'class Entry { [revision]() { return 1; } } <p />'],
+	])('rejects a real module binding read in %s', (_shape, render) => {
+		const source = component(render);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it('allows an instance field initializer that runs only in an event handler', () => {
+		const source = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App() @{
+  class Entry { value = revision; }
+  <button onClick={() => { const entry = new Entry(); advance(); return entry.value; }} />
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('checks static field initializers when the class is defined during render', () => {
+		const source = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App() @{
+  class Entry { static value = revision; }
+  <p>{Entry.value as string}</p>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).toThrow(RENDER_MODULE_STATE_READ);
+	});
+
+	it.each([
+		['a class decorator', '@revision class Entry {}'],
+		['a class field decorator', 'class Entry { @revision field = 1; }'],
+		['a class method decorator', 'class Entry { @revision method() {} }'],
+	])('rejects a module binding read in %s', (_shape, declaration) => {
+		const source = `/** @jsxImportSource octane */
+let revision = (value) => value;
+function advance() { revision = (value) => value; }
+export function App() { ${declaration} return <p />; }`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(
+			RENDER_MODULE_STATE_READ,
+		);
+	});
+
+	it('allows a parameter that shadows the mutable module binding', () => {
+		const source = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App(revision) @{ <p>{revision as string}</p> }`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each(['client', 'server'] as const)('preserves valid code in %s output', (mode) => {
+		const source = component('<button onClick={() => revision++}>Update</button>');
+		const ordinary = compile(source, '/src/App.tsrx', { mode });
+		const strong = compile(source, '/src/App.tsrx', { mode, strong: true } as any);
+		expect(strong.code).toBe(ordinary.code);
+		expect(strong.diagnostics).toEqual(ordinary.diagnostics);
+	});
+
+	it('locates the authored module binding read in compiler and Volar diagnostics', () => {
+		const source = `"use strong";\n${component('<p>{revision as string}</p>')}`;
+		const offset = source.lastIndexOf('revision');
+		try {
+			compile(source, '/src/App.tsrx');
+			throw new Error('expected a Strong render-time module state diagnostic');
+		} catch (error: any) {
+			expect(error).toMatchObject({
+				code: RENDER_MODULE_STATE_READ,
+				filename: '/src/App.tsrx',
+			});
+		}
+		const mapped = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(mapped.diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_MODULE_STATE_READ,
+				severity: 'error',
+				filename: '/src/App.tsrx',
+				start: expect.objectContaining({ offset }),
+				end: expect.objectContaining({ offset: offset + 'revision'.length }),
+			}),
+		);
+		expect(mapped.errors).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_MODULE_STATE_READ,
+				type: 'usage',
+				fileName: '/src/App.tsrx',
+				pos: offset,
+			}),
+		);
+	});
+
+	it('rejects mutable module reads in plain custom hooks and Octane TSX components', () => {
+		const plain = `"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function useRevision() { return revision; }`;
+		const tsx = `/** @jsxImportSource octane */
+"use strong";
+let revision = 0;
+function advance() { revision++; }
+export function App() { return <p>{revision}</p>; }`;
+		expect(() => slotHooks(plain, '/src/useRevision.ts')).toThrow(RENDER_MODULE_STATE_READ);
+		expect(() => compile(tsx, '/src/App.tsrx')).toThrow(RENDER_MODULE_STATE_READ);
+	});
+});
+
+describe('Strong mode render-time ambient browser state reads', () => {
+	function component(render: string, moduleSetup = '') {
+		return `${moduleSetup}
+export function App(props) @{
+  ${render}
+}`;
+	}
+
+	it('rejects ambient browser state during render while compatibility remains legal', () => {
+		const source = 'export function App() @{ <p>{window.innerWidth as string}</p> }';
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it.each([
+		'window.innerWidth',
+		'document.visibilityState',
+		'localStorage.getItem("theme")',
+		'sessionStorage.getItem("theme")',
+		'navigator.language',
+		'location.pathname',
+		'matchMedia("(min-width: 600px)").matches',
+		'globalThis.window.innerWidth',
+		'globalThis.document.visibilityState',
+		'globalThis.localStorage.getItem("theme")',
+		'globalThis.sessionStorage.getItem("theme")',
+		'globalThis.navigator.language',
+		'globalThis.location.pathname',
+		'globalThis.matchMedia("(min-width: 600px)").matches',
+		'window["innerWidth"]',
+		'globalThis["localStorage"].getItem("theme")',
+		'window?.innerWidth',
+		'globalThis?.["document"]?.visibilityState',
+		'matchMedia?.("(min-width: 600px)")?.matches',
+		'globalThis[props.key]',
+		'typeof window',
+		'(window as Window).innerWidth',
+	])('rejects the ambient read %s', (expression) => {
+		const source = component(`<p>{${expression} as string}</p>`);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it.each([
+		['a local alias', 'const browser = window; <p>{browser.innerWidth as string}</p>'],
+		[
+			'destructuring during render',
+			'const { localStorage: storage } = globalThis; <p>{storage.getItem("theme") as string}</p>',
+		],
+		[
+			'an object shorthand value',
+			'const environment = { navigator }; <p>{environment.navigator.language}</p>',
+		],
+		[
+			'a computed object key',
+			'const entries = { [location.pathname]: true }; <p>{Object.keys(entries)[0]}</p>',
+		],
+		[
+			'an object spread',
+			'const environment = { ...window }; <p>{environment.innerWidth as string}</p>',
+		],
+		[
+			'a rest destructuring read',
+			'const { Math, ...environment } = globalThis; <p>{environment.innerWidth as string}</p>',
+		],
+		['a global property update', 'globalThis.innerWidth++; <p />'],
+		['a compound global property assignment', 'globalThis.innerWidth += 1; <p />'],
+		[
+			'an immediate callback',
+			'const width = (() => window.innerWidth)(); <p>{width as string}</p>',
+		],
+		[
+			'a memo calculation',
+			'const width = useMemo(() => window.innerWidth, []); <p>{width as string}</p>',
+		],
+	])('rejects ambient browser state through %s', (_shape, render) => {
+		const source = component(render, 'import { useMemo } from "octane";');
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it.each([
+		['a browser handle alias', 'const browser = window;', 'browser.innerWidth'],
+		[
+			'an alias of an alias',
+			'const browser = window; const environment = browser;',
+			'environment.innerWidth',
+		],
+		[
+			'a destructured browser handle',
+			'const { localStorage: storage } = globalThis;',
+			'storage.getItem("theme")',
+		],
+		[
+			'a browser function alias',
+			'const query = window.matchMedia;',
+			'query("(min-width: 600px)").matches',
+		],
+		[
+			'a global object alias',
+			'const environment = globalThis;',
+			'environment.document.visibilityState',
+		],
+		[
+			'a synchronous module helper',
+			'function readWidth() { return window.innerWidth; }',
+			'readWidth()',
+		],
+	])('follows %s into render', (_shape, setup, expression) => {
+		const source = component(`<p>{${expression} as string}</p>`, setup);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it('follows a module browser alias declared after the render root', () => {
+		const source = `${component('<p>{browser.innerWidth as string}</p>')}\nconst browser = window;`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it('follows a computed module browser alias when its constant key follows the render root', () => {
+		const source = `${component('<p>{browser.innerWidth as string}</p>')}
+const key = "window";
+const browser = globalThis[key];`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it('allows a standard globalThis builtin when its constant key follows the render root', () => {
+		const source = `${component('<p>{globalThis[key].max(1, 2) as string}</p>')}\nconst key = "Math";`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each([
+		['a concatenated key before render', 'const key = "JS" + "ON";', true],
+		['a concatenated key after render', 'const key = "JS" + "ON";', false],
+		['a template key before render', 'const part = "SON"; const key = `J${part}`;', true],
+		['a template key after render', 'const part = "SON"; const key = `J${part}`;', false],
+	])('allows a standard globalThis builtin through %s', (_shape, setup, before) => {
+		const render = component('<p>{globalThis[key].stringify(props.value)}</p>');
+		const source = before ? `${setup}\n${render}` : `${render}\n${setup}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('checks an ambient helper default when its argument may be undefined', () => {
+		const helper = 'function read(root = globalThis) { return root.mutableCache; }';
+		const source = component('<p>{read(props.root) as string}</p>', helper);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+		const defined = component('<p>{read({ mutableCache: props.value }) as string}</p>', helper);
+		expect(() => compile(`"use strong";\n${defined}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('allows a globalThis optional member read after await while checking window before await', () => {
+		const source =
+			'"use strong"; export async function useData() { return globalThis?.[await Promise.resolve("JSON")]; }';
+		expect(() => slotHooks(source, '/src/useData.ts')).not.toThrow();
+		expect(() => slotHooks(source.replace('globalThis?', 'window?'), '/src/useData.ts')).toThrow(
+			RENDER_AMBIENT_READ,
+		);
+	});
+
+	it.each([
+		[
+			'nested globalThis destructuring',
+			'const { globalThis: { document: page } } = globalThis; <p>{page.title}</p>',
+		],
+		[
+			'helper parameter destructuring',
+			'function title({ document: page }) { return page.title; } <p>{title(globalThis)}</p>',
+		],
+		['a JSX spread', '<p {...globalThis} />'],
+		['a nested globalThis JSX spread', '<p {...globalThis.globalThis} />'],
+		['a nested globalThis component tag', '<globalThis.globalThis.Widget />'],
+	])('rejects ambient browser state through %s', (_shape, render) => {
+		const source = component(render);
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it('checks a compound assignment before its awaited value while allowing an awaited target', () => {
+		const eager = component(
+			'(async () => { globalThis.innerWidth += await props.value; })(); <p />',
+		);
+		const deferred = component('(async () => { globalThis[await props.key] += 1; })(); <p />');
+		expect(() => compile(eager, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${eager}`, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+		expect(() => compile(`"use strong";\n${deferred}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it('keeps ambient reads in events, effects, cleanup, and deferred work legal', () => {
+		const source = `"use strong";
+import { useEffect } from 'octane';
+const browser = window;
+function readWidth() { return browser.innerWidth; }
+export function App(props) @{
+  useEffect(() => {
+    props.record(document.visibilityState, readWidth());
+    return () => props.record(location.pathname);
+  });
+  setTimeout(() => props.record(navigator.language), 0);
+  Promise.resolve().then(() => props.record(localStorage.getItem("theme")));
+  (async () => { await Promise.resolve(); props.record(sessionStorage.getItem("theme")); })();
+  <button onClick={() => props.record(readWidth(), matchMedia("(min-width: 600px)").matches)}>Check</button>
+}`;
+		expectOnlyRenderScheduling(source, '/src/App.tsrx');
+	});
+
+	it('allows lazy state and reducer initializers while checking eager arguments and memo callbacks', () => {
+		const source = `"use strong";
+import { useState, useReducer, useMemo } from 'octane';
+function initialWidth() { return window.innerWidth; }
+export function App() @{
+  const [width, _setWidth] = useState(initialWidth);
+  const [theme, _setTheme] = useState(() => localStorage.getItem("theme"));
+  const [language] = useReducer((value) => value, null, () => navigator.language);
+  <p>{width as string}{theme as string}{language as string}</p>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() =>
+			compile(
+				source.replace('useState(initialWidth)', 'useState(initialWidth())'),
+				'/src/App.tsrx',
+			),
+		).toThrow(RENDER_AMBIENT_READ);
+		expect(() =>
+			compile(
+				source.replace('useState(initialWidth)', 'useMemo(initialWidth, [])'),
+				'/src/App.tsrx',
+			),
+		).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it('allows subscribed browser snapshots with a server snapshot', () => {
+		const source = `"use strong";
+import { useSyncExternalStore } from 'octane';
+function subscribe(notify) {
+  window.addEventListener('resize', notify);
+  return () => window.removeEventListener('resize', notify);
+}
+function readWidth() { return window.innerWidth; }
+export function App() @{
+  const width = useSyncExternalStore(subscribe, readWidth, () => 0);
+  <p>{width as string}</p>
+}`;
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() =>
+			compile(
+				source.replace('subscribe, readWidth, () => 0', 'subscribe, window.readWidth, () => 0'),
+				'/src/App.tsrx',
+			),
+		).toThrow(RENDER_AMBIENT_READ);
+	});
+
+	it.each([
+		[
+			'parameter shadows',
+			'export function App({ window, document, localStorage, sessionStorage, navigator, location, matchMedia, globalThis }) @{ <p>{window.innerWidth + document.title + localStorage.value + sessionStorage.value + navigator.language + location.pathname + matchMedia() + globalThis.value as string}</p> }',
+		],
+		[
+			'local shadows',
+			component(
+				'const window = props.window; const globalThis = props.environment; <p>{window.innerWidth + globalThis.navigator.language as string}</p>',
+			),
+		],
+		[
+			'a shadowed globalThis component namespace',
+			'export function App({ globalThis }) @{ <globalThis.globalThis.Widget /> }',
+		],
+		[
+			'imported shadows',
+			component('<p>{location.pathname}</p>', 'import { location } from "./config";'),
+		],
+		[
+			'catch binding shadows',
+			component(
+				'let title = ""; try { throw props.error; } catch (document) { title = document.message; } <p>{title}</p>',
+			),
+		],
+		[
+			'plain property, class, and label names',
+			component(
+				'const entry = { window: props.value }; class Entry { document = 1; location() { return 2; } } navigator: { break navigator; } <p data-window={entry.window}>{new Entry().document as string}</p>',
+			),
+		],
+		[
+			'a module scalar snapshot',
+			component('<p>{width as string}</p>', 'const width = window.innerWidth;'),
+		],
+		[
+			'standard globalThis builtins',
+			component(
+				'const value = globalThis.JSON.stringify(globalThis.Math.max(props.value, 0)); <p>{value}</p>',
+			),
+		],
+		['a plain global property assignment', component('globalThis.innerWidth = props.width; <p />')],
+		[
+			'an unused cyclic module alias',
+			component('<p />', 'const first = second; const second = first;'),
+		],
+		[
+			'a statically skipped optional key and argument',
+			component('null?.[window.innerWidth]; (null?.read)?.(document.title); <p />'),
+		],
+	])('allows %s', (_shape, source) => {
+		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+		expect(() => compile(`"use strong";\n${source}`, '/src/App.tsrx')).not.toThrow();
+	});
+
+	it.each(['client', 'server'] as const)(
+		'enforces ambient reads and preserves valid %s output',
+		(mode) => {
+			const invalid = component('<p>{window.innerWidth as string}</p>');
+			expect(() => compile(invalid, '/src/App.tsrx', { mode, strong: true } as any)).toThrow(
+				RENDER_AMBIENT_READ,
+			);
+			const source = component(
+				'<button onClick={() => props.record(window.innerWidth)}>Check</button>',
+			);
+			const ordinary = compile(source, '/src/App.tsrx', { mode });
+			const strong = compile(source, '/src/App.tsrx', { mode, strong: true } as any);
+			expect(strong.code).toBe(ordinary.code);
+			expect(strong.diagnostics).toEqual(ordinary.diagnostics);
+		},
+	);
+
+	it('locates the ambient browser read in compiler and Volar diagnostics', () => {
+		const source = `"use strong";\n${component('<p>{window.innerWidth as string}</p>')}`;
+		const offset = source.lastIndexOf('window');
+		try {
+			compile(source, '/src/App.tsrx');
+			throw new Error('expected a Strong render-time ambient read diagnostic');
+		} catch (error: any) {
+			expect(error).toMatchObject({ code: RENDER_AMBIENT_READ, filename: '/src/App.tsrx' });
+		}
+		const mapped = compileToVolarMappings(source, '/src/App.tsrx');
+		expect(mapped.diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_AMBIENT_READ,
+				severity: 'error',
+				filename: '/src/App.tsrx',
+				start: expect.objectContaining({ offset }),
+			}),
+		);
+		expect(mapped.errors).toContainEqual(
+			expect.objectContaining({
+				code: RENDER_AMBIENT_READ,
+				type: 'usage',
+				fileName: '/src/App.tsrx',
+				pos: offset,
+			}),
+		);
+	});
+
+	it('rejects ambient reads in plain custom hooks and Octane TSX components', () => {
+		const plain = '"use strong"; export function useViewportWidth() { return window.innerWidth; }';
+		const tsx =
+			'/** @jsxImportSource octane */\n"use strong"; export function App() { return <p>{document.visibilityState}</p>; }';
+		expect(() => slotHooks(plain, '/src/useViewportWidth.ts')).toThrow(RENDER_AMBIENT_READ);
+		expect(() => compile(tsx, '/src/App.tsrx')).toThrow(RENDER_AMBIENT_READ);
+		expect(compileToVolarMappings(tsx, '/src/App.tsrx').diagnostics).toContainEqual(
+			expect.objectContaining({ code: RENDER_AMBIENT_READ, severity: 'error' }),
+		);
 	});
 });
 
@@ -3205,22 +5760,22 @@ export function App(props) @{
 		expect(() => compile(source, '/src/App.tsrx')).toThrow(EFFECT_EVENT_DEPENDENCY);
 	});
 
-	it('keeps callback creation, event handlers, cleanup, and deferred invocation legal', () => {
+	it('keeps callback creation, event handlers, cleanup, and subscription invocation legal', () => {
 		const source = `"use strong";
 import { ${imports} } from 'octane';
 export function App(props) @{
   const [count, setCount] = useState(0);
   const ref = useRef(0);
-  const update = useCallback(() => setCount(count + 1), [count]);
+  const update = () => setCount(count + 1);
   const event = useEffectEvent(() => setCount(count + 1));
-  const memoized = useMemo(() => () => setCount(count + 1), [count]);
+  const memoized = () => setCount((current) => current + 1);
   useEffect(() => {
-    setTimeout(update, 0);
-    Promise.resolve().then(event);
-    queueMicrotask(memoized);
+    props.subscribe(update);
+    props.subscribe(event);
+    props.subscribe(memoized);
     return () => { update(); event(); memoized(); };
-  }, []);
-  useLayoutEffect(() => { ref.current = count; }, [count]);
+  });
+  useEffect(() => { ref.current = count; });
   <button ref={props.buttonRef} onClick={event}>{count as string}</button>
 }`;
 
@@ -3228,22 +5783,29 @@ export function App(props) @{
 	});
 
 	it('keeps returned callbacks legal after asynchronous work has yielded', () => {
-		const setup = `const update = useCallback(() => setCount(1), []);
+		const setup = `const update = () => setCount(1);
   const event = useEffectEvent(() => setCount(1));
-  const memoized = useMemo(() => () => setCount(1), []);
+  const memoized = () => setCount(1);
   (async () => { await Promise.resolve(); update(); event(); memoized(); })();
   useEffect(() => {
-    (async () => { await Promise.resolve(); update(); event(); memoized(); })();
-  }, []);`;
+    const controller = new AbortController();
+    (async () => { await load(controller.signal); update(); event(); memoized(); })();
+    return () => controller.abort();
+  });`;
 
-		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
+		expect(() =>
+			compile(
+				`"use strong";\nimport { load } from './load';\n${component(setup)}`,
+				'/src/App.tsrx',
+			),
+		).not.toThrow();
 	});
 
-	it('does not execute a memo-returned callback until the result is invoked', () => {
+	it('does not execute a factory-returned callback until the result is invoked', () => {
 		const setup = `function makeUpdate(apply) { return () => apply(1); }
-  const update = useMemo(() => makeUpdate(setCount), []);
+  const update = makeUpdate(setCount);
   const event = useEffectEvent(update);
-  useEffect(() => () => event(), []);`;
+  useEffect(() => () => event());`;
 
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
 	});
@@ -3252,34 +5814,34 @@ export function App(props) @{
 		[
 			'separate factory captures',
 			`function makeUpdate(apply) { return () => apply(1); }
-  const deferred = useMemo(() => makeUpdate(setCount), []);
-  const safe = useMemo(() => makeUpdate(() => {}), []);
+  const deferred = makeUpdate(setCount);
+  const safe = makeUpdate(() => {});
   safe();
-  useEffect(() => deferred, []);`,
+  useEffect(() => deferred);`,
 		],
 		[
 			'reassigned factory parameters',
 			`function makeUpdate(apply) { apply = () => {}; return () => apply(1); }
-  const safe = useMemo(() => makeUpdate(setCount), []);
+  const safe = makeUpdate(setCount);
   safe();`,
 		],
 		[
 			'overridden factory returns',
-			`const safe = useMemo(() => {
+			`const safe = (() => {
     try { return () => setCount(1); }
     finally { return () => {}; }
-  }, []);
+  })();
   safe();`,
 		],
 		[
 			'asynchronous factory results',
-			`const pending = useMemo(async () => () => setCount(1), []);
-  useEffect(() => { pending.then((update) => update()); }, []);`,
+			`const pending = (async () => () => setCount(1))();
+  useEffect(() => { pending.then((update) => update()); });`,
 		],
 		[
 			'generator factory results',
-			`const iterator = useMemo(function* () { return () => setCount(1); }, []);
-  useEffect(() => () => { iterator.next().value?.(); }, []);`,
+			`const iterator = (function* () { return () => setCount(1); })();
+  useEffect(() => () => { iterator.next().value?.(); });`,
 		],
 	])('does not invent synchronous writes from %s', (_label, setup) => {
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
@@ -3292,22 +5854,22 @@ import { makeCallback } from './external';
 function useCallback(callback) { return () => {}; }
 function useEffectEvent(callback) { return () => {}; }
 export function App(props) @{
-  const [, setCount] = useState(0);
+  const [count, setCount] = useState(0);
   const ref = useRef(0);
   const ignored = useCallback(() => setCount(1));
   const unrelated = useEffectEvent(() => { ref.current = 1; });
   ignored();
   unrelated();
-  const external = useMemo(props.makeCallback, []);
+  const external = props.makeCallback();
   const unknown = makeCallback(() => setCount(1));
   external();
   unknown();
   function makeUpdate(setCount) { return () => setCount(1); }
-  const safe = useMemo(() => makeUpdate(props.onUpdate), [props.onUpdate]);
+  const safe = makeUpdate(props.onUpdate);
   safe();
   const event = octaneEvent(() => props.value);
-  useEffect(() => { props.register(event); }, props.dependencies);
-  <div />
+  useEffect(() => { props.register(event); });
+  <div>{count as string}</div>
 }`;
 
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
@@ -3315,22 +5877,19 @@ export function App(props) @{
 
 	it('keeps inferred dependencies, ordinary callbacks, and deferred ref writes legal', () => {
 		const setup = `const event = useEffectEvent(() => count);
-  const callback = useCallback(() => props.value, [props.value]);
-  const write = useMemo(() => () => { ref.current = count; }, [count]);
+  const callback = () => props.value;
+  const write = () => { ref.current = count; };
   useEffect(() => { props.register(event); });
-  useEffect(() => { write(); }, [callback]);
-  useMemo(() => callback, [callback]);`;
+  useEffect(() => { write(); props.record(callback()); });
+  const alias = callback;`;
 
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
 	});
 
 	it.each([
-		['a return', 'const update = useCallback(() => { return; setCount(1); }, []); update();'],
-		[
-			'a false branch',
-			'const update = useCallback(() => { if (false) setCount(1); }, []); update();',
-		],
-		['short-circuiting', 'const update = useCallback(() => false && setCount(1), []); update();'],
+		['a return', 'const update = () => { return; setCount(1); }; update();'],
+		['a false branch', 'const update = () => { if (false) setCount(1); }; update();'],
+		['short-circuiting', 'const update = () => false && setCount(1); update();'],
 	])('does not report callback writes made unreachable by %s', (_label, setup) => {
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
 	});
@@ -3406,7 +5965,7 @@ export function App(props) @{
     return () => {};
   }`;
 		const unsafe = `${make} const update = useMemo(() => make(true, setCount), []); update();`;
-		const safe = `${make} const update = useMemo(() => make(false, setCount), []); update();`;
+		const safe = `${make} const update = make(false, setCount); update();`;
 
 		expect(() => compile(`"use strong";\n${component(unsafe)}`, '/src/App.tsrx')).toThrow(
 			RENDER_STATE_UPDATE,
@@ -3425,9 +5984,9 @@ export function App(props) @{
 		);
 	});
 
-	it('preserves a known non-callable memo result when selecting a callback', () => {
-		const setup = `const disabled = useMemo(() => false, []);
-  const update = useCallback(disabled ? setCount : () => {}, []);
+	it('preserves a known non-callable factory result when selecting a callback', () => {
+		const setup = `const disabled = (() => false)();
+  const update = disabled ? setCount : () => {};
   update(1);`;
 
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
@@ -3558,8 +6117,8 @@ export function App(props) @{
   const selected = useMemo(() => identity(event), []);
   useEffect(() => {}, [selected]);`;
 		const wrapped = `const event = useEffectEvent(() => count);
-  const wrapper = useMemo(() => () => event(), []);
-  useEffect(() => {}, [wrapper, () => event(), false ? event : wrapper]);`;
+  const wrapper = () => event();
+  useEffect(() => { props.register(wrapper, () => event(), false ? event : wrapper); });`;
 
 		expect(() => compile(`"use strong";\n${component(actual)}`, '/src/App.tsrx')).toThrow(
 			EFFECT_EVENT_DEPENDENCY,
@@ -3570,11 +6129,11 @@ export function App(props) @{
 	it.each([
 		[
 			'generator callback creation',
-			'const make = useCallback(function* () { setCount(1); }, []); const iterator = make(); useEffect(() => () => { iterator.next(); }, []);',
+			'const make = function* () { setCount(1); }; const iterator = make(); useEffect(() => () => { iterator.next(); });',
 		],
 		[
 			'asynchronous callbacks after yielding',
-			'const update = useCallback(async () => { await Promise.resolve(); setCount(1); }, []); useEffect(() => { update(); }, []);',
+			'const update = async (signal) => { await props.load(signal); setCount(1); }; useEffect(() => { const controller = new AbortController(); update(controller.signal); return () => controller.abort(); });',
 		],
 		[
 			'optional calls after yielding',
@@ -3586,11 +6145,11 @@ export function App(props) @{
 		],
 		[
 			'recursive factory returns',
-			'function make(recur) { if (recur) return make(false); return () => {}; } const update = useMemo(() => make(true), []); update();',
+			'function make(recur) { if (recur) return make(false); return () => {}; } const update = make(true); update();',
 		],
 		[
 			'mutually recursive factory returns',
-			'function first(recur) { if (recur) return second(false); return () => {}; } function second(recur) { if (recur) return first(false); return () => {}; } const update = useMemo(() => first(true), []); update();',
+			'function first(recur) { if (recur) return second(false); return () => {}; } function second(recur) { if (recur) return first(false); return () => {}; } const update = first(true); update();',
 		],
 	])('keeps %s legal without inventing synchronous execution', (_label, setup) => {
 		expect(() => compile(`"use strong";\n${component(setup)}`, '/src/App.tsrx')).not.toThrow();
@@ -3727,5 +6286,632 @@ export function App(props) @{
 				end: expect.objectContaining({ offset: start + 'alias'.length, line: 6 }),
 			}),
 		);
+	});
+});
+
+describe('Strong mode built-in hooks under another name', () => {
+	// What a bundler proves about `@kit/utils`: it re-exports or aliases these
+	// built-ins (see the bundler and analyze suites for the proof itself).
+	const builtinHookImports = [
+		{ source: '@kit/utils', imported: 'useIsoLayoutEffect', hook: 'useLayoutEffect' },
+		{ source: '@kit/utils', imported: 'useBox', hook: 'useRef' },
+	];
+	const component = (imports: string, effect: string, ref: string) => `${imports}
+import { useState } from 'octane';
+export function Panel(props: { a: number; b: number }) @{
+  const [x, setX] = useState(0);
+  const box = ${ref}(0);
+  ${effect}(() => { setX(props.a); }, [props.b]);
+  <div>{(x + box.current) as unknown as string}</div>
+}`;
+	const direct = component(
+		"import { useLayoutEffect, useRef } from 'octane';",
+		'useLayoutEffect',
+		'useRef',
+	);
+	const aliased = component(
+		"import { useIsoLayoutEffect, useBox } from '@kit/utils';",
+		'useIsoLayoutEffect',
+		'useBox',
+	);
+	// The alias names are longer, so only columns differ.
+	const findings = (
+		diagnostics: readonly { code: string; message: string; start: { line: number } }[],
+	) => diagnostics.map(({ code, message, start }) => ({ code, message, line: start.line }));
+
+	it('reports what a direct call reports, with the same codes, messages, and lines', () => {
+		const expected = findings(
+			collectDiagnostics(direct, '/src/Panel.tsrx', { strong: true }).diagnostics,
+		);
+		expect(new Set(expected.map(({ code }) => code))).toEqual(
+			new Set([RENDER_REF_READ, EFFECT_STATE_UPDATE, 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES']),
+		);
+		const options = { strong: true, builtinHookImports };
+		expect(findings(collectDiagnostics(aliased, '/src/Panel.tsrx', options).diagnostics)).toEqual(
+			expected,
+		);
+		expect(() => compile(aliased, '/src/Panel.tsrx', options)).toThrow(EFFECT_STATE_UPDATE);
+		// The editor reports the same findings from the same facts.
+		expect(
+			findings(compileToVolarMappings(aliased, '/src/Panel.tsrx', options).diagnostics),
+		).toEqual(
+			findings(compileToVolarMappings(direct, '/src/Panel.tsrx', { strong: true }).diagnostics),
+		);
+		// One module alone cannot see what `@kit/utils` exports, so it trusts the import.
+		expect(collectDiagnostics(aliased, '/src/Panel.tsrx', { strong: true }).diagnostics).toEqual(
+			[],
+		);
+	});
+
+	it('checks plain Strong hook modules through the alias', () => {
+		const hook = `"use strong";
+import { useState } from 'octane';
+import { useIsoLayoutEffect } from '@kit/utils';
+export function usePanel(a: number, b: number) {
+  const [x, setX] = useState(0);
+  useIsoLayoutEffect(() => { setX(a); }, [b]);
+  return x;
+}`;
+		expect(() => slotHooks(hook, '/src/usePanel.ts', { builtinHookImports })).toThrow(
+			EFFECT_STATE_UPDATE,
+		);
+		expect(() => slotHooks(hook, '/src/usePanel.ts')).not.toThrow();
+	});
+
+	it('leaves the compiled output of valid modules unchanged', () => {
+		const valid = `import { useIsoLayoutEffect, useBox } from '@kit/utils';
+export function Focus(props: { label: string }) @{
+  const box = useBox<HTMLButtonElement | null>(null);
+  useIsoLayoutEffect(() => { box.current?.focus(); });
+  <button ref={box}>{props.label}</button>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			const options = { strong: true, mode, dev: mode === 'client' };
+			expect(compile(valid, '/src/Focus.tsrx', { ...options, builtinHookImports }).code).toBe(
+				compile(valid, '/src/Focus.tsrx', options).code,
+			);
+		}
+		const hook = `"use strong";
+import { useIsoLayoutEffect } from '@kit/utils';
+export function useFocus(box: { current: HTMLElement | null }) {
+  useIsoLayoutEffect(() => { box.current?.focus(); });
+}`;
+		expect(slotHooks(hook, '/src/useFocus.ts', { builtinHookImports })?.code).toBe(
+			slotHooks(hook, '/src/useFocus.ts')?.code,
+		);
+	});
+});
+
+describe('OCTANE_STRONG_DERIVED_WRITE', () => {
+	const DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+
+	it.each([
+		[
+			'module-scope derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+export const doubled$ = derived$(() => {
+	mirror$.set(count$.get());
+	return count$.get() * 2;
+});`,
+		],
+		[
+			'namespace import Signals.derived$ calling signal$.set()',
+			`import * as Signals from 'octane/signals';
+const count$ = Signals.signal$(0);
+export const doubled$ = Signals.derived$(() => {
+	count$.set(1);
+	return count$.get();
+});`,
+		],
+		[
+			'store factory derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+export function createStore$() {
+	const count$ = signal$(0);
+	const mirror$ = signal$(0);
+	const doubled$ = derived$(() => {
+		mirror$.set(count$.get());
+		return count$.get() * 2;
+	});
+	return { count$, mirror$, doubled$ };
+}`,
+		],
+		[
+			'component-scope derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+export function Counter() @{
+	const doubled$ = derived$(() => {
+		mirror$.set(count$.get());
+		return count$.get() * 2;
+	});
+	<span>{String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'component-scope derived$ calling useState setter',
+			`import { useState } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const [seen, setSeen] = useState(0);
+	const doubled$ = derived$(() => {
+		setSeen(count$.get());
+		return count$.get() * 2;
+	});
+	<span>{String(seen)} {String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'component-scope derived$ calling useReducer dispatch',
+			`import { useReducer } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const [total, dispatch] = useReducer((s: number, a: number) => s + a, 0);
+	const doubled$ = derived$(() => {
+		dispatch(1);
+		return count$.get() * 2;
+	});
+	<span>{String(total)} {String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'module-scope derived$ writing DOM via document.body.classList.add',
+			`import { derived$, signal$ } from 'octane/signals';
+const dark$ = signal$(false);
+export const theme$ = derived$(() => {
+	const dark = dark$.get();
+	document.body.classList.add(dark ? 'dark' : 'light');
+	return dark;
+});`,
+		],
+		[
+			'module-scope derived$ writing document.title',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export const label$ = derived$(() => {
+	const n = count$.get();
+	document.title = String(n);
+	return n;
+});`,
+		],
+		[
+			'component-scope derived$ writing ref.current.textContent',
+			`import { useRef } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const box = useRef<HTMLDivElement | null>(null);
+	const label$ = derived$(() => {
+		const n = count$.get();
+		if (box.current) box.current.textContent = String(n);
+		return n;
+	});
+	<div ref={box}>{String(label$.get())}</div>
+}`,
+		],
+		[
+			'derived$ calling synchronous helper that writes a signal',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+function writeMirror(n: number) {
+	mirror$.set(n);
+}
+export const doubled$ = derived$(() => {
+	writeMirror(count$.get());
+	return count$.get() * 2;
+});`,
+		],
+		[
+			'async derived$ writing a signal after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const id$ = signal$('a');
+const cache$ = signal$<string | null>(null);
+export const user$ = derived$(async () => {
+	const id = id$.get();
+	const data = await Promise.resolve(id);
+	cache$.set(data);
+	return data;
+});`,
+		],
+		[
+			'async derived$ calling synchronous helper that writes after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const id$ = signal$('a');
+const cache$ = signal$<string | null>(null);
+function storeResult(data: string) {
+	cache$.set(data);
+}
+export const user$ = derived$(async () => {
+	const id = id$.get();
+	const data = await Promise.resolve(id);
+	storeResult(data);
+	return data;
+});`,
+		],
+		[
+			'conditional async derived$ callback writing after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const flag$ = signal$(true);
+const cache$ = signal$(0);
+export const value$ = derived$(
+	flag$.get()
+		? async () => {
+				const n = await Promise.resolve(1);
+				cache$.set(n);
+				return n;
+			}
+		: () => 0,
+);`,
+		],
+		[
+			'async derived$ writing inside synchronous array callback after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const cache$ = signal$(0);
+export const value$ = derived$(async () => {
+	const items = await Promise.resolve([1, 2]);
+	items.forEach((n) => {
+		cache$.set(n);
+	});
+	return items.length;
+});`,
+		],
+	])('rejects %s', (_label, source) => {
+		const strongSource = `"use strong";\n${source}`;
+		expect(() => compile(source, 'App.tsrx')).not.toThrow();
+		expect(() => compile(strongSource, 'App.tsrx')).toThrow(DERIVED_WRITE);
+		const { diagnostics } = collectDiagnostics(strongSource, 'App.tsrx');
+		expect(diagnostics.some((d) => d.code === DERIVED_WRITE && d.severity === 'error')).toBe(true);
+	});
+
+	it('allows async derived$ loaders, returned write callbacks, action$, and event handlers', () => {
+		const valid = `"use strong";
+import { action$, derived$, signal$ } from 'octane/signals';
+
+const id$ = signal$('1');
+const count$ = signal$(0);
+
+export const user$ = derived$(async ({ signal }) => {
+	const response = await fetch(\`/api/users/\${id$.get()}\`, { signal });
+	return response.json();
+});
+
+export const handler$ = derived$(() => () => {
+	count$.set((current) => current + 1);
+});
+
+export const increment = action$(() => {
+	count$.set((current) => current + 1);
+});
+
+export function Counter() @{
+	<button onClick={() => count$.set((current) => current + 1)}>{String(count$.get())}</button>
+}`;
+		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
+		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('already rejects state and signal writes inside useMemo factories via OCTANE_STRONG_RENDER_STATE_UPDATE', () => {
+		const source = `"use strong";
+import { useMemo, useState } from 'octane';
+export function Counter() @{
+	const [count, setCount] = useState(0);
+	const doubled = useMemo(() => {
+		setCount(1);
+		return count * 2;
+	});
+	<span>{String(doubled)}</span>
+}`;
+		expect(() => compile(source, 'App.tsrx')).toThrow('OCTANE_STRONG_RENDER_STATE_UPDATE');
+	});
+});
+
+describe('OCTANE_STRONG_LOCAL_REASSIGNMENT', () => {
+	const LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
+
+	it.each([
+		[
+			'event handler assignment on let',
+			`export function Disclosure() @{
+	let open = false;
+	<div>
+		<button onClick={() => (open = !open)}>Toggle</button>
+		@if (open) { <p>Details</p> }
+	</div>
+}`,
+		],
+		[
+			'event handler assignment on var',
+			`export function Disclosure() @{
+	var open = false;
+	<button onClick={() => (open = true)}>Toggle</button>
+}`,
+		],
+		[
+			'compound assignment in event handler',
+			`export function Counter() @{
+	let count = 0;
+	<button onClick={() => (count += 1)}>{String(count)}</button>
+}`,
+		],
+		[
+			'update expression (++) in event handler',
+			`export function Counter() @{
+	let count = 0;
+	<button onClick={() => count++}>{String(count)}</button>
+}`,
+		],
+		[
+			'array destructuring assignment in event handler',
+			`export function Pair() @{
+	let a = 0;
+	<button onClick={() => ([a] = [1])}>{String(a)}</button>
+}`,
+		],
+		[
+			'object destructuring assignment in event handler',
+			`export function Pair() @{
+	let a = 0;
+	<button onClick={() => ({ a } = { a: 1 })}>{String(a)}</button>
+}`,
+		],
+		[
+			'for-of assignment target in event handler',
+			`export function List({ items }: { items: number[] }) @{
+	let last = 0;
+	<button onClick={() => { for (last of items) {} }}>{String(last)}</button>
+}`,
+		],
+		[
+			'named local handler passed to event attribute',
+			`export function Disclosure() @{
+	let open = false;
+	function toggle() {
+		open = !open;
+	}
+	<button onClick={toggle}>Toggle</button>
+}`,
+		],
+		[
+			'hoisted local handler referenced before its declaration',
+			`export function Disclosure() {
+	let open = false;
+	const button = <button onClick={toggle}>Toggle</button>;
+	function toggle() {
+		open = !open;
+	}
+	return button;
+}`,
+		],
+		[
+			'escaped local handler calling another helper that reassigns let',
+			`export function Disclosure() @{
+	let open = false;
+	function flip() {
+		open = !open;
+	}
+	function handleClick() {
+		flip();
+	}
+	<button onClick={handleClick}>Toggle</button>
+}`,
+		],
+		[
+			'render-only helper returning a nested closure that reassigns let',
+			`export function Disclosure() @{
+	let open = false;
+	function makeHandler() {
+		function inner() {
+			open = !open;
+		}
+		return inner;
+	}
+	const handler = makeHandler();
+	<button onClick={handler}>Toggle</button>
+}`,
+		],
+		[
+			'async local helper reassigning let after await when called in render',
+			`export function Disclosure() @{
+	let open = false;
+	async function load() {
+		await Promise.resolve();
+		open = true;
+	}
+	void load();
+	<div>{String(open)}</div>
+}`,
+		],
+		[
+			'nested async helper inside a render-only helper reassigning let after await',
+			`export function Disclosure() @{
+	let open = false;
+	function run() {
+		async function load() {
+			await Promise.resolve();
+			open = true;
+		}
+		void load();
+	}
+	run();
+	<div>{String(open)}</div>
+}`,
+		],
+		[
+			'effect setup reassignment',
+			`import { useEffect } from 'octane';
+export function Panel() @{
+	let ready = false;
+	useEffect(() => {
+		ready = true;
+	});
+	<div>{String(ready)}</div>
+}`,
+		],
+		[
+			'effect cleanup reassignment',
+			`import { useEffect } from 'octane';
+export function Panel() @{
+	let active = true;
+	useEffect(() => () => {
+		active = false;
+	});
+	<div>{String(active)}</div>
+}`,
+		],
+		[
+			'callback ref reassignment',
+			`export function Panel() @{
+	let el: HTMLDivElement | null = null;
+	<div ref={(node) => { el = node; }} />
+}`,
+		],
+		[
+			'timer callback reassignment',
+			`import { useEffect } from 'octane';
+export function Panel() @{
+	let ticked = false;
+	useEffect(() => {
+		const id = setTimeout(() => { ticked = true; }, 100);
+		return () => clearTimeout(id);
+	});
+	<div>{String(ticked)}</div>
+}`,
+		],
+		[
+			'microtask callback reassignment',
+			`export function Panel() @{
+	let done = false;
+	<button onClick={() => queueMicrotask(() => { done = true; })}>{String(done)}</button>
+}`,
+		],
+		[
+			'promise callback reassignment',
+			`export function Panel() @{
+	let done = false;
+	<button onClick={() => Promise.resolve().then(() => { done = true; })}>{String(done)}</button>
+}`,
+		],
+		[
+			'code after await in async component',
+			`export async function Page({ load }: { load: () => Promise<string> }) {
+	let label = 'loading';
+	label = await load();
+	return <p>{label}</p>;
+}`,
+		],
+		[
+			'custom hook local let reassigned in event callback',
+			`export function useToggle() {
+	let open = false;
+	return { open, toggle: () => { open = !open; } };
+}`,
+		],
+		[
+			'memo-wrapped component local let reassigned in event handler',
+			`import { memo } from 'octane';
+export const Panel = memo(() => {
+	let open = false;
+	return <button onClick={() => (open = !open)}>Toggle</button>;
+});`,
+		],
+	])('rejects %s', (_label, source) => {
+		const strongSource = `"use strong";\n${source}`;
+		expect(() => compile(source, 'App.tsrx')).not.toThrow();
+		expect(() => compile(strongSource, 'App.tsrx')).toThrow(LOCAL_REASSIGNMENT);
+		const { diagnostics } = collectDiagnostics(strongSource, 'App.tsrx');
+		expect(diagnostics.some((d) => d.code === LOCAL_REASSIGNMENT && d.severity === 'error')).toBe(
+			true,
+		);
+	});
+
+	it('allows reassignment during render, sync render callbacks, and callback-local lets', () => {
+		const valid = `"use strong";
+import { useEffect, useLazyRef } from 'octane';
+
+export function Valid({ items, wide }: { items: number[]; wide: boolean }) @{
+	let label = 'a';
+	if (wide) label = 'b';
+
+	let total = 0;
+	items.forEach((n) => {
+		total += n;
+	});
+	(() => {
+		total += 1;
+	})();
+
+	function addSync(n: number) {
+		total += n;
+	}
+	function addChain(n: number) {
+		if (n <= 0) return;
+		addSync(1);
+		[1].forEach((step) => {
+			total += step;
+		});
+		(() => {
+			total += 1;
+		})();
+		function inner() {
+			total += 1;
+		}
+		inner();
+		addChain(n - 1);
+	}
+	addChain(2);
+
+	const nextId = useLazyRef(() => {
+		let count = 0;
+		return () => ++count;
+	});
+
+	useEffect(() => {
+		let ignore = false;
+		Promise.resolve().then(() => {
+			if (!ignore) nextId.current();
+		});
+		return () => {
+			ignore = true;
+		};
+	});
+
+	<button
+		onClick={async () => {
+			let local = 0;
+			await Promise.resolve();
+			local += 1;
+			void local;
+		}}
+	>
+		{label}: {String(total)}
+	</button>
+}`;
+		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
+		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it("allows reassignment in a string's replacement function during render", () => {
+		const valid = `"use strong";
+const SPACE = / /g;
+export function Highlight({ text }: { text: string }) @{
+	let matches = 0;
+	const marked = text.replace(/a/g, (match) => {
+		matches += 1;
+		return match.toUpperCase();
+	});
+	const spaced = text.replaceAll(SPACE, () => {
+		matches++;
+		return '_';
+	});
+	<p>{marked} {spaced} {String(matches)}</p>
+}`;
+		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
+		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
 	});
 });

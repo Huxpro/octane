@@ -1,16 +1,35 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mount, flushEffects } from './_helpers';
-import { flushSync, setFormAction } from '../src/index.js';
+import { act, mount, flushEffects } from './_helpers';
+import { flushSync, startTransition } from '../src/index.js';
+import {
+	getTransitionFallbackTimeout,
+	setFormAction,
+	setTransitionFallbackTimeout,
+} from '../src/internal/client.js';
 import {
 	ActionForm,
+	SubmitterActionForm,
 	FormWithStatus,
+	CommittedWrapperFrontierPortaledFormWithStatus,
+	FrontierPortaledFormWithStatus,
+	FrontierInnerFormPortaledFormWithStatus,
+	FrontierWrappedInnerFormPortaledFormWithStatus,
+	NestedFrontierPortaledFormWithStatus,
+	NestedPortaledFormWithStatus,
+	PortaledFormWithStatus,
 	RawFormWithStatus,
 	StatusProbe,
 	SelfFormStatus,
+	NestedSelfFormStatus,
 	OptimisticForm,
 	BareOptimistic,
 	ActionIdentity,
+	OptimisticCounter,
+	OptimisticSuspenseAction,
+	SuspendedTransitionRoot,
+	OptimisticSupersededTransition,
 	DirectAction,
+	ExposedDispatch,
 	RawForm,
 } from './_fixtures/actions.tsrx';
 
@@ -24,6 +43,21 @@ function deferred<T = void>() {
 		reject = rej;
 	});
 	return { promise, resolve, reject };
+}
+
+function suspenseGate() {
+	const gate = deferred();
+	let ready = false;
+	return {
+		read: () => {
+			if (!ready) throw gate.promise;
+			return 'ready';
+		},
+		resolve: () => {
+			ready = true;
+			gate.resolve();
+		},
+	};
 }
 
 // Commit a microtask's worth of scheduled (transition-priority) work — used to
@@ -54,6 +88,35 @@ function submit(container: HTMLElement, selector = 'form', submitter?: HTMLEleme
 }
 
 describe('useActionState + <form action>', () => {
+	it.each([
+		['form action', ActionForm],
+		['submitter formAction', SubmitterActionForm],
+	] as const)(
+		'accepts async dispatch through %s without an outside-action diagnostic',
+		async (_name, Component) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const d = deferred();
+			const r = mount(Component, {
+				action: (_prev: string, fd: FormData) => d.promise.then(() => 'got:' + fd.get('name')),
+				initial: 'init',
+			});
+			try {
+				(r.find('#field') as HTMLInputElement).value = 'alice';
+				submit(r.container, 'form', r.find('#submit') as HTMLElement);
+				await tick();
+				expect(r.find('#pending').textContent).toBe('pending');
+				d.resolve();
+				await settle();
+				expect(r.find('#state').textContent).toBe('got:alice');
+				expect(r.find('#pending').textContent).toBe('idle');
+				expect(error).not.toHaveBeenCalled();
+			} finally {
+				r.unmount();
+				error.mockRestore();
+			}
+		},
+	);
+
 	it('runs action(prev, formData), flips isPending, and commits the returned state', async () => {
 		const d = deferred();
 		const action = (_prev: string, fd: FormData) => d.promise.then(() => 'got:' + fd.get('name'));
@@ -96,6 +159,102 @@ describe('useActionState + <form action>', () => {
 		expect(r.find('#state').textContent).toBe('a/b/c');
 		r.unmount();
 	});
+
+	// React captures the action on the queue node at dispatch time: a submission
+	// queued before a rerender runs the action it was submitted to, not the
+	// replacement. Only submissions dispatched after the rerender use the new one.
+	it.each([
+		['form action', ActionForm, 'fulfils'],
+		['submitter formAction', SubmitterActionForm, 'fulfils'],
+		['form action', ActionForm, 'rejects'],
+	] as const)(
+		'runs a queued %s submission with its dispatch-time action when the first %s',
+		async (_name, Component, outcome) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const gate = deferred();
+			const saved: string[] = [];
+			const oldAction = async (prev: string, data: FormData) => {
+				const name = String(data.get('name'));
+				if (name === 'first') {
+					await gate.promise;
+					if (outcome === 'rejects') throw new Error('first failed');
+				}
+				saved.push('old:' + name);
+				return prev + '/old:' + name;
+			};
+			const newAction = async (prev: string, data: FormData) => {
+				const name = String(data.get('name'));
+				saved.push('new:' + name);
+				return prev + '/new:' + name;
+			};
+			const r = mount(Component, { action: oldAction, initial: 'init' });
+			const send = (name: string) => {
+				(r.find('#field') as HTMLInputElement).value = name;
+				submit(r.container, 'form', r.find('#submit') as HTMLElement);
+			};
+			try {
+				send('first');
+				await settle();
+				send('second');
+				r.update(Component, { action: newAction, initial: 'init' });
+				gate.resolve();
+				await settle();
+				send('third');
+				await settle();
+				expect(saved).toEqual(
+					outcome === 'rejects'
+						? ['old:second', 'new:third']
+						: ['old:first', 'old:second', 'new:third'],
+				);
+				expect(r.find('#state').textContent).toBe(
+					outcome === 'rejects'
+						? 'init/old:second/new:third'
+						: 'init/old:first/old:second/new:third',
+				);
+				expect(r.find('#pending').textContent).toBe('idle');
+				// An errored action still continues the queue (documented divergence).
+				expect(error).toHaveBeenCalledTimes(outcome === 'rejects' ? 1 : 0);
+			} finally {
+				gate.resolve();
+				await settle();
+				r.unmount();
+				error.mockRestore();
+			}
+		},
+	);
+
+	it('runs a directly dispatched payload with its dispatch-time action', async () => {
+		const gate = deferred();
+		const saved: string[] = [];
+		const oldAction = async (prev: string, payload: string) => {
+			if (payload === 'first') await gate.promise;
+			saved.push('old:' + payload);
+			return prev + '/old:' + payload;
+		};
+		const newAction = (prev: string, payload: string) => {
+			saved.push('new:' + payload);
+			return prev + '/new:' + payload;
+		};
+		let dispatch!: (payload: string) => void;
+		const expose = (fn: typeof dispatch) => (dispatch = fn);
+		const r = mount(ExposedDispatch, { action: oldAction, initial: 'init', expose });
+		try {
+			flushSync(() => startTransition(() => dispatch('first')));
+			flushSync(() => startTransition(() => dispatch('second')));
+			r.update(ExposedDispatch, { action: newAction, initial: 'init', expose });
+			gate.resolve();
+			await settle();
+			flushSync(() => startTransition(() => dispatch('third')));
+			await settle();
+			expect(saved).toEqual(['old:first', 'old:second', 'new:third']);
+			expect(r.find('#state').textContent).toBe('init/old:first/old:second/new:third');
+			expect(r.find('#pending').textContent).toBe('idle');
+		} finally {
+			gate.resolve();
+			await settle();
+			r.unmount();
+		}
+	});
 });
 
 describe('useFormStatus', () => {
@@ -113,6 +272,311 @@ describe('useFormStatus', () => {
 		await settle();
 		expect(r.find('#status').textContent).toBe('idle');
 		r.unmount();
+	});
+
+	it('reports the logical ancestor form’s pending status through a portal', async () => {
+		const d = deferred();
+		let submittedDraft: FormDataEntryValue | null = null;
+		const target = document.createElement('aside');
+		document.body.appendChild(target);
+		const r = mount(PortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			target,
+		});
+		try {
+			flushSync(() => {});
+			const form = r.find('#save-form');
+			const button = target.querySelector('#portal-status') as HTMLButtonElement;
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.disabled).toBe(false);
+			expect(button.getAttribute('data-scope')).toBe('owned');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => (form as HTMLFormElement).requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+			expect(button.disabled).toBe(true);
+			expect(button.getAttribute('data-scope')).toBe('owned');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+			expect(button.disabled).toBe(false);
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			target.remove();
+		}
+	});
+
+	it('resolves a portaled form status when its source wrapper is still in a frontier', async () => {
+		const d = deferred();
+		let showPortal!: () => void;
+		let submittedDraft: FormDataEntryValue | null = null;
+		const target = document.createElement('aside');
+		document.body.appendChild(target);
+		const r = mount(FrontierPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			target,
+			expose: (show: () => void) => (showPortal = show),
+		});
+		try {
+			flushSync(() => {});
+			const form = r.find('#save-form') as HTMLFormElement;
+			expect(target.querySelector('#portal-status')).toBeNull();
+
+			// The form is already committed; the new wrapper and its portal mount
+			// together through a detached frontier on this update.
+			flushSync(() => showPortal());
+			const button = target.querySelector('#portal-status') as HTMLButtonElement;
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.disabled).toBe(false);
+			expect(button.getAttribute('data-scope')).toBe('frontier');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+			expect(button.disabled).toBe(true);
+			expect(button.getAttribute('data-scope')).toBe('frontier');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+			expect(button.disabled).toBe(false);
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			target.remove();
+		}
+	});
+
+	it('finds the source form through a committed wrapper around a frontier portal', async () => {
+		const d = deferred();
+		let showPortal!: () => void;
+		let submittedDraft: FormDataEntryValue | null = null;
+		const target = document.createElement('aside');
+		document.body.appendChild(target);
+		const r = mount(CommittedWrapperFrontierPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			target,
+			expose: (show: () => void) => (showPortal = show),
+		});
+		try {
+			flushSync(() => {});
+			const form = r.find('#save-form') as HTMLFormElement;
+			flushSync(() => showPortal());
+			const button = target.querySelector('#portal-status') as HTMLButtonElement;
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.getAttribute('data-scope')).toBe('committed-wrapper');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			target.remove();
+		}
+	});
+
+	it('does not use an outer portal target form as the logical ancestor', async () => {
+		const d = deferred();
+		let submittedDraft: FormDataEntryValue | null = null;
+		const outerTarget = document.createElement('aside');
+		const innerTarget = document.createElement('form');
+		innerTarget.id = 'other-form';
+		document.body.append(outerTarget, innerTarget);
+		const r = mount(NestedPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			outerTarget,
+			innerTarget,
+		});
+		try {
+			flushSync(() => {});
+			const form = r.find('#save-form') as HTMLFormElement;
+			const button = innerTarget.querySelector('#portal-status') as HTMLButtonElement;
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.getAttribute('data-scope')).toBe('nested');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			outerTarget.remove();
+			innerTarget.remove();
+		}
+	});
+
+	it('crosses a committed parent portal before resolving a nested frontier portal', async () => {
+		const d = deferred();
+		let showPortal!: () => void;
+		let submittedDraft: FormDataEntryValue | null = null;
+		const outerTarget = document.createElement('form');
+		outerTarget.id = 'other-form';
+		const innerTarget = document.createElement('aside');
+		document.body.append(outerTarget, innerTarget);
+		const r = mount(NestedFrontierPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			outerTarget,
+			innerTarget,
+			expose: (show: () => void) => (showPortal = show),
+		});
+		try {
+			flushSync(() => {});
+			const form = r.find('#save-form') as HTMLFormElement;
+			expect(outerTarget.querySelector('#outer-portal-host')).not.toBeNull();
+			expect(innerTarget.querySelector('#portal-status')).toBeNull();
+
+			flushSync(() => showPortal());
+			const button = innerTarget.querySelector('#portal-status') as HTMLButtonElement;
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.getAttribute('data-scope')).toBe('nested-frontier');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			outerTarget.remove();
+			innerTarget.remove();
+		}
+	});
+
+	it('uses a nearer form root that is still inside the source frontier', async () => {
+		const d = deferred();
+		let showPortal!: () => void;
+		let submittedDraft: FormDataEntryValue | null = null;
+		const target = document.createElement('aside');
+		document.body.appendChild(target);
+		const r = mount(FrontierInnerFormPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			target,
+			expose: (show: () => void) => (showPortal = show),
+		});
+		try {
+			flushSync(() => {});
+			const outerForm = r.find('#outer-form') as HTMLFormElement;
+			expect(r.container.querySelector('#save-form')).toBeNull();
+
+			flushSync(() => showPortal());
+			const form = r.find('#save-form') as HTMLFormElement;
+			const button = target.querySelector('#portal-status') as HTMLButtonElement;
+			expect(outerForm.contains(form)).toBe(true);
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.getAttribute('data-scope')).toBe('frontier-inner-form');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			target.remove();
+		}
+	});
+
+	it('walks the detached host before falling back past a wrapper form', async () => {
+		const d = deferred();
+		let showPortal!: () => void;
+		let submittedDraft: FormDataEntryValue | null = null;
+		const target = document.createElement('aside');
+		document.body.appendChild(target);
+		const r = mount(FrontierWrappedInnerFormPortaledFormWithStatus, {
+			action: (data: FormData) => {
+				submittedDraft = data.get('draft');
+				return d.promise;
+			},
+			target,
+			expose: (show: () => void) => (showPortal = show),
+		});
+		try {
+			flushSync(() => {});
+			const outerForm = r.find('#outer-form') as HTMLFormElement;
+			expect(r.container.querySelector('#save-form')).toBeNull();
+
+			flushSync(() => showPortal());
+			const form = r.find('#save-form') as HTMLFormElement;
+			const button = target.querySelector('#portal-status') as HTMLButtonElement;
+			expect(outerForm.contains(form)).toBe(true);
+			expect(button.form).toBe(form);
+			expect(button.textContent).toBe('idle');
+			expect(button.getAttribute('data-scope')).toBe('wrapped-frontier-inner-form');
+
+			(r.find('#field') as HTMLInputElement).value = 'edited';
+			flushSync(() => form.requestSubmit(button));
+			await tick();
+			expect(submittedDraft).toBe('edited');
+			expect(button.textContent).toBe('pending:edited');
+
+			d.resolve();
+			await settle();
+			expect(button.textContent).toBe('idle');
+		} finally {
+			d.resolve();
+			await settle();
+			r.unmount();
+			target.remove();
+		}
 	});
 
 	it('keeps the form pending until ALL queued submits drain', async () => {
@@ -174,41 +638,223 @@ describe('useFormStatus', () => {
 		r.unmount();
 	});
 
-	it('ignores a form rendered by the same component (no ancestor form)', () => {
+	it.each([
+		['as the root', SelfFormStatus],
+		['as a child', NestedSelfFormStatus],
+	])('ignores a form rendered by the same component %s (no ancestor form)', async (_, App) => {
 		let captured: any;
-		const r = mount(SelfFormStatus, {
-			action: () => {},
-			expose: (s: any) => (captured = s),
-		});
-		flushSync(() => {});
-		// The hook's component renders the form, so there is NO ancestor form → idle.
+		const d = deferred();
+		const props = { action: () => d.promise, expose: (s: any) => (captured = s) };
+		const r = mount(App, props);
+		// The second render finds the component's range already in the document.
+		r.update(App, { ...props, expose: (s: any) => (captured = s) });
+		// The hook's component renders the form, so there is NO ancestor form →
+		// idle, even while that form's own action is pending.
+		submit(r.container);
+		await tick();
 		expect(r.find('#self').textContent).toBe('idle');
 		expect(captured.pending).toBe(false);
+		d.resolve();
+		await settle();
 		r.unmount();
 	});
 
 	it('clears pending when a raw form action throws synchronously', async () => {
-		// A synchronously-throwing action must still reset the form status — it must
-		// not leave useFormStatus stuck on pending — and report the error.
-		const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const err = new Error('boom');
-		const action = () => {
-			throw err;
+		const errors: unknown[] = [];
+		const onError = (event: ErrorEvent) => {
+			errors.push(event.error);
+			event.preventDefault();
 		};
-		const r = mount(RawFormWithStatus, { action });
-		flushSync(() => {});
-		expect(r.find('#status').textContent).toBe('idle');
-
-		submit(r.container);
-		await tick();
-		expect(r.find('#status').textContent).toBe('idle'); // not stuck on pending
-		expect(spy).toHaveBeenCalledWith(err);
-		spy.mockRestore();
-		r.unmount();
+		window.addEventListener('error', onError);
+		const r = mount(RawFormWithStatus, {
+			action: () => {
+				throw err;
+			},
+		});
+		try {
+			flushSync(() => {});
+			expect(r.find('#status').textContent).toBe('idle');
+			submit(r.container);
+			await tick();
+			expect(r.find('#status').textContent).toBe('idle');
+			expect(errors).toEqual([err]);
+		} finally {
+			r.unmount();
+			window.removeEventListener('error', onError);
+		}
 	});
 });
 
 describe('useOptimistic', () => {
+	it('keeps optimistic state through a Suspense hold owned by its action', async () => {
+		const save = deferred();
+		const detail = suspenseGate();
+		const r = mount(OptimisticSuspenseAction, {
+			save: save.promise,
+			read: detail.read,
+			suspend: true,
+		});
+		try {
+			flushSync(() => (r.find('#save') as HTMLButtonElement).click());
+			await tick();
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('pending');
+			flushSync(() => (r.find('#bare-add') as HTMLButtonElement).click());
+			await tick();
+			expect(r.find('#optimistic').textContent).toBe('1');
+
+			save.resolve();
+			await settle();
+			expect(r.find('#saved').textContent).toBe('0');
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('pending');
+			expect(r.find('#detail').textContent).toBe('old');
+
+			detail.resolve();
+			await settle();
+			expect(r.find('#saved').textContent).toBe('1');
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('idle');
+			expect(r.find('#detail').textContent).toBe('ready');
+		} finally {
+			save.resolve();
+			detail.resolve();
+			await settle();
+			r.unmount();
+		}
+	});
+
+	it('reverts its optimistic state while an unrelated root stays suspended', async () => {
+		const save = deferred();
+		const detail = suspenseGate();
+		const unrelated = mount(SuspendedTransitionRoot, { read: detail.read });
+		const r = mount(OptimisticSuspenseAction, {
+			save: save.promise,
+			read: detail.read,
+			suspend: false,
+		});
+		try {
+			flushSync(() => (unrelated.find('#navigate') as HTMLButtonElement).click());
+			await settle();
+			expect(unrelated.find('#pending').textContent).toBe('pending');
+			expect(unrelated.find('#detail').textContent).toBe('old');
+
+			flushSync(() => (r.find('#save') as HTMLButtonElement).click());
+			await tick();
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('pending');
+
+			save.resolve();
+			await settle();
+			expect(r.find('#saved').textContent).toBe('1');
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('idle');
+			expect(unrelated.find('#pending').textContent).toBe('pending');
+
+			detail.resolve();
+			await settle();
+			expect(unrelated.find('#pending').textContent).toBe('idle');
+			expect(unrelated.find('#detail').textContent).toBe('ready');
+		} finally {
+			save.resolve();
+			detail.resolve();
+			await settle();
+			r.unmount();
+			unrelated.unmount();
+		}
+	});
+
+	for (const urgentFirst of [false, true]) {
+		it(`reverts with the held work a timeout fallback lets commit (urgentFirst=${urgentFirst})`, async () => {
+			vi.useFakeTimers({ shouldAdvanceTime: false });
+			const previousTimeout = getTransitionFallbackTimeout();
+			setTransitionFallbackTimeout(100);
+			const save = deferred();
+			const detail = suspenseGate();
+			const r = mount(OptimisticSuspenseAction, {
+				save: save.promise,
+				read: detail.read,
+				suspend: true,
+			});
+			try {
+				r.click('#save');
+				await act(async () => {
+					save.resolve();
+					await save.promise;
+				});
+				expect(r.find('#saved').textContent).toBe('0');
+				expect(r.find('#optimistic').textContent).toBe('1');
+
+				if (urgentFirst) {
+					// An urgent render folds the released work before its retry task.
+					vi.advanceTimersByTime(100);
+				} else await act(() => vi.advanceTimersByTimeAsync(100));
+				expect(r.find('#fallback').textContent).toBe('loading');
+				expect(r.find('#pending').textContent).toBe('pending');
+
+				r.click('#bare-add');
+				expect(r.find('#saved').textContent).toBe('1');
+				expect(r.find('#optimistic').textContent).toBe('11');
+				await act(() => {});
+				expect(r.find('#saved').textContent).toBe('1');
+				expect(r.find('#optimistic').textContent).toBe('1');
+				expect(r.find('#pending').textContent).toBe('pending');
+
+				await act(async () => {
+					detail.resolve();
+				});
+				expect(r.find('#detail').textContent).toBe('ready');
+				expect(r.find('#optimistic').textContent).toBe('1');
+				expect(r.find('#pending').textContent).toBe('idle');
+			} finally {
+				save.resolve();
+				detail.resolve();
+				await act(() => {});
+				r.unmount();
+				setTransitionFallbackTimeout(previousTimeout);
+				vi.useRealTimers();
+			}
+		});
+	}
+
+	it('reverts without a cross-render warning when an urgent update supersedes its transition', async () => {
+		const fulfilled = (value: string) =>
+			Object.assign(Promise.resolve(value), { status: 'fulfilled', value });
+		const next = deferred<string>();
+		const r = mount(OptimisticSupersededTransition, {
+			initial: fulfilled('A'),
+			next: next.promise,
+			urgent: fulfilled('C'),
+		});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			flushSync(() => (r.find('#transition') as HTMLButtonElement).click());
+			await settle();
+			expect(r.find('#value').textContent).toBe('A');
+			expect(r.find('#optimistic').textContent).toBe('1');
+			expect(r.find('#pending').textContent).toBe('pending');
+
+			flushSync(() => (r.find('#urgent') as HTMLButtonElement).click());
+			await settle();
+			expect(r.find('#value').textContent).toBe('C');
+			// The superseded transition's retry finishes its batch in a task.
+			await act(() => {});
+			expect(r.find('#optimistic').textContent).toBe('0');
+			expect(r.find('#pending').textContent).toBe('idle');
+			expect(
+				error.mock.calls.filter(([message]) =>
+					String(message).includes('Cannot update a component'),
+				),
+			).toEqual([]);
+		} finally {
+			error.mockRestore();
+			next.resolve('B');
+			await settle();
+			r.unmount();
+		}
+	});
+
 	it('shows the optimistic value during the action, then converges to real state', async () => {
 		const d = deferred();
 		const r = mount(OptimisticForm, { initial: ['x'], action: () => d.promise });
@@ -244,6 +890,61 @@ describe('useOptimistic', () => {
 		expect(r.find('#list').textContent).toBe('a'); // reverted, not stuck
 		r.unmount();
 	});
+
+	it('applies a function action as an updater when no reducer is given', async () => {
+		// React falls back to basicStateReducer: each function action receives the
+		// pending optimistic state, so updaters chain and rebase onto a new
+		// passthrough instead of being stored as the optimistic state.
+		const d = deferred();
+		let add!: (action: number | ((pending: number) => number)) => void;
+		const expose = (fn: typeof add) => {
+			add = fn;
+		};
+		const r = mount(OptimisticCounter, { count: 0, expose });
+		expect(r.find('#count').textContent).toBe('0');
+
+		startTransition(async () => {
+			add((n) => n + 1);
+			add((n) => n * 10);
+			await d.promise;
+		});
+		await tick();
+		expect(r.find('#count').textContent).toBe('10');
+
+		r.update(OptimisticCounter, { count: 2, expose });
+		expect(r.find('#count').textContent).toBe('30');
+
+		d.resolve();
+		await settle();
+		expect(r.find('#count').textContent).toBe('2');
+		r.unmount();
+	});
+
+	it('replaces the pending state with a non-function action when no reducer is given', async () => {
+		const d = deferred();
+		let add!: (action: number | ((pending: number) => number)) => void;
+		const expose = (fn: typeof add) => {
+			add = fn;
+		};
+		const r = mount(OptimisticCounter, { count: 0, expose });
+
+		startTransition(async () => {
+			add(5);
+			add((n) => n + 1);
+			await d.promise;
+		});
+		await tick();
+		expect(r.find('#count').textContent).toBe('6');
+
+		// The replacement ignores the passthrough, so a new one does not show through.
+		r.update(OptimisticCounter, { count: 2, expose });
+		expect(r.find('#count').textContent).toBe('6');
+
+		d.resolve();
+		await settle();
+		expect(r.find('#count').textContent).toBe('2');
+		r.unmount();
+	});
 });
 
 describe('direct dispatch (formAction(payload) outside a form)', () => {
@@ -265,6 +966,25 @@ describe('direct dispatch (formAction(payload) outside a form)', () => {
 		expect(r.find('#state').textContent).toBe('init|v2:beta');
 		expect(dispatchers.every((dispatch) => dispatch === first)).toBe(true);
 		r.unmount();
+	});
+
+	it('still diagnoses an async dispatch after an intercepted form action has finished', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const form = mount(ActionForm, { action: async () => 'submitted', initial: 'init' });
+		const direct = mount(DirectAction, { action: async () => 42, initial: 0, payload: 1 });
+		try {
+			submit(form.container);
+			await settle();
+			expect(error).not.toHaveBeenCalled();
+			flushSync(() => (direct.find('#run') as HTMLElement).click());
+			await settle();
+			expect(direct.find('#state').textContent).toBe('42');
+			expect(error).toHaveBeenCalledWith(expect.stringContaining('outside a transition or action'));
+		} finally {
+			form.unmount();
+			direct.unmount();
+			error.mockRestore();
+		}
 	});
 
 	it('runs the action with the raw payload and tracks isPending', async () => {

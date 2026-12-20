@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as ServerRuntime from 'octane/server';
 import { flushSync, hydrateRoot } from '../src/index.js';
@@ -27,7 +29,21 @@ import {
 	ScopedKeyframes,
 	ScopedGlobal,
 	ScopedGlobalTag,
+	ScopedSpreadOnly,
+	ScopedSpreadThenAuthored,
+	ScopedAuthoredThenSpread,
 } from './_fixtures/style.tsrx';
+import {
+	MultiBlock,
+	NestedBlocks,
+	StyleCallChain,
+	ControlFlow,
+	SiblingScopes,
+} from './_fixtures/style-scopes.tsrx';
+import { base, theme } from './_fixtures/style-theme.tsrx';
+import { Panel } from './_fixtures/style-theme-consumer.tsrx';
+import { Templates, Enclosed } from './_fixtures/style-element-rooted.tsrx';
+import { LocalAssigned, AppliesLater, late } from './_fixtures/style-local-assigned.tsrx';
 
 const MIXED_INLINE_STYLE_SOURCE = `
 	export function MixedStyle(props) @{
@@ -561,7 +577,11 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 			function Panel(props) @{
 				<section
 					id="mixed-inline-style-transition-panel"
-					style={{ position: 'absolute', color: props.step === 0 ? 'red' : 'blue' }}
+					style={{
+						position: 'absolute',
+						color: props.step === 0 ? 'red' : 'blue',
+						backgroundColor: props.step === 0 ? 'white' : 'black',
+					}}
 				>
 					<Value load={props.load} step={props.step} />
 				</section>
@@ -602,18 +622,21 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 		const panel = root.find('#mixed-inline-style-transition-panel') as HTMLElement;
 		expect(panel.style.position).toBe('absolute');
 		expect(panel.style.color).toBe('red');
+		expect(panel.style.backgroundColor).toBe('white');
 		expect(root.find('#mixed-inline-style-transition-value').textContent).toBe('initial');
 
 		root.click('#mixed-inline-style-transition-update');
 		expect(root.find('#mixed-inline-style-transition-panel')).toBe(panel);
 		expect(panel.style.position).toBe('absolute');
 		expect(panel.style.color).toBe('red');
+		expect(panel.style.backgroundColor).toBe('white');
 		expect(root.findAll('#mixed-inline-style-transition-fallback')).toEqual([]);
 
 		await act(() => resolve('resolved'));
 		expect(root.find('#mixed-inline-style-transition-panel')).toBe(panel);
 		expect(panel.style.position).toBe('absolute');
 		expect(panel.style.color).toBe('blue');
+		expect(panel.style.backgroundColor).toBe('black');
 		expect(root.find('#mixed-inline-style-transition-value').textContent).toBe('resolved');
 		root.unmount();
 	});
@@ -709,7 +732,10 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 		}
 	});
 
-	it('rebuilds a hydrated branch that differs only in its fully static inline style', () => {
+	// Both arms render the same element, so the server's <div> matches the
+	// client's: as in React 19, only its attributes differ, and hydration keeps
+	// the server's style rather than patching it.
+	it('keeps the server style of a branch that differs only in its fully static inline style', () => {
 		const source = `
 			export function App(props) @{
 				@if (props.blue) {
@@ -728,16 +754,20 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 		const original = container.querySelector('#mixed-inline-style-static-branch') as HTMLElement;
 		expect(original.style.color).toBe('red');
 		const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const recoverable: unknown[] = [];
 		let root: ReturnType<typeof hydrateRoot> | undefined;
 
 		try {
-			root = hydrateRoot(container, client.App, { blue: true });
+			root = hydrateRoot(
+				container,
+				client.App,
+				{ blue: true },
+				{ onRecoverableError: (error) => recoverable.push(error) },
+			);
 			flushSync(() => {});
-			const replacement = container.querySelector(
-				'#mixed-inline-style-static-branch',
-			) as HTMLElement;
-			expect(replacement).not.toBe(original);
-			expect(replacement.style.color).toBe('blue');
+			expect(container.querySelector('#mixed-inline-style-static-branch')).toBe(original);
+			expect(original.style.color).toBe('red');
+			expect(recoverable).toEqual([]);
 		} finally {
 			root?.unmount();
 			warnings.mockRestore();
@@ -810,8 +840,10 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 		{ shape: 'a null dynamic value', value: null, suppressed: false },
 		{ shape: 'an undefined dynamic value', value: undefined, suppressed: false },
 		{ shape: 'a suppressed dynamic mismatch', value: null, suppressed: true },
-	])('hydrates mixed inline style with $shape', ({ shape, value, suppressed }) => {
-		const source = `
+	])(
+		'keeps the server inline style when a mixed style hydrates with $shape',
+		({ shape, value, suppressed }) => {
+			const source = `
 			export function App(props) @{
 				<div
 					id="mixed-inline-style-mismatch"
@@ -822,40 +854,43 @@ describe('style prop — mixed static and dynamic inline objects', () => {
 				</div>
 			}
 		`;
-		const id = `mixed-inline-style-hydration-${shape.replaceAll(' ', '-')}.tsrx`;
-		const server = loadMixedInlineStyle(source, id, 'server');
-		const client = loadMixedInlineStyle(source, id, 'client');
-		const container = document.createElement('div');
-		container.innerHTML = ServerRuntime.renderToString(server.App, { color: 'red' }).html;
-		document.body.appendChild(container);
-		const element = container.querySelector('#mixed-inline-style-mismatch') as HTMLElement;
-		const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
-		let root: ReturnType<typeof hydrateRoot> | undefined;
+			const id = `mixed-inline-style-hydration-${shape.replaceAll(' ', '-')}.tsrx`;
+			const server = loadMixedInlineStyle(source, id, 'server');
+			const client = loadMixedInlineStyle(source, id, 'client');
+			const container = document.createElement('div');
+			container.innerHTML = ServerRuntime.renderToString(server.App, { color: 'red' }).html;
+			document.body.appendChild(container);
+			const element = container.querySelector('#mixed-inline-style-mismatch') as HTMLElement;
+			const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
+			let root: ReturnType<typeof hydrateRoot> | undefined;
 
-		try {
-			root = hydrateRoot(container, client.App, { color: value });
-			flushSync(() => {});
-			expect(container.querySelector('#mixed-inline-style-mismatch')).toBe(element);
-			expect(element.style.position).toBe('absolute');
-			expect(element.style.width).toBe('120px');
-			expect(element.style.color).toBe(suppressed ? 'red' : '');
-			if (suppressed) {
-				expect(
-					warnings.mock.calls.filter((args) => /hydrat|mismatch/i.test(String(args[0]))),
-				).toEqual([]);
+			try {
+				root = hydrateRoot(container, client.App, { color: value });
+				flushSync(() => {});
+				expect(container.querySelector('#mixed-inline-style-mismatch')).toBe(element);
+				expect(element.style.position).toBe('absolute');
+				expect(element.style.width).toBe('120px');
+				// As in React 19, hydration never patches an attribute: the server's
+				// color stays until the client next changes the style.
+				expect(element.style.color).toBe('red');
+				if (suppressed) {
+					expect(
+						warnings.mock.calls.filter((args) => /hydrat|mismatch/i.test(String(args[0]))),
+					).toEqual([]);
+				}
+
+				flushSync(() => root!.render(client.App, { color: 'blue' }));
+				expect(container.querySelector('#mixed-inline-style-mismatch')).toBe(element);
+				expect(element.style.position).toBe('absolute');
+				expect(element.style.width).toBe('120px');
+				expect(element.style.color).toBe('blue');
+			} finally {
+				root?.unmount();
+				warnings.mockRestore();
+				container.remove();
 			}
-
-			flushSync(() => root!.render(client.App, { color: 'blue' }));
-			expect(container.querySelector('#mixed-inline-style-mismatch')).toBe(element);
-			expect(element.style.position).toBe('absolute');
-			expect(element.style.width).toBe('120px');
-			expect(element.style.color).toBe('blue');
-		} finally {
-			root?.unmount();
-			warnings.mockRestore();
-			container.remove();
-		}
-	});
+		},
+	);
 });
 
 describe('style prop — dynamic object form (setStyle)', () => {
@@ -882,6 +917,18 @@ describe('style prop — dynamic object form (setStyle)', () => {
 		// Drop background-color — removed property must clear from CSSOM.
 		r.update(DynamicObjectStyle, { s: { color: 'blue', 'font-size': '14px' } });
 		expect(div.style.backgroundColor).toBe('');
+		r.unmount();
+	});
+
+	it('lets a changed shorthand override an unchanged earlier longhand on update', () => {
+		const r = mount(DynamicObjectStyle, {
+			s: { marginLeft: '8px', margin: '4px' },
+		});
+		const div = r.find('#dyn') as HTMLElement;
+		expect(div.style.marginLeft).toBe('4px');
+
+		r.update(DynamicObjectStyle, { s: { marginLeft: '8px', margin: '12px' } });
+		expect(div.style.marginLeft).toBe('12px');
 		r.unmount();
 	});
 
@@ -983,6 +1030,21 @@ function getInjectedStyles(): string[] {
 	return Array.from(document.querySelectorAll('style[data-octane]')).map((s) =>
 		s.getAttribute('data-octane')!,
 	);
+}
+
+function hashesOf(el: Element): string[] {
+	return Array.from(el.classList).filter((c) => c.startsWith('tsrx-'));
+}
+
+/** The given hashes in the order their sheets sit in document.head. */
+function sheetOrder(hashes: string[]): string[] {
+	return getInjectedStyles().filter((id) => hashes.includes(id));
+}
+
+function sheetText(hash: string): string {
+	const sheets = document.head.querySelectorAll(`style[data-octane="${hash}"]`);
+	expect(sheets, `expected exactly one sheet for ${hash}`).toHaveLength(1);
+	return sheets[0].textContent || '';
 }
 
 describe('scoped <style> blocks', () => {
@@ -1121,6 +1183,293 @@ describe('scoped <style> blocks', () => {
 		expect(getComputedStyle(div).color).toBe('rgb(1, 2, 3)');
 		r.unmount();
 	});
+
+	// -------------------------------------------------------------------------
+	// RFC tsrx-org/RFCs#1: lexical scopes, `$class`, and `apply`.
+	// -------------------------------------------------------------------------
+
+	it('RFC opening example: exact class table and theme → A → B cascade order', () => {
+		// theme applies base: `$class` is base's hash then theme's own.
+		const [baseHash, themeHash] = theme.$class.split(' ');
+		expect(theme.$class.split(' ')).toHaveLength(2);
+		expect(base.$class).toBe(baseHash);
+		expect(theme.dark).toBe(`${themeHash} dark`);
+
+		const r = mount(Panel);
+		const span = r.find('#panel-span');
+		const d1 = r.find('#panel-d1');
+		const p1 = r.find('#panel-p1');
+		const d2 = r.find('#panel-d2');
+		const p2 = r.find('#panel-p2');
+
+		// Scope A is the component's scope; the imported theme rides after it.
+		const [A] = hashesOf(d1);
+		expect(A).toMatch(/^tsrx-/);
+		expect(d1.className).toBe(`panel-d1 ${A} ${theme.$class}`);
+		expect(span.className).toBe(`${theme.dark} ${A} ${theme.$class}`);
+		expect(p1.className).toBe(`panel-p1 ${A} ${theme.$class}`);
+		// Scope B nests inside A: A, then B, then the applied theme.
+		const B = hashesOf(d2)[1];
+		expect(B).toMatch(/^tsrx-/);
+		expect(B).not.toBe(A);
+		expect(d2.className).toBe(`panel-d2 ${A} ${B} ${theme.$class}`);
+		expect(p2.className).toBe(`panel-p2 ${A} ${B} ${theme.$class}`);
+		expect(hashesOf(p1)).toEqual([A, baseHash, themeHash]);
+
+		// Cascade: the theme module's sheets, then A, then B.
+		expect(sheetOrder([baseHash, themeHash, A, B])).toEqual([baseHash, themeHash, A, B]);
+		expect(sheetText(themeHash)).toContain(`div.${themeHash}`);
+		expect(sheetText(A)).toContain(`div.${A}`);
+		expect(sheetText(A)).toContain(`p.${A}`);
+		expect(sheetText(B)).toContain(`div.${B}`);
+
+		// The local rule beats the theme's green; theme.dark is purple; B is bold.
+		expect(getComputedStyle(d1).color).toBe('rgb(0, 0, 0)');
+		expect(getComputedStyle(span).color).toBe('rgb(128, 0, 128)');
+		expect(getComputedStyle(d2).color).toBe('rgb(0, 0, 0)');
+		expect(getComputedStyle(d2).fontWeight).toBe('700');
+		r.unmount();
+	});
+
+	it('multiple blocks in one scope share one hash and one style[data-octane]', () => {
+		const r = mount(MultiBlock);
+		const root = r.find('#mb-root');
+		const title = r.find('.mb-title');
+		const [hash] = hashesOf(root);
+		expect(hashesOf(root)).toEqual([hash]);
+		expect(hashesOf(title)).toEqual([hash]);
+		const css = sheetText(hash);
+		expect(css).toContain(`.mb-root.${hash}`);
+		expect(css).toContain(`.mb-title.${hash}`);
+		expect(getComputedStyle(root).color).toBe('rgb(10, 20, 30)');
+		expect(getComputedStyle(title).fontWeight).toBe('700');
+		r.unmount();
+	});
+
+	it('a nested @{} is its own scope: A reaches into B, B never reaches A', () => {
+		const r = mount(NestedBlocks);
+		const outer = r.find('#nb-outer');
+		const p = r.find('#nb-p');
+		const inner = r.find('#nb-inner');
+		const [A] = hashesOf(outer);
+		expect(hashesOf(outer)).toEqual([A]);
+		expect(hashesOf(p)).toEqual([A]);
+		const innerHashes = hashesOf(inner);
+		expect(innerHashes).toHaveLength(2);
+		expect(innerHashes[0]).toBe(A);
+		const B = innerHashes[1];
+		expect(B).not.toBe(A);
+		expect(sheetText(A)).not.toContain(B);
+		expect(sheetText(B)).toContain(`.nb-inner.${B}`);
+		expect(sheetText(B)).not.toContain(A);
+		expect(sheetOrder([A, B])).toEqual([A, B]);
+		// Both scopes' rules apply to the nested element.
+		expect(getComputedStyle(inner).fontWeight).toBe('700');
+		expect(getComputedStyle(inner).letterSpacing).toBe('2px');
+		expect(getComputedStyle(p).fontWeight).not.toBe('700');
+		r.unmount();
+	});
+
+	it('{style(expr)} resolves to the full scope chain', () => {
+		const r = mount(StyleCallChain, { cls: 'sc-cell' });
+		const host = r.find('#sc-host');
+		const stat = r.find('#sc-static');
+		const dyn = r.find('#sc-dynamic');
+		const [A] = hashesOf(host);
+		const B = hashesOf(stat)[1];
+		expect(B).toMatch(/^tsrx-/);
+		expect(stat.className).toBe(`${A} ${B} sc-row`);
+		expect(dyn.className).toBe(`${A} ${B} sc-cell`);
+		expect(getComputedStyle(stat).color).toBe('rgb(4, 5, 6)');
+		expect(getComputedStyle(dyn).fontWeight).toBe('700');
+		r.update(StyleCallChain, { cls: 'sc-row' });
+		expect(dyn.className).toBe(`${A} ${B} sc-row`);
+		expect(getComputedStyle(dyn).color).toBe('rgb(4, 5, 6)');
+		r.unmount();
+	});
+
+	it('every directive branch is a scope whose CSS ships even while inactive', () => {
+		const r = mount(ControlFlow, { ready: false, maybe: false, items: [], kind: 2 });
+		const [R] = hashesOf(r.find('#cf-root'));
+		const no = r.find('#cf-no');
+		const empty = r.find('#cf-empty');
+		const other = r.find('#cf-other');
+		const ok = r.find('#cf-ok');
+		for (const el of [no, empty, other, ok]) {
+			expect(hashesOf(el)).toHaveLength(2);
+			expect(hashesOf(el)[0]).toBe(R);
+		}
+		const [NO, E, O, K] = [no, empty, other, ok].map((el) => hashesOf(el)[1]);
+		expect(new Set([R, NO, E, O, K]).size).toBe(5);
+		expect(r.container.querySelector('#cf-yes')).toBeNull();
+		expect(r.container.querySelector('#cf-maybe')).toBeNull();
+		// The inactive branches' sheets are already in the head.
+		const all = getInjectedStyles()
+			.map((id) => sheetText(id))
+			.join('\n');
+		for (const cls of ['cf-yes', 'cf-maybe', 'cf-item', 'cf-one', 'cf-err']) {
+			expect(all).toMatch(new RegExp(`\\.${cls}\\.tsrx-[0-9a-f]+`));
+		}
+		expect(getComputedStyle(no).color).toBe('rgb(3, 3, 3)');
+		expect(getComputedStyle(empty).color).toBe('rgb(5, 5, 5)');
+		expect(getComputedStyle(other).color).toBe('rgb(7, 7, 7)');
+		expect(getComputedStyle(ok).color).toBe('rgb(8, 8, 8)');
+
+		r.update(ControlFlow, { ready: false, maybe: true, items: ['x', 'y'], kind: 1 });
+		const maybe = r.find('#cf-maybe');
+		const items = r.findAll('.cf-item');
+		const one = r.find('#cf-one');
+		expect(hashesOf(maybe)[0]).toBe(R);
+		expect(getComputedStyle(maybe).color).toBe('rgb(2, 2, 2)');
+		expect(items).toHaveLength(2);
+		for (const item of items) {
+			expect(hashesOf(item)[0]).toBe(R);
+			expect(hashesOf(item)[1]).toBe(hashesOf(items[0])[1]);
+			expect(getComputedStyle(item).color).toBe('rgb(4, 4, 4)');
+		}
+		expect(hashesOf(one)[0]).toBe(R);
+		expect(getComputedStyle(one).color).toBe('rgb(6, 6, 6)');
+
+		r.update(ControlFlow, { ready: true, maybe: true, items: [], kind: 1 });
+		const yes = r.find('#cf-yes');
+		expect(hashesOf(yes)[0]).toBe(R);
+		expect(getComputedStyle(yes).color).toBe('rgb(1, 1, 1)');
+		const seen = new Set([
+			R,
+			NO,
+			E,
+			O,
+			K,
+			hashesOf(maybe)[1],
+			hashesOf(items[0])[1],
+			hashesOf(one)[1],
+		]);
+		expect(seen.has(hashesOf(yes)[1])).toBe(false);
+		expect(seen.size).toBe(8);
+		r.unmount();
+	});
+
+	it('sibling @{} scopes get distinct hashes and never share rules', () => {
+		const r = mount(SiblingScopes);
+		const a = r.find('#sib-a');
+		const b = r.find('#sib-b');
+		const [A] = hashesOf(a);
+		const [B] = hashesOf(b);
+		expect(hashesOf(a)).toEqual([A]);
+		expect(hashesOf(b)).toEqual([B]);
+		expect(A).not.toBe(B);
+		expect(sheetText(A)).not.toContain('sib-b');
+		expect(sheetText(B)).not.toContain('sib-a');
+		expect(sheetOrder([A, B])).toEqual([A, B]);
+		expect(getComputedStyle(a).color).toBe('rgb(11, 0, 0)');
+		expect(getComputedStyle(b).color).toBe('rgb(0, 11, 0)');
+		r.unmount();
+	});
+
+	it("a block inside an assigned template styles the template's children, never its root", () => {
+		// Amendment A1 (RFC problem 4): the block is an item of the assigned
+		// element's children list, so that list is the scope — the root element,
+		// the body that assigns it, and the component's other output stay unstamped.
+		const r = mount(Templates);
+		const card = r.find('#er-card');
+		const cardText = r.find('#er-card-text');
+		const chip = r.find('#er-chip');
+		const chipText = r.find('#er-chip-text');
+		const [C] = hashesOf(cardText);
+		const [H] = hashesOf(chipText);
+		expect(C).toMatch(/^tsrx-/);
+		expect(H).toMatch(/^tsrx-/);
+		expect(C).not.toBe(H);
+		expect(hashesOf(cardText)).toEqual([C]);
+		expect(hashesOf(chipText)).toEqual([H]);
+		expect(hashesOf(card)).toEqual([]);
+		expect(hashesOf(chip)).toEqual([]);
+		// The rendering component has no block of its own: nothing to stamp.
+		expect(hashesOf(r.find('#er-outside'))).toEqual([]);
+		expect(sheetText(C)).toContain(`.er-card-text.${C}`);
+		expect(sheetText(C)).toContain(`p.${C}`);
+		expect(sheetText(H)).toContain(`.er-chip-text.${H}`);
+		expect(sheetOrder([C, H])).toEqual([C, H]);
+		expect(getComputedStyle(cardText).color).toBe('rgb(21, 22, 23)');
+		expect(getComputedStyle(cardText).margin).toBe('0px');
+		expect(getComputedStyle(chipText).color).toBe('rgb(31, 32, 33)');
+		r.unmount();
+	});
+
+	it('an assigned template written inside a scope carries the enclosing hash, its own block stamps below it', () => {
+		const r = mount(Enclosed);
+		const host = r.find('#en-host');
+		const inner = r.find('#en-inner');
+		const innerText = r.find('#en-inner-text');
+		const [A] = hashesOf(host);
+		expect(A).toMatch(/^tsrx-/);
+		expect(hashesOf(host)).toEqual([A]);
+		// The section is the root of the assigned template: it is inside the
+		// body's scope, not inside its own children's.
+		expect(hashesOf(inner)).toEqual([A]);
+		expect(hashesOf(innerText)).toHaveLength(2);
+		expect(hashesOf(innerText)[0]).toBe(A);
+		const B = hashesOf(innerText)[1];
+		expect(B).not.toBe(A);
+		expect(sheetText(B)).toContain(`.en-inner-text.${B}`);
+		expect(sheetOrder([A, B])).toEqual([A, B]);
+		expect(getComputedStyle(innerText).fontWeight).toBe('700');
+		expect(getComputedStyle(innerText).color).toBe('rgb(51, 52, 53)');
+		expect(getComputedStyle(inner).color).toBe('rgb(51, 52, 53)');
+		r.unmount();
+	});
+
+	it('assigned blocks lower in a component body, a block statement, a nested @{}, and a function', () => {
+		const r = mount(LocalAssigned);
+		const body = r.find('#la-body');
+		const block = r.find('#la-block');
+		const nested = r.find('#la-nested');
+		const fn = r.find('#la-fn');
+		expect(body.className).toMatch(/^tsrx-[0-9a-f]+ laBody$/);
+		expect(block.className).toMatch(/^tsrx-[0-9a-f]+ laBlock$/);
+		expect(nested.className).toMatch(/^tsrx-[0-9a-f]+ laNested$/);
+		expect(fn.className).toMatch(/^tsrx-[0-9a-f]+ laFn$/);
+		const [bodyHash, blockHash, nestedHash, fnHash] = [body, block, nested, fn].map(
+			(el) => hashesOf(el)[0],
+		);
+		expect(new Set([bodyHash, blockHash, nestedHash, fnHash]).size).toBe(4);
+		expect(sheetText(bodyHash)).toContain(`.laBody.${bodyHash}`);
+		expect(sheetText(bodyHash)).toContain(`i.${bodyHash}`);
+		expect(sheetText(bodyHash)).not.toContain('(unused) i');
+		expect(sheetText(blockHash)).toContain(`.laBlock.${blockHash}`);
+		expect(sheetText(fnHash)).toContain(`.laFn.${fnHash}`);
+		expect(sheetOrder([fnHash, bodyHash, blockHash, nestedHash])).toEqual([
+			fnHash,
+			bodyHash,
+			blockHash,
+			nestedHash,
+		]);
+		expect(getComputedStyle(body).color).toBe('rgb(42, 0, 0)');
+		expect(getComputedStyle(block).color).toBe('rgb(43, 0, 0)');
+		expect(getComputedStyle(fn).color).toBe('rgb(41, 0, 0)');
+		r.unmount();
+	});
+
+	it('a block assigned inside a nested @{} scopes its class as a compound selector', () => {
+		const r = mount(LocalAssigned);
+		const nested = r.find('#la-nested');
+		const [nestedHash] = hashesOf(nested);
+		expect(sheetText(nestedHash)).toMatch(new RegExp(`\\.laNested\\.${nestedHash}\\s*\\{`));
+		expect(getComputedStyle(nested).color).toBe('rgb(44, 0, 0)');
+		r.unmount();
+	});
+
+	it('a same-module theme applied by a later component resolves to a literal and keeps selectors', () => {
+		expect(late.$class).toMatch(/^tsrx-[0-9a-f]+$/);
+		expect(late.laLate).toBe(`${late.$class} laLate`);
+		const r = mount(AppliesLater);
+		const host = r.find('#la-late');
+		expect(host.className).toBe(`laLateHost ${late.$class}`);
+		expect(sheetText(late.$class)).toContain(`.laLate.${late.$class}`);
+		expect(sheetText(late.$class)).toContain(`div.${late.$class}`);
+		expect(getComputedStyle(host).padding).toBe('3px');
+		r.unmount();
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -1214,5 +1563,190 @@ describe('scoped CSS — :global escape hatch', () => {
 		expect(css).toMatch(new RegExp(`\\.local\\.${hashClass}\\s+em\\b`));
 		expect(css).not.toContain(`${hashClass}em`);
 		r.unmount();
+	});
+});
+
+function scopeHashClass(el: Element): string {
+	const hashClass = Array.from(el.classList).find(function (name) {
+		return name.startsWith('tsrx-');
+	});
+	if (!hashClass) throw new Error('element has no tsrx-<hash> class');
+	return hashClass;
+}
+
+describe('scoped style + spread class', () => {
+	it('keeps a spread class together with the synthesized scope hash', function () {
+		const r = mount(ScopedSpreadOnly, { class: 'from-spread' });
+		const div = r.find('div');
+		const hash = scopeHashClass(div);
+		expect(div.classList.contains('from-spread')).toBe(true);
+		expect(div.className).toBe('from-spread ' + hash);
+		r.unmount();
+	});
+
+	it('keeps a spread className together with the synthesized scope hash', function () {
+		const r = mount(ScopedSpreadOnly, { className: 'alias-spread' });
+		const div = r.find('div');
+		const hash = scopeHashClass(div);
+		expect(div.classList.contains('alias-spread')).toBe(true);
+		expect(div.className).toBe('alias-spread ' + hash);
+		r.unmount();
+	});
+
+	it('composes a spread array class before the synthesized scope hash', function () {
+		const r = mount(ScopedSpreadOnly, { class: ['from-spread', { extra: true }] });
+		const div = r.find('div');
+		const hash = scopeHashClass(div);
+		expect(div.className).toBe('from-spread extra ' + hash);
+		r.unmount();
+	});
+
+	it('keeps only the hash when the spread omits class', function () {
+		const r = mount(ScopedSpreadOnly, { id: 'no-class' });
+		const div = r.find('div');
+		expect(div.getAttribute('id')).toBe('no-class');
+		expect(div.className).toBe(scopeHashClass(div));
+		r.unmount();
+	});
+
+	it('recomposes the spread class across updates while keeping the hash', function () {
+		const r = mount(ScopedSpreadOnly, { class: 'first' });
+		const div = r.find('div');
+		const hash = scopeHashClass(div);
+		expect(div.className).toBe('first ' + hash);
+
+		r.update(ScopedSpreadOnly, { class: 'second' });
+		expect(r.find('div')).toBe(div);
+		expect(div.className).toBe('second ' + hash);
+
+		r.update(ScopedSpreadOnly, { title: 'only-title' });
+		expect(div.className).toBe(hash);
+		expect(div.getAttribute('title')).toBe('only-title');
+		r.unmount();
+	});
+
+	it('lets an authored class after a spread replace the spread class and keep the hash', function () {
+		const r = mount(ScopedSpreadThenAuthored, {
+			attrs: { class: 'from-spread', id: 'after' },
+			cls: 'host',
+		});
+		const div = r.find('div');
+		const hash = scopeHashClass(div);
+		expect(div.classList.contains('from-spread')).toBe(false);
+		expect(div.className).toBe('host ' + hash);
+		expect(div.getAttribute('id')).toBe('after');
+		r.unmount();
+	});
+
+	it('lets a later spread replace an authored class including its baked-in hash', function () {
+		const r = mount(ScopedAuthoredThenSpread, {
+			cls: 'host',
+			attrs: { class: 'from-spread', id: 'before' },
+		});
+		const div = r.find('div');
+		expect(div.className).toBe('from-spread');
+		expect(div.getAttribute('id')).toBe('before');
+		r.unmount();
+	});
+
+	it('merges the hash onto the spread class/className last writer', function () {
+		const classThenAlias = mount(ScopedSpreadOnly, {
+			class: 'from-class',
+			className: 'from-alias',
+		});
+		const aliasWins = classThenAlias.find('div');
+		expect(aliasWins.className).toBe('from-alias ' + scopeHashClass(aliasWins));
+		classThenAlias.unmount();
+
+		const aliasThenClass = mount(ScopedSpreadOnly, {
+			className: 'from-alias',
+			class: 'from-class',
+		});
+		const classWins = aliasThenClass.find('div');
+		expect(classWins.className).toBe('from-class ' + scopeHashClass(classWins));
+		aliasThenClass.unmount();
+	});
+});
+
+const STYLE_FIXTURE = join(process.cwd(), 'packages/octane/tests/_fixtures/style.tsrx');
+const PROD_COMPILE = process.env.OCTANE_TEST_COMPILE_MODE === 'prod';
+
+function loadStyleFixture(mode: 'server' | 'client'): Record<string, any> {
+	return loadCompiledFixtureSource(readFileSync(STYLE_FIXTURE, 'utf8'), {
+		id: 'style.tsrx',
+		mode,
+		compileOptions: { dev: mode === 'client' && !PROD_COMPILE },
+	});
+}
+
+describe('scoped style + spread class — SSR and hydration', () => {
+	const server = loadStyleFixture('server');
+	const client = loadStyleFixture('client');
+
+	it('serialises the spread class and the scope hash together', async function () {
+		const { html } = await ServerRuntime.renderToString(server.ScopedSpreadOnly, {
+			class: 'from-spread',
+		});
+		expect(html).toMatch(/class="from-spread tsrx-[0-9a-f]+"/);
+		expect(html).toContain('from-spread');
+	});
+
+	it('serialises an authored class after a spread without the spread class', async function () {
+		const { html } = await ServerRuntime.renderToString(server.ScopedSpreadThenAuthored, {
+			attrs: { class: 'from-spread', id: 'after' },
+			cls: 'host',
+		});
+		expect(html).toMatch(/class="host tsrx-[0-9a-f]+"/);
+		expect(html).not.toContain('from-spread');
+		expect(html).toContain('id="after"');
+	});
+
+	it('serialises a later spread class in place of an authored class', async function () {
+		const { html } = await ServerRuntime.renderToString(server.ScopedAuthoredThenSpread, {
+			cls: 'host',
+			attrs: { class: 'from-spread', id: 'before' },
+		});
+		expect(html).toContain('class="from-spread"');
+		expect(html).not.toMatch(/class="[^"]*host/);
+		expect(html).toContain('id="before"');
+	});
+
+	it('hydrates a spread class plus scope hash with no mismatch', async function () {
+		const props = { class: 'from-spread' };
+		const { html } = await ServerRuntime.renderToString(server.ScopedSpreadOnly, props);
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = html;
+		const serverDiv = container.querySelector('div')!;
+		const expected = serverDiv.getAttribute('class')!;
+		expect(expected).toMatch(/^from-spread tsrx-[0-9a-f]+$/);
+
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(function () {});
+		const observer = new MutationObserver(function () {});
+		observer.observe(serverDiv, {
+			attributes: true,
+			attributeFilter: ['class'],
+			attributeOldValue: true,
+		});
+
+		hydrateRoot(container, client.ScopedSpreadOnly, props);
+		flushSync(function () {});
+		const classMutations = observer.takeRecords();
+		observer.disconnect();
+
+		const warned = errSpy.mock.calls
+			.map(function (c) {
+				return String(c[0]);
+			})
+			.some(function (m) {
+				return m.includes('hydration');
+			});
+		expect(warned).toBe(false);
+		expect(container.querySelector('div')).toBe(serverDiv);
+		expect(serverDiv.getAttribute('class')).toBe(expected);
+		expect(classMutations).toHaveLength(0);
+
+		errSpy.mockRestore();
+		container.remove();
 	});
 });

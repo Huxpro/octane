@@ -41,7 +41,16 @@
  * `.tsx` sources) can type-check JSX against octane's real contract.
  */
 import type * as React from 'react';
-import type { ElementDescriptor, FragmentInstance } from './index.js';
+import type * as CSS from 'csstype';
+import type {
+	AriaRole,
+	ElementDescriptor,
+	FragmentInstance,
+	HTMLAttributeAnchorTarget,
+	HTMLAttributeReferrerPolicy,
+	HTMLInputTypeAttribute,
+} from './index.js';
+import type { SignalHandle } from './signals/types.js';
 
 /**
  * Octane's element type — the analog of React's `ReactElement`, and what a
@@ -53,6 +62,44 @@ import type { ElementDescriptor, FragmentInstance } from './index.js';
  */
 export interface OctaneElement<P = any> extends ElementDescriptor<P> {}
 
+/**
+ * React's style type for `K`, or `Fallback` while the csstype that `@types/react`
+ * resolves does not declare it yet.
+ */
+type ReactStyleOr<K extends string, Fallback> = K extends keyof React.CSSProperties
+	? React.CSSProperties[K]
+	: Fallback;
+
+/**
+ * Inline styles use Octane's numeric length coercion for both property spellings.
+ * The hyphenated keys that React already types (`caret`, `color`, …) come from
+ * React's side alone: `@types/react` and Octane can resolve different csstype
+ * versions, and those keys must not have to agree across them.
+ */
+export interface CSSProperties
+	extends
+		React.CSSProperties,
+		Omit<CSS.PropertiesHyphen<string | number>, keyof React.CSSProperties> {
+	cssFloat?: React.CSSProperties['float'];
+	/**
+	 * Element-scoped View Transition isolation. Until csstype types it, authored
+	 * `!important` values are accepted; afterwards React's type applies, so the
+	 * object stays assignable to `React.CSSProperties`.
+	 */
+	viewTransitionScope?: ReactStyleOr<
+		'viewTransitionScope',
+		'none' | 'all' | (string & {}) | undefined
+	>;
+}
+
+/** Native DOM style values; plain CSSProperties remains usable by CSS-consuming libraries. */
+export type SignalCSSProperties = {
+	[K in keyof CSSProperties]: CSSProperties[K] | SignalHandle<CSSProperties[K] | null>;
+} & {
+	[customProperty: `--${string}`]:
+		string | number | SignalHandle<string | number | null | undefined> | undefined;
+};
+
 export type ClassValue =
 	| string
 	| number
@@ -62,15 +109,14 @@ export type ClassValue =
 	| readonly ClassValue[]
 	| { readonly [name: string]: unknown };
 
-/**
- * React's synthetic handler props (all of `DOMAttributes` except children and
- * dangerouslySetInnerHTML). The NAMES are octane's public event surface; only
- * the parameter types change (native instead of synthetic).
- */
-type ReactSyntheticProps = Exclude<
-	keyof React.DOMAttributes<Element>,
-	'children' | 'dangerouslySetInnerHTML'
->;
+// React's types restrict dialog lifecycle handlers to <dialog>, but Octane
+// delegates these events through logical ancestors in both phases.
+type DialogLifecycleProps = 'onCancel' | 'onCancelCapture' | 'onClose' | 'onCloseCapture';
+
+/** Handler names whose parameters are native rather than React synthetic events. */
+type ReactSyntheticProps =
+	| Exclude<keyof React.DOMAttributes<Element>, 'children' | 'dangerouslySetInnerHTML'>
+	| DialogLifecycleProps;
 
 /**
  * Convert one React synthetic handler type to its native form: the parameter
@@ -85,7 +131,9 @@ type NativeHandler<H, T> =
 		: never;
 
 type NativeEventHandlers<P, T> = {
-	[K in Extract<keyof P, ReactSyntheticProps>]?: NativeHandler<P[K], T>;
+	[K in Extract<keyof P, ReactSyntheticProps>]?: NativeHandler<P[K], T> | undefined;
+} & {
+	[K in DialogLifecycleProps]?: ((event: Event & { currentTarget: T }) => void) | undefined;
 };
 
 /** Props whose lowercase spelling is not a native attribute with equivalent behavior. */
@@ -127,16 +175,55 @@ type ExistingButtonAttribute<
 	Fallback,
 > = K extends keyof React.ButtonHTMLAttributes<T> ? React.ButtonHTMLAttributes<T>[K] : Fallback;
 
+/** Uncontrolled initialization and framework instructions are not live bindings. */
+type UnboundProps =
+	| 'defaultValue'
+	| 'defaultChecked'
+	| 'dangerouslySetInnerHTML'
+	| 'suppressContentEditableWarning'
+	| 'suppressHydrationWarning'
+	| 'suppressNativeChangeWarning'
+	| '__octaneNativeChangeDiagnostic'
+	| 'ref'
+	| 'key'
+	| 'children';
+
 /** Octane's attribute transform over one React attribute interface. */
-type Transformed<P, T> = Omit<P, ReactSyntheticProps | 'className' | 'style' | 'children'> &
+type Transformed<P, T> = Omit<
+	P,
+	ReactSyntheticProps | 'className' | 'style' | 'children' | 'role'
+> &
 	NativeEventHandlers<P, T & EventTarget> & {
 		class?: ClassValue;
 		className?: ClassValue;
-		for?: string;
-		xmlns?: string;
-		style?: string | React.CSSProperties;
+		for?: string | undefined;
+		xmlns?: string | undefined;
+		style?: string | CSSProperties | undefined;
 		children?: unknown;
+		role?: AriaRole | undefined;
 	};
+
+type BoundStyle<S> = S | SignalCSSProperties | null | SignalHandle<S | SignalCSSProperties | null>;
+
+/** Provider-owned compiler attributes. Augment without widening component props or signal types. */
+export interface NativeAttributeExtensions {}
+
+/**
+ * Only a host JSX site installs direct bindings. Keep reusable attribute and
+ * component-prop types scalar: their consumers may read values imperatively.
+ * A component can explicitly opt in with SignalHandle or this JSX namespace.
+ */
+type BoundIntrinsicProps<P> = {
+	[K in keyof P]: K extends UnboundProps | ReactSyntheticProps
+		? P[K]
+		: K extends 'style'
+			? BoundStyle<P[K]>
+			: P[K] | SignalHandle<P[K]>;
+} & NativeAttributeExtensions;
+
+type BoundIntrinsicElements = {
+	[K in keyof Octane.JSX.IntrinsicElements]: BoundIntrinsicProps<Octane.JSX.IntrinsicElements[K]>;
+};
 
 declare namespace Octane {
 	type Key = string | number | bigint;
@@ -153,8 +240,13 @@ declare namespace Octane {
 
 	type DetailedHTMLProps<E, T> = RefAttributes<T> & E & NativeLowercaseAttributes<E>;
 
-	interface AnchorHTMLAttributes<T> extends Transformed<React.AnchorHTMLAttributes<T>, T> {}
-	interface AreaHTMLAttributes<T> extends Transformed<React.AreaHTMLAttributes<T>, T> {}
+	interface AnchorHTMLAttributes<T> extends Transformed<React.AnchorHTMLAttributes<T>, T> {
+		target?: HTMLAttributeAnchorTarget | undefined;
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
+	interface AreaHTMLAttributes<T> extends Transformed<React.AreaHTMLAttributes<T>, T> {
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
 	interface AudioHTMLAttributes<T> extends Transformed<React.AudioHTMLAttributes<T>, T> {}
 	interface BaseHTMLAttributes<T> extends Transformed<React.BaseHTMLAttributes<T>, T> {}
 	interface BlockquoteHTMLAttributes<T> extends Transformed<React.BlockquoteHTMLAttributes<T>, T> {}
@@ -176,15 +268,24 @@ declare namespace Octane {
 	interface FieldsetHTMLAttributes<T> extends Transformed<React.FieldsetHTMLAttributes<T>, T> {}
 	interface FormHTMLAttributes<T> extends Transformed<React.FormHTMLAttributes<T>, T> {}
 	interface HTMLAttributes<T> extends Transformed<React.HTMLAttributes<T>, T> {}
+	interface AllHTMLAttributes<T> extends Transformed<React.AllHTMLAttributes<T>, T> {}
 	interface HtmlHTMLAttributes<T> extends Transformed<React.HtmlHTMLAttributes<T>, T> {}
-	interface IframeHTMLAttributes<T> extends Transformed<React.IframeHTMLAttributes<T>, T> {}
-	interface ImgHTMLAttributes<T> extends Transformed<React.ImgHTMLAttributes<T>, T> {}
-	interface InputHTMLAttributes<T> extends Transformed<React.InputHTMLAttributes<T>, T> {}
+	interface IframeHTMLAttributes<T> extends Transformed<React.IframeHTMLAttributes<T>, T> {
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
+	interface ImgHTMLAttributes<T> extends Transformed<React.ImgHTMLAttributes<T>, T> {
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
+	interface InputHTMLAttributes<T> extends Transformed<React.InputHTMLAttributes<T>, T> {
+		type?: HTMLInputTypeAttribute | undefined;
+	}
 	interface InsHTMLAttributes<T> extends Transformed<React.InsHTMLAttributes<T>, T> {}
 	interface KeygenHTMLAttributes<T> extends Transformed<React.KeygenHTMLAttributes<T>, T> {}
 	interface LabelHTMLAttributes<T> extends Transformed<React.LabelHTMLAttributes<T>, T> {}
 	interface LiHTMLAttributes<T> extends Transformed<React.LiHTMLAttributes<T>, T> {}
-	interface LinkHTMLAttributes<T> extends Transformed<React.LinkHTMLAttributes<T>, T> {}
+	interface LinkHTMLAttributes<T> extends Transformed<React.LinkHTMLAttributes<T>, T> {
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
 	interface MapHTMLAttributes<T> extends Transformed<React.MapHTMLAttributes<T>, T> {}
 	interface MenuHTMLAttributes<T> extends Transformed<React.MenuHTMLAttributes<T>, T> {}
 	interface MetaHTMLAttributes<T> extends Transformed<React.MetaHTMLAttributes<T>, T> {}
@@ -201,7 +302,9 @@ declare namespace Octane {
 		hidden?: React.HTMLAttributes<T>['hidden'];
 		tabindex?: NativeAttributeValue<React.SVGAttributes<T>['tabIndex']>;
 	}
-	interface ScriptHTMLAttributes<T> extends Transformed<React.ScriptHTMLAttributes<T>, T> {}
+	interface ScriptHTMLAttributes<T> extends Transformed<React.ScriptHTMLAttributes<T>, T> {
+		referrerPolicy?: HTMLAttributeReferrerPolicy | undefined;
+	}
 	interface SelectHTMLAttributes<T> extends Transformed<React.SelectHTMLAttributes<T>, T> {}
 	interface SlotHTMLAttributes<T> extends Transformed<React.SlotHTMLAttributes<T>, T> {}
 	interface SourceHTMLAttributes<T> extends Transformed<React.SourceHTMLAttributes<T>, T> {}
@@ -293,6 +396,9 @@ declare namespace Octane {
 			children: {};
 		}
 		interface IntrinsicAttributes extends Octane.Attributes {}
+		// Foreign React class elements may be transported through ReactCompat.
+		// React owns these refs; Octane still does not execute class components.
+		interface IntrinsicClassAttributes<T> extends React.ClassAttributes<T> {}
 		interface IntrinsicElements {
 			a: Octane.DetailedHTMLProps<
 				Octane.AnchorHTMLAttributes<HTMLAnchorElement>,
@@ -590,7 +696,15 @@ declare namespace Octane {
 	}
 }
 
-export import JSX = Octane.JSX;
+/** Automatic JSX runtime types include the host's direct signal bindings. */
+export namespace JSX {
+	type ElementType = Octane.JSX.ElementType;
+	interface Element extends Octane.JSX.Element {}
+	interface ElementChildrenAttribute extends Octane.JSX.ElementChildrenAttribute {}
+	interface IntrinsicAttributes extends Octane.JSX.IntrinsicAttributes {}
+	interface IntrinsicClassAttributes<T> extends Octane.JSX.IntrinsicClassAttributes<T> {}
+	interface IntrinsicElements extends BoundIntrinsicElements {}
+}
 export { Octane };
 
 // The automatic-runtime entry points, for type resolution only — octane's
@@ -622,5 +736,5 @@ export declare function jsxDEV(
 export declare function Fragment(props: {
 	children?: unknown;
 	key?: Octane.Key | null | undefined;
-	ref?: Octane.Ref<FragmentInstance>;
+	ref?: Octane.Ref<FragmentInstance> | undefined;
 }): OctaneElement;

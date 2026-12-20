@@ -58,6 +58,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scoreOf, summarizeSamples, timingStatForJson } from '../lib/stats.mjs';
+import { createHtmlWorkObserver } from './html-work.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const NEWS = path.join(__dirname, '..', 'news');
@@ -80,7 +81,16 @@ const CONFIG_FILTER = process.env.CONFIGS
 			.filter(Boolean)
 	: null;
 
-const NEWS_TARGETS = ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'ripple', 'vue-vapor'];
+const NEWS_TARGETS = [
+	'octane-tsrx',
+	'react',
+	'preact',
+	'solid',
+	'svelte',
+	'ripple',
+	'vue-vapor',
+	'inferno',
+];
 const CARD_COUNTS = quick ? [50] : [50, 500];
 const WATERFALL_DEPTHS = quick ? [1, 2] : [1, 2, 4];
 // parallel-k*: K INDEPENDENT ~4ms fetches in one body (Parallel.tsrx). The SSR
@@ -100,23 +110,29 @@ function gen(count) {
 	});
 }
 
-async function buildSsr(root, outDir) {
+async function buildSsr(root, outDir, minify) {
 	await build({
 		root,
 		logLevel: 'warn',
 		// outDir lives under THIS suite's dist/ (outside the app root), so the
 		// target app's own dist/ is untouched; emptyOutDir must be explicit for an
 		// out-of-root outDir.
-		build: { ssr: 'src/entry-server.ts', outDir, emptyOutDir: true },
-		// The React target compiles `.tsrx` via @tsrx/react, whose output imports
-		// the @tsrx/react runtime helpers (e.g. `@tsrx/react/runtime/iterable`).
-		// By default vite externalizes node_modules in an SSR build, but @tsrx/react
-		// is only installed under the news/react app — NOT resolvable from this
-		// suite's dist/ at runtime — so bundle its runtime IN. (react / react-dom /
+		build: {
+			ssr: 'src/entry-server.ts',
+			outDir,
+			emptyOutDir: true,
+			...(minify === undefined ? {} : { minify }),
+		},
+		// The React and Solid targets compile `.tsrx` via @tsrx/react and
+		// @tsrx/solid, whose output imports their runtime helpers (e.g.
+		// `@tsrx/react/runtime/iterable`, `@tsrx/solid/iterable`). By default vite
+		// externalizes node_modules in an SSR build, but these packages are only
+		// installed under the news/react and news/solid apps — NOT resolvable from
+		// this suite's dist/ at runtime — so bundle their runtimes IN. (react / react-dom /
 		// solid-js / @solidjs/web / octane stay external or are handled by each
 		// app's own config; those ARE resolvable from this package's deps.) Merges
 		// (concatenates) with each app's own ssr.noExternal; harmless where unused.
-		ssr: { noExternal: ['@tsrx/react'] },
+		ssr: { noExternal: ['@tsrx/react', '@tsrx/solid'] },
 	});
 }
 
@@ -226,6 +242,7 @@ async function loadEntry(entryPath) {
 //                verify(mod) → meta (throws on gate failure), batch? }.
 
 const FIXTURE_ENTRY = path.join(DIST, 'fixtures', 'entry-server.js');
+const HTML_WORK_ENTRY = path.join(DIST, 'html-work', 'entry-server.js');
 const configs = [];
 
 for (const size of CARD_COUNTS) {
@@ -399,6 +416,7 @@ configs.push({
 	entry: FIXTURE_ENTRY,
 	fn: (mod) => () => mod.renderDeoptFast(),
 	verify: async (mod) => bodyMeta((await deoptGate(mod)).fast),
+	htmlWork: { render: 'renderDeoptFast', maxCalls: 601 },
 });
 configs.push({
 	name: 'deopt-page/octane-deopt',
@@ -406,6 +424,7 @@ configs.push({
 	entry: FIXTURE_ENTRY,
 	fn: (mod) => () => mod.renderDeoptPlain(),
 	verify: async (mod) => bodyMeta((await deoptGate(mod)).plain),
+	htmlWork: { render: 'renderDeoptPlain', maxCalls: 0 },
 });
 
 configs.push({
@@ -423,6 +442,7 @@ configs.push({
 		return bodyMeta(body);
 	},
 	work: escapeWorkGate,
+	htmlWork: { render: 'renderEscapeHeavy', maxCalls: 1 },
 });
 
 // ── run ───────────────────────────────────────────────────────────────────────
@@ -445,17 +465,52 @@ for (const cfg of selected) {
 		const fn = cfg.fn(mod);
 		const stats = await timeLoop(fn);
 		const mem = await memGrowth(fn, cfg.batch ? Math.ceil(MEM_RENDERS / cfg.batch) : MEM_RENDERS);
-		const work = cfg.work === undefined ? undefined : await cfg.work(mod);
 		if (cfg.batch) {
 			mem.memRenders *= cfg.batch;
 			// stats time whole batches; surface the effective per-render throughput.
 			meta.rendersPerSec = stats.opsPerSec * cfg.batch;
 		}
-		results.push({ name: cfg.name, group: cfg.group, stats, meta: { ...meta, ...mem, ...work } });
+		results.push({ name: cfg.name, group: cfg.group, stats, meta: { ...meta, ...mem } });
 	} catch (err) {
 		failures.push(`${cfg.name}: ${err.message}`);
 		console.error(`  ✗ ${err.message}`);
 	}
+}
+
+// Keep observer parsing/imports and instrumentation out of every clean timing
+// and memory phase, including later configs in the same process.
+let htmlObserver;
+try {
+	for (const cfg of selected) {
+		const result = results.find((r) => r.name === cfg.name);
+		if (!result) continue;
+		try {
+			const mod = await loadEntry(cfg.entry);
+			if (cfg.work) Object.assign(result.meta, await cfg.work(mod));
+			if (cfg.htmlWork) {
+				if (!htmlObserver) {
+					// Named factory coverage needs an unminified diagnostic bundle. Keep
+					// the normal production bundle for every timing and memory sample;
+					// the observer still verifies its complete response against that bundle.
+					if (!noBuild) await buildSsr(FIXTURES, path.dirname(HTML_WORK_ENTRY), false);
+					htmlObserver = await createHtmlWorkObserver(HTML_WORK_ENTRY);
+				}
+				const work = await htmlObserver.measure(mod, cfg.htmlWork.render);
+				Object.assign(result.meta, work, { htmlFactoryCallBudget: cfg.htmlWork.maxCalls });
+				if (work.htmlFactoryCalls > cfg.htmlWork.maxCalls) {
+					throw new Error(
+						`expected at most ${cfg.htmlWork.maxCalls} server HTML factory calls, ` +
+							`got ${work.htmlFactoryCalls}`,
+					);
+				}
+			}
+		} catch (err) {
+			failures.push(`${cfg.name}: ${err.message}`);
+			console.error(`  ✗ ${err.message}`);
+		}
+	}
+} finally {
+	htmlObserver?.dispose();
 }
 
 // ── report ────────────────────────────────────────────────────────────────────
@@ -489,6 +544,14 @@ for (const r of results) {
 	const m = r.meta;
 	console.log(
 		`${r.name.padEnd(26)} |${kb(m.bodyBytes)} | ${String(m.hydrationMarkerPairs).padStart(7)} | ${String(m.memRenders).padStart(11)} |${kb(m.rssGrowthBytes).padStart(10)} |${kb(m.heapUsedGrowthBytes).padStart(9)}`,
+	);
+}
+
+for (const r of results) {
+	if (r.meta.htmlFactoryCalls === undefined) continue;
+	console.log(
+		`${r.name}: ${r.meta.htmlFactoryCalls} server HTML factory calls ` +
+			`(budget ${r.meta.htmlFactoryCallBudget}; untimed, complete response unchanged)`,
 	);
 }
 
@@ -528,7 +591,7 @@ if (have('deopt-page/octane-deopt', 'deopt-page/octane-fast')) {
 }
 
 if (failures.length > 0) {
-	console.error(`\n✗ correctness gate failures:\n  - ${failures.join('\n  - ')}`);
+	console.error(`\n✗ benchmark gate failures:\n  - ${failures.join('\n  - ')}`);
 }
 
 // ── BENCH_JSON contract ───────────────────────────────────────────────────────

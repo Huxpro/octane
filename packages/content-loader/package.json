@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/content-loader",
-  "version": "0.0.3",
+  "version": "0.0.49",
   "description": "Octane binding for react-content-loader 7.1.2 (web). Native/React Native is an explicit gap.",
   "license": "MIT",
   "type": "module",
@@ -34,10 +34,10 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --config vitest.config.js --project content-loader",
-    "typecheck": "tsrx-tsc --noEmit"
+    "typecheck": "octane-tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

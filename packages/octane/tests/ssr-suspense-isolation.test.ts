@@ -1,17 +1,14 @@
-import { describe, it, expect } from 'vitest';
-import { compile } from 'octane/compiler';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
+import { describe, it, expect, vi } from 'vitest';
 import * as RT from 'octane/server';
 import { prerender } from 'octane/static';
 
 function evalServer(source: string, file: string): Record<string, any> {
-	let { code } = compile(source, file, { mode: 'server' });
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(RT, {});
+	return loadCompiledFixtureSource(source, {
+		id: file,
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
 
 function deferred<T>() {
@@ -25,6 +22,38 @@ function deferred<T>() {
 }
 
 describe('SSR suspense — resolved values and concurrent render isolation', () => {
+	it('keeps SVG and HTML attribute namespaces through component retries', async () => {
+		const mod = evalServer(
+			`import { use, useId } from 'octane';
+			 export function DynamicHost(p) @{
+				const Tag = p.tag;
+				const id = useId();
+				const value = use(p.promise);
+				<Tag id={id} accentHeight="7">{value as string}</Tag>
+			 }
+			 export function SvgWrapper(p) @{ <DynamicHost tag="custom-shape" promise={p.value} /> }
+			 export function HtmlWrapper(p) @{ <DynamicHost tag="custom-panel" promise={p.value} /> }
+			 export function Page(p) @{
+				<svg>
+					@try { <SvgWrapper value={p.svg} /> } @pending { <text>loading</text> }
+					<foreignObject>
+						@try { <HtmlWrapper value={p.html} /> } @pending { <span>waiting</span> }
+					</foreignObject>
+				</svg>
+			 }`,
+			'foreign-retry.tsrx',
+		);
+		const { html } = await prerender(mod.Page, {
+			svg: Promise.resolve('svg ready'),
+			html: Promise.resolve('html ready'),
+		});
+		expect(html).toMatch(/<custom-shape[^>]*accent-height="7"[^>]*>svg ready<\/custom-shape>/);
+		expect(html).toMatch(/<custom-panel[^>]*accentHeight="7"[^>]*>html ready<\/custom-panel>/);
+		const ids = [...html.matchAll(/<custom-(?:shape|panel)[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(2);
+	});
+
 	// The same component renders both inside and after a Suspense boundary; each
 	// position must retain the promise value supplied by the application.
 	it('does not cross resolved values between a use() inside a boundary and one after it', async () => {
@@ -121,9 +150,9 @@ describe('SSR suspense — resolved values and concurrent render isolation', () 
 				<span class="leaf">{(c + ':' + v) as string}</span>
 			 }
 			 export function App(p) @{
-				<Ctx.Provider value="ctxval">
+				<Ctx value="ctxval">
 					@try { <Leaf promise={p.promise} /> } @pending { <i>l</i> }
-				</Ctx.Provider>
+				</Ctx>
 			 }`,
 			'ctx-boundary.tsrx',
 		);
@@ -131,9 +160,7 @@ describe('SSR suspense — resolved values and concurrent render isolation', () 
 		expect(out.html).toContain('ctxval:DATA');
 	});
 
-	// An error thrown after data resolves belongs to the application's ancestor
-	// boundary and must not reject the whole prerender operation.
-	it('routes a post-resolve error to the ancestor @catch, not out of render()', async () => {
+	it('renders the error arm when a component throws after its data resolves', async () => {
 		const mod = evalServer(
 			`import { use } from 'octane';
 			 export function Boom(p) @{
@@ -155,11 +182,13 @@ describe('SSR suspense — resolved values and concurrent render isolation', () 
 			'discovery-error.tsrx',
 		);
 		const d = deferred<string>();
-		const p = prerender(mod.App, { promise: d.promise });
+		const onError = vi.fn();
+		const p = prerender(mod.App, { promise: d.promise }, { onError });
 		d.resolve('boom');
 		const { html } = await p;
-		expect(html).toContain('class="caught"');
-		expect(html).toContain('exploded: boom');
+		expect(html).toContain('<p class="caught">exploded: boom</p>');
+		expect(html).not.toContain('class="pending"');
 		expect(html).not.toContain('class="ok"');
+		expect(onError).not.toHaveBeenCalled();
 	});
 });

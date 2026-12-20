@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createRoot, flushSync, hydrateRoot } from 'octane';
+import { hasPendingWork } from 'octane/internal/client';
 import {
 	HYDRATE_ID_ATTR,
 	HYDRATE_ID_COUNT_ATTR,
@@ -8,6 +9,7 @@ import {
 } from 'octane/constants';
 import { condition, idle, interaction, load, never } from 'octane/hydration';
 import type { HydrationStrategy } from 'octane/hydration';
+import { compile } from 'octane/compiler';
 import { renderToStaticMarkup, renderToString } from 'octane/server';
 import { prerender } from 'octane/static';
 import { flushEffects } from '../_helpers.js';
@@ -22,6 +24,9 @@ const SPLIT_FIXTURE = 'packages/octane/tests/hydration/_fixtures/deferred-hydrat
 const splitServer = loadServerFixture<typeof splitClient>(SPLIT_FIXTURE);
 const STYLED_FIXTURE = 'packages/octane/tests/hydration/_fixtures/deferred-hydration-styles.tsrx';
 const styledServer = loadServerFixture<typeof styledClient>(STYLED_FIXTURE);
+// A split child loads through Vite's real module graph. On a loaded CI runner
+// that request can take longer than vi.waitFor's 1s default.
+const SPLIT_CHILD_LOAD = { timeout: 4000 };
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 	let resolve!: (value: T) => void;
@@ -242,15 +247,18 @@ describe('deferred hydration', () => {
 			// drain the hydration commit once that real module request completes.
 			await act(() => {});
 			expect(onHydrated).toHaveBeenCalledOnce();
-		});
+		}, SPLIT_CHILD_LOAD);
 
 		expect(container.querySelector('#split-review-action')).toBe(deferredButton);
 		expect(container.querySelector('#split-eager-prefix')).toBe(eagerPrefix);
 		expect(deferredButton.dataset.capturedLabel).toBe('captured:reviews');
 		expect(deferredButton.textContent).toBe('captured:reviews');
-		expect(onEffect).not.toHaveBeenCalled();
-		expect(onActivatedEffect).toHaveBeenCalledOnce();
-		expect(onActivatedEffect).toHaveBeenCalledWith('captured:reviews');
+		// The child hydrates with the captures it was claimed with, as React
+		// hydrates before applying the update, so its mount-only effect runs with
+		// the handler of that first render.
+		expect(onEffect).toHaveBeenCalledOnce();
+		expect(onEffect).toHaveBeenCalledWith('captured:reviews');
+		expect(onActivatedEffect).not.toHaveBeenCalled();
 		expect(onHydrated).toHaveBeenCalledOnce();
 
 		await act(() => deferredButton.click());
@@ -289,13 +297,22 @@ describe('deferred hydration', () => {
 		const serverNote = container.querySelector('.styled-split-note') as HTMLElement;
 		const serverHostClass = serverHost.className;
 		const serverNoteClass = serverNote.className;
-		expect(serverHostClass).toMatch(/\btsrx-[0-9a-z]+\b/);
+		// The block is an item of the section's children list: it stamps the
+		// note beside it, never the section that contains it.
+		expect(serverHostClass).toBe('');
+		// The scope hash is position-derived from authored coordinates on both
+		// sides: the client module (compiled by the plugin) already injected a
+		// sheet under the very hash the server stamped.
+		const serverScope = serverNote.className.match(/\btsrx-[0-9a-z]+\b/)![0];
+		const clientSheet = document.head.querySelector(`style[data-octane="${serverScope}"]`);
+		expect(clientSheet).not.toBeNull();
+		expect(clientSheet!.textContent).toContain(`.styled-split-note.${serverScope}`);
 
 		root = hydrateRoot(container, styledClient.StyledSplitHydration, props);
 		await vi.waitFor(async () => {
 			await act(() => {});
 			expect(onHydrated).toHaveBeenCalledOnce();
-		});
+		}, SPLIT_CHILD_LOAD);
 
 		// Adoption, not mismatch recovery: the server nodes survive with their
 		// server-rendered scope classes, and the split child is live.
@@ -304,6 +321,61 @@ describe('deferred hydration', () => {
 		expect(serverHost.className).toBe(serverHostClass);
 		expect(serverNote.className).toBe(serverNoteClass);
 		expect(container.querySelector('#styled-split-review')).not.toBeNull();
+	});
+
+	it('adopts server DOM when a complete style scope sits inside a split child', async () => {
+		const onHydrated = vi.fn();
+		const props = { when: load(), onHydrated };
+		const { html } = renderToString(styledServer.StyledCompleteSplitHydration, props);
+		container.innerHTML = html;
+		const serverHost = container.querySelector('#styled-complete-split-host') as HTMLElement;
+		const serverNote = container.querySelector('#styled-complete-note') as HTMLElement;
+		const serverReview = container.querySelector('#styled-complete-review') as HTMLElement;
+		const serverNoteClass = serverNote.className;
+		const serverReviewClass = serverReview.className;
+		const serverScope = serverNote.className.match(/\btsrx-[0-9a-z]+\b/)![0];
+		expect(serverNoteClass).toContain(serverScope);
+		expect(serverReviewClass).toContain(serverScope);
+
+		root = hydrateRoot(container, styledClient.StyledCompleteSplitHydration, props);
+		await vi.waitFor(async () => {
+			await act(() => {});
+			expect(onHydrated).toHaveBeenCalledOnce();
+		}, SPLIT_CHILD_LOAD);
+
+		// The sheet lives in the split child, so it appears only after the
+		// child chunk runs — under the same authored-position hash the server
+		// stamped.
+		const clientSheet = document.head.querySelector(`style[data-octane="${serverScope}"]`);
+		expect(clientSheet).not.toBeNull();
+		expect(clientSheet!.textContent).toContain(`.styled-complete-note.${serverScope}`);
+		expect(container.querySelector('#styled-complete-split-host')).toBe(serverHost);
+		expect(container.querySelector('#styled-complete-note')).toBe(serverNote);
+		expect(container.querySelector('#styled-complete-review')).toBe(serverReview);
+		expect(serverNote.className).toBe(serverNoteClass);
+		expect(serverReview.className).toBe(serverReviewClass);
+	});
+
+	it('rejects a style scope that straddles a split boundary', () => {
+		const source = `import { Hydrate } from 'octane';
+export function App(props) @{
+	<div>
+		<style>.x { color: red; }</style>
+		<p class="x">outside</p>
+		<Hydrate when={props.when}>
+			<span class="x">inside</span>
+		</Hydrate>
+	</div>
+}`;
+		let thrown: any = null;
+		try {
+			compile(source, 'split-style.tsrx');
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({ code: 'OCTANE_HYDRATE_SPLIT_STYLE' });
+		expect(thrown.message).toContain('straddle a split Hydrate boundary');
+		expect(thrown.message).toContain('split={false}');
 	});
 
 	it('finishes eager hydration when a never split boundary is the last child', async () => {
@@ -326,7 +398,10 @@ describe('deferred hydration', () => {
 		expect(onEagerClick).toHaveBeenCalledOnce();
 	});
 
-	it('uses fallback only for a later client-only mount that suspends', async () => {
+	it.each([
+		['a batched use()', false],
+		['a custom hook use()', true],
+	])('uses fallback only for a later client-only mount that suspends in %s', async (_, viaHook) => {
 		const value = deferred<string>();
 		const replacement = deferred<string>();
 		const onClick = vi.fn();
@@ -334,6 +409,7 @@ describe('deferred hydration', () => {
 		const when = never();
 		const props = {
 			show: false,
+			viaHook,
 			when,
 			promise: value.promise,
 			onClick,
@@ -388,7 +464,13 @@ describe('deferred hydration', () => {
 	it('uses fallback while loading a default-split boundary first mounted on the client', async () => {
 		const onClick = vi.fn();
 		const onHydrated = vi.fn();
-		const props = { show: false, when: never(), onClick, onHydrated };
+		const props = {
+			show: false,
+			when: never(),
+			message: 'Loading split content',
+			onClick,
+			onHydrated,
+		};
 		root = createRoot(container);
 		flushSync(() => root!.render(splitClient.ClientOnlySplitHydration, props));
 		const host = container.querySelector('#split-client-only-host');
@@ -404,11 +486,21 @@ describe('deferred hydration', () => {
 			'Loading split content',
 		);
 		expect(container.querySelector('#split-client-only-content')).toBeNull();
+		flushSync(() =>
+			root!.render(splitClient.ClientOnlySplitHydration, {
+				...props,
+				show: true,
+				message: 'Still loading',
+			}),
+		);
+		expect(container.querySelector('#split-client-only-fallback')?.textContent).toBe(
+			'Still loading',
+		);
 
 		await act(async () => {
 			await vi.waitFor(() => {
 				expect(container.querySelector('#split-client-only-content')).not.toBeNull();
-			});
+			}, SPLIT_CHILD_LOAD);
 		});
 		const content = container.querySelector('#split-client-only-content') as HTMLButtonElement;
 		expect(container.querySelector('#split-client-only-fallback')).toBeNull();
@@ -416,6 +508,68 @@ describe('deferred hydration', () => {
 
 		await act(() => content.click());
 		expect(onClick).toHaveBeenCalledOnce();
+	});
+
+	it('keeps the sibling visible and reveals only the current split children with their latest captures and context', async () => {
+		const onHydrated = vi.fn();
+		const props = {
+			when: load(),
+			ids: ['keep', 'remove'],
+			label: 'first',
+			locale: 'en',
+			onHydrated,
+		};
+		root = createRoot(container);
+		flushSync(() => root!.render(splitClient.PendingSplitList, props));
+		const sibling = container.querySelector('span');
+		expect(container.textContent).toBe('first');
+
+		// Stay in one turn so both updates commit before the split import settles.
+		flushSync(() => root!.render(splitClient.PendingSplitList, { ...props, label: 'second' }));
+		flushSync(() =>
+			root!.render(splitClient.PendingSplitList, {
+				...props,
+				ids: ['keep'],
+				label: 'last',
+				locale: 'fr',
+			}),
+		);
+		expect(container.querySelector('span')).toBe(sibling);
+		expect(container.textContent).toBe('last');
+		expect(onHydrated).not.toHaveBeenCalled();
+
+		await vi.waitFor(async () => {
+			await act(() => {});
+			expect(container.querySelector('output')?.textContent).toBe('last/fr');
+			expect(onHydrated.mock.calls).toEqual([['keep']]);
+		}, SPLIT_CHILD_LOAD);
+		expect(container.querySelector('span')).toBe(sibling);
+		expect(container.querySelectorAll('output')).toHaveLength(1);
+	});
+
+	it('reveals a previously suspended sibling before the split child loads', async () => {
+		const wait = deferred<void>();
+		const props = {
+			when: load(),
+			ids: ['keep'],
+			label: 'first',
+			locale: 'en',
+			onHydrated: vi.fn(),
+		};
+		root = createRoot(container);
+		flushSync(() => root!.render(splitClient.PendingSplitList, props));
+		expect(container.textContent).toBe('first');
+		flushSync(() => root!.render(splitClient.PendingSplitList, { ...props, wait: wait.promise }));
+		expect(container.querySelector('p')?.textContent).toBe('Outer fallback');
+		flushSync(() => root!.render(splitClient.PendingSplitList, { ...props, label: 'latest' }));
+		expect(container.querySelector('p')).toBeNull();
+		expect(container.textContent).toBe('latest');
+		await vi.waitFor(async () => {
+			await act(() => {});
+			expect(container.querySelector('output')?.textContent).toBe('latest/en');
+			expect(props.onHydrated).toHaveBeenCalledOnce();
+		}, SPLIT_CHILD_LOAD);
+		await act(() => wait.resolve());
 	});
 
 	it('hydrates repeated instances of one split boundary with instance-local captures', async () => {
@@ -446,7 +600,7 @@ describe('deferred hydration', () => {
 		await vi.waitFor(async () => {
 			await act(() => {});
 			expect(onHydrated).toHaveBeenCalledTimes(2);
-		});
+		}, SPLIT_CHILD_LOAD);
 
 		const hydratedButtons = Array.from(
 			container.querySelectorAll('.repeated-split-action'),
@@ -592,6 +746,91 @@ describe('deferred hydration', () => {
 		expect(onInnerHydrated).toHaveBeenCalledOnce();
 		expect(onTargetClick).toHaveBeenCalledOnce();
 		expect(order).toEqual(['outer hydrated', 'inner hydrated', 'target click']);
+	});
+
+	it('replays a captured click before a live click that arrives before the replay', async () => {
+		// One real frame between the hydration commit and its post-paint replay.
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+			setTimeout(() => callback(performance.now()), 16),
+		);
+		try {
+			const choices: Array<[string, number]> = [];
+			const props = {
+				when: interaction({ events: 'click' }),
+				onChoose: (option: string, timeStamp: number) => choices.push([option, timeStamp]),
+			};
+			container.innerHTML = renderToString(server.ReplayOrderHydration, props).html;
+			const optionA = container.querySelector('#option-a') as HTMLButtonElement;
+			const optionB = container.querySelector('#option-b') as HTMLButtonElement;
+			const output = container.querySelector('output')!;
+			const click = (target: HTMLElement, timeStamp: number) => {
+				const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+				Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+				target.dispatchEvent(event);
+			};
+
+			root = hydrateRoot(container, client.ReplayOrderHydration, props);
+			await vi.waitFor(() => expect(hasPendingWork()).toBe(false));
+			click(optionA, 10);
+			// The activation render commits in a microtask; its replay waits for paint.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(container.querySelector('#option-a')).toBe(optionA);
+			expect(choices).toEqual([]);
+			click(optionB, 20);
+			await vi.waitFor(() => expect(hasPendingWork()).toBe(false));
+
+			expect(choices).toEqual([
+				['A', 10],
+				['B', 20],
+			]);
+			expect(output.textContent).toBe('B');
+			// Once the replay drains, later clicks reach the hydrated handlers directly.
+			click(optionA, 30);
+			expect(choices.at(-1)).toEqual(['A', 30]);
+			await vi.waitFor(() => expect(output.textContent).toBe('A'));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('keeps a live nested-boundary event behind the parent replay that targets it', async () => {
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+			setTimeout(() => callback(performance.now()), 16),
+		);
+		try {
+			const received: Array<[string, number]> = [];
+			const record = (event: Event) => received.push([event.type, event.timeStamp]);
+			const props = {
+				outerWhen: interaction({ events: 'click' }),
+				// Only the nested boundary captures keydown.
+				innerWhen: interaction({ events: ['click', 'keydown'] }),
+				onTargetClick: record,
+				onTargetKeyDown: record,
+			};
+			container.innerHTML = renderToString(server.NestedInteractionHydration, props).html;
+			const target = container.querySelector('#interaction-target') as HTMLButtonElement;
+			const dispatch = (event: Event, timeStamp: number) => {
+				Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+				target.dispatchEvent(event);
+			};
+
+			root = hydrateRoot(container, client.NestedInteractionHydration, props);
+			await vi.waitFor(() => expect(hasPendingWork()).toBe(false));
+			// Parent-first: the outer boundary captures this click and owes it to the inner one.
+			dispatch(new MouseEvent('click', { bubbles: true, cancelable: true }), 10);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			dispatch(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a' }), 20);
+			await vi.waitFor(() => expect(received).toHaveLength(2));
+			await vi.waitFor(() => expect(hasPendingWork()).toBe(false));
+
+			expect(received).toEqual([
+				['click', 10],
+				['keydown', 20],
+			]);
+			expect(container.querySelector('#interaction-target')).toBe(target);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('runs setup and cleanup for a custom interaction strategy', async () => {

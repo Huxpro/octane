@@ -11,10 +11,7 @@
     "integrity": "sha256:92d1d53c119f0e0e6049effd0bba0e94d83508e3a7c7fd8d406e19fe16c49ca5",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "insufficient"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "insufficient" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/tiptap/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -176,7 +173,7 @@
         {
           "path": "packages/tiptap/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "375525946b5dd778b68cf738d736ed227e4872884dba8b115f80a9889dff3bcd",
+          "sha256": "eb7a2a7514ce442d652e6fb9331c8ca20dfa291dd577688857ed2d6a434b8b93",
           "cases": [
             {
               "id": "differential:tiptap-editor",
@@ -213,17 +210,17 @@
         {
           "path": "packages/tiptap/tests/_fixtures/custom-views-parity.tsrx",
           "role": "support",
-          "sha256": "2150de75b00deb207f1ac8270818c39852c4ba5ba1c10cc2cc87ec6cb496fde5"
+          "sha256": "b4d8c01764f59884fe1d0e8401d572f987536568656693c5627d1d3f443a29d3"
         },
         {
           "path": "packages/tiptap/tests/_fixtures/custom-views-as-prop-parity.tsrx",
           "role": "support",
-          "sha256": "5be071a5b39421959ed575061639931631e39f5e8e08057e03ac02c7d5f06796"
+          "sha256": "7627a321e3d58742f01d8706ecfe33c70cebba3e5f5d57f700ff5c386e17eb20"
         },
         {
           "path": "packages/tiptap/tests/differential/mark-view-portal-cleanup.test.ts",
           "role": "test",
-          "sha256": "0ad96a5bdcef793e3b5800b69d196b0b3464030a34ee33e8c8ce5b063003fc34",
+          "sha256": "dde70ff31d1c6fbd4b97b2d23499e0405042f9310d3605dfc3e2963902fab8fe",
           "cases": [
             {
               "id": "differential:tiptap-mark-view-portal-cleanup",
@@ -278,7 +275,7 @@
         {
           "path": "packages/tiptap/typetests/assertions.md",
           "role": "support",
-          "sha256": "71ef34610923b32f20691c2eb1a1afeba9c3e7d78c712f2d27cc9a53774c3328"
+          "sha256": "5419fbacacf3fa0afa4e8d57072bbff77eafccf7484f553f6bdb413d3cd8bc9a"
         }
       ]
     },
@@ -316,7 +313,7 @@
         {
           "path": "packages/tiptap/typetests/adapted/tsconfig.json",
           "role": "support",
-          "sha256": "85342f8f26ac24e2ac20a4f02687b4d82db76a7796c8395a2aa4d6933a398ecd"
+          "sha256": "beaabe87105bd9ab2a564016e3a27094fbfb70d83faee0ce829d8800a696b672"
         },
         {
           "path": "packages/tiptap/audit/type-parity.json",
@@ -326,7 +323,7 @@
         {
           "path": "packages/tiptap/typetests/assertions.md",
           "role": "support",
-          "sha256": "71ef34610923b32f20691c2eb1a1afeba9c3e7d78c712f2d27cc9a53774c3328"
+          "sha256": "5419fbacacf3fa0afa4e8d57072bbff77eafccf7484f553f6bdb413d3cd8bc9a"
         }
       ]
     }

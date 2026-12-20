@@ -1,0 +1,157 @@
+{
+  "$schema": "../example.schema.json",
+  "schemaVersion": 1,
+  "id": "shelf",
+  "title": "Shelf",
+  "summary": "One set of octane/data contracts served through one module server function, built with Vite or Rspack: server-rendered Octane and React pages that hydrate from the server's data, and an Octane page hosting a React island that shares its store.",
+  "status": "experimental",
+  "host": "mixed",
+  "renderModes": ["client", "ssr", "hydration"],
+  "dialects": ["tsrx", "tsx"],
+  "bindings": [],
+  "octaneFeatures": [
+    "data-contracts",
+    "forms",
+    "hydration",
+    "module-server",
+    "optimistic-updates",
+    "persistent-cache",
+    "react-compat",
+    "ssr",
+    "suspense",
+    "tsrx-control-flow"
+  ],
+  "commands": {
+    "build": ["build"],
+    "typecheck": "typecheck",
+    "e2e": "test:e2e"
+  },
+  "journeys": [
+    {
+      "id": "server-render-hydration",
+      "title": "Arrive server-rendered, readable without JavaScript, and hydrate from the server's data without loading it again",
+      "kind": "ssr-hydration",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "single-round-trip-edit",
+      "title": "Show an edit before its reply, then settle it with the affected reads returned in the same response",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "create-remove-refuse",
+      "title": "Add and remove books by ID, and roll back a refused add",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "native-forms",
+      "title": "Add, refuse and remove books with JavaScript off, then hydrate a refused submission and submit it through the store",
+      "kind": "ssr-hydration",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "lost-reply-lookup",
+      "title": "Settle a write whose reply was lost by looking up its receipt, without resending it",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "offline-lookup-rollback",
+      "title": "Keep an offline edit until a lookup shows it never arrived, then roll it back",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "account-isolation",
+      "title": "Give each account its own store and keep the other account's data out",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-store-across-renderers",
+      "title": "Show one edit and one rollback in an Octane page and its React island",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "encrypted-cache-reload",
+      "title": "Start the lists from the encrypted cache after a reload, without loading them, and keep titles unreadable at rest",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "durable-write-reload",
+      "title": "Show a write left unsettled by a reload again, and settle it by its receipt without sending it twice",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-owner-across-tabs",
+      "title": "Share one data worker between two tabs, on the mixed page and on the React page: send each read once, and show one tab's uncertain edit and its rollback in both",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-owner-account-fencing",
+      "title": "Sign every shared tab of an account out when another account signs in, including a tab that was frozen",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-owner-crash-recovery",
+      "title": "Reconnect every shared tab to a new data worker after the worker crashes, settle the write it had in flight by its receipt, and keep saving",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "dedicated-owner-fallback",
+      "title": "Run the data worker as the tab's own dedicated Worker where SharedWorker is missing, on the mixed page and on the Octane page: the worker makes the tab's requests, and an edit is saved",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-owner-faults",
+      "title": "Apply the fault switches in the data worker, on the Octane and React pages: a lost reply and an offline edit settle by lookup, the switches show what the worker confirmed in every tab, every tab lists the worker's requests, and a lost reply is used once for the account even when each tab runs its own dedicated worker",
+      "kind": "resilience",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    },
+    {
+      "id": "shared-owner-cache",
+      "title": "Start a reloaded shared tab from the data worker's encrypted cache, without loading its lists",
+      "kind": "golden",
+      "spec": "e2e/shelf.spec.ts",
+      "critical": true
+    }
+  ],
+  "faultScenarios": [
+    {
+      "id": "lost-reply",
+      "description": "Lose the next reply delivers a write and discards its reply, so the edit stays visible as uncertain until a receipt lookup confirms it."
+    },
+    {
+      "id": "offline",
+      "description": "Offline fails requests before they are sent; a later lookup shows the write never arrived and removes its edit."
+    },
+    {
+      "id": "duplicate-title",
+      "description": "Adding a title already on the shelf is refused by the server and the optimistic row is removed."
+    }
+  ]
+}

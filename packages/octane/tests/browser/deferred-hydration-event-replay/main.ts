@@ -1,5 +1,9 @@
-import { flushSync, hydrateRoot } from '../../../src/index.js';
-import { initializeHydrationEventCapture, interaction } from '../../../src/hydration/index.js';
+import { act, flushSync, hydrateRoot } from '../../../src/index.js';
+import {
+	condition,
+	initializeHydrationEventCapture,
+	interaction,
+} from '../../../src/hydration/index.js';
 import {
 	createHydrationInteractionEvent,
 	HYDRATION_INTERACTION_EVENT_CASES,
@@ -7,8 +11,12 @@ import {
 	observeHydrationReplays,
 	type HydrationReplayRecord,
 } from '../../hydration/_hydration-interaction-event-matrix.js';
-import { DeferredHydrationEventReplay } from '../../hydration/_fixtures/deferred-hydration-event-replay.tsrx';
+import {
+	DeferredHydrationEventReplay,
+	DeferredHydrationPressLifecycle,
+} from '../../hydration/_fixtures/deferred-hydration-event-replay.tsrx';
 import { ActivationSuspendingEditorHydration } from '../../hydration/_fixtures/deferred-hydration-contract.tsrx';
+import { NestedInteractionHydration } from '../../hydration/_fixtures/deferred-hydration.tsrx';
 
 type OriginalEventOutcome = {
 	type: string;
@@ -28,6 +36,7 @@ type BrowserEditorEvent = {
 	type: string;
 	constructorName: string;
 	isTrusted: boolean;
+	timeStamp: number;
 	data: string | null;
 	inputType: string | null;
 	isComposing: boolean | null;
@@ -45,12 +54,132 @@ type BrowserEditorState = {
 	handledEvents: BrowserEditorEvent[];
 };
 
+type BrowserPressEvent = {
+	type: string;
+	targetId: string | null;
+	isTrusted: boolean;
+	defaultPrevented: boolean;
+	pointerId: number;
+	pointerType: string;
+	clientX: number;
+	clientY: number;
+};
+
+type BrowserPressState = {
+	onHydratedCount: number;
+	originals: BrowserPressEvent[];
+	propagated: string[];
+	replays: BrowserPressEvent[];
+	scrollY: number;
+};
+
+type BrowserNestedState = {
+	order: string[];
+	targetSame: boolean;
+	text: string | null;
+};
+
+let nestedMount:
+	| {
+			state(): BrowserNestedState;
+			dispatchTextClick(): void;
+			unmount(): Promise<boolean>;
+	  }
+	| undefined;
+
+const nestedHarness = {
+	async mount({ html, foreign, shadow }: { html: string; foreign: boolean; shadow: boolean }) {
+		await this.unmount();
+		let frame: HTMLIFrameElement | undefined;
+		if (foreign) {
+			frame = document.createElement('iframe');
+			frame.id = 'nested-hydration-frame';
+			document.body.prepend(frame);
+		}
+		const ownerDocument = frame?.contentDocument ?? document;
+		const host = ownerDocument.createElement('div');
+		host.id = 'nested-hydration-host';
+		ownerDocument.body.prepend(host);
+		const container = shadow ? host.attachShadow({ mode: 'open' }) : host;
+		container.innerHTML = html;
+		const target = container.querySelector('#interaction-target')!;
+		const order: string[] = [];
+		// The runtime and component stay in the parent window, including for iframe roots.
+		const root = hydrateRoot(container, NestedInteractionHydration, {
+			outerWhen: condition(false),
+			innerWhen: interaction({ events: 'click' }),
+			onOuterHydrated: () => order.push('outer hydrated'),
+			onInnerHydrated: () => order.push('inner hydrated'),
+			onTargetClick: () => order.push('target click'),
+		});
+		nestedMount = {
+			state() {
+				return {
+					order: order.slice(),
+					targetSame: container.querySelector('#interaction-target') === target,
+					text: target.textContent,
+				};
+			},
+			dispatchTextClick() {
+				const text = target.firstChild;
+				if (text?.nodeType !== 3) throw new Error('Expected the original button text node');
+				text.dispatchEvent(
+					new ownerDocument.defaultView!.MouseEvent('click', {
+						bubbles: true,
+						cancelable: true,
+						composed: true,
+					}),
+				);
+			},
+			async unmount() {
+				await act(() => root.unmount());
+				const removed =
+					!target.isConnected && container.querySelector('#interaction-target') === null;
+				host.remove();
+				frame?.remove();
+				return removed;
+			},
+		};
+		return this.settle();
+	},
+	async settle() {
+		await act(() => {});
+		return nestedMount!.state();
+	},
+	dispatchTextClick() {
+		nestedMount!.dispatchTextClick();
+	},
+	async unmount() {
+		const mounted = nestedMount;
+		nestedMount = undefined;
+		return mounted ? mounted.unmount() : true;
+	},
+};
+window.__deferredHydrationNested = nestedHarness;
+
+const PRESS_EVENTS = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const;
+
+function pressEvent(event: Event): BrowserPressEvent {
+	const pointer = event as PointerEvent;
+	return {
+		type: pointer.type,
+		targetId: (pointer.target as Element | null)?.id ?? null,
+		isTrusted: pointer.isTrusted,
+		defaultPrevented: pointer.defaultPrevented,
+		pointerId: pointer.pointerId,
+		pointerType: pointer.pointerType,
+		clientX: Math.round(pointer.clientX),
+		clientY: Math.round(pointer.clientY),
+	};
+}
+
 function editorEvent(event: Event): BrowserEditorEvent {
 	const input = event as InputEvent;
 	return {
 		type: event.type,
 		constructorName: event.constructor.name,
 		isTrusted: event.isTrusted,
+		timeStamp: event.timeStamp,
 		data: typeof input.data === 'string' ? input.data : null,
 		inputType: typeof input.inputType === 'string' ? input.inputType : null,
 		isComposing: typeof input.isComposing === 'boolean' ? input.isComposing : null,
@@ -87,6 +216,31 @@ for (const eventName of [
 		},
 		true,
 	);
+}
+
+// The press boundary stays without a client root until a test hydrates it, so
+// trusted input exercises the capture installed before hydrateRoot(). Window
+// capture sees each trusted original before Octane's document capture does;
+// the document bubble listener sees only the originals capture left alone.
+const pressContainer = document.querySelector('#press-root')!;
+const pressOriginals: Event[] = [];
+const pressPropagated: string[] = [];
+const pressReplays: BrowserPressEvent[] = [];
+for (const eventName of PRESS_EVENTS) {
+	window.addEventListener(
+		eventName,
+		(event) => {
+			if (event.isTrusted && pressContainer.contains(event.target as Node)) {
+				pressOriginals.push(event);
+			}
+		},
+		true,
+	);
+	document.addEventListener(eventName, (event) => {
+		if (event.isTrusted && pressContainer.contains(event.target as Node)) {
+			pressPropagated.push(event.type);
+		}
+	});
 }
 
 initializeHydrationEventCapture(document);
@@ -154,6 +308,39 @@ if (editorMode !== null) {
 	};
 }
 
+let pressRoot: ReturnType<typeof hydrateRoot> | undefined;
+let onPressHydratedCount = 0;
+window.__deferredHydrationPress = {
+	hydrate() {
+		pressRoot = hydrateRoot(pressContainer, DeferredHydrationPressLifecycle, {
+			when: interaction({ events: PRESS_EVENTS }),
+			onHydrated() {
+				onPressHydratedCount++;
+				for (const target of pressContainer.querySelectorAll('button')) {
+					for (const eventName of PRESS_EVENTS) {
+						target.addEventListener(eventName, (event) => {
+							pressReplays.push(pressEvent(event));
+						});
+					}
+				}
+			},
+		});
+		flushSync(() => {});
+	},
+	state() {
+		return {
+			onHydratedCount: onPressHydratedCount,
+			originals: pressOriginals.map(pressEvent),
+			propagated: pressPropagated.slice(),
+			replays: pressReplays.map((event) => ({ ...event })),
+			scrollY: Math.round(window.scrollY),
+		};
+	},
+	unmount() {
+		pressRoot?.unmount();
+	},
+};
+
 function state(): BrowserReplayState {
 	return {
 		hash: location.hash,
@@ -174,6 +361,7 @@ window.__deferredHydrationEventReplay = {
 
 declare global {
 	interface Window {
+		__deferredHydrationNested: typeof nestedHarness;
 		__deferredHydrationEventReplay: {
 			state(): BrowserReplayState;
 			unmount(): void;
@@ -181,6 +369,11 @@ declare global {
 		__deferredHydrationEditor?: {
 			resolve(): void;
 			state(): BrowserEditorState;
+			unmount(): void;
+		};
+		__deferredHydrationPress: {
+			hydrate(): void;
+			state(): BrowserPressState;
 			unmount(): void;
 		};
 	}

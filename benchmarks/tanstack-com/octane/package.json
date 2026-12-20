@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "build": "vite build",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json",
+    "typecheck": "octane-tsc -p tsconfig.json",
     "start": "node .output/server/index.mjs"
   },
   "dependencies": {
@@ -17,9 +17,8 @@
     "@octanejs/lucide": "workspace:*",
     "@octanejs/radix": "workspace:*",
     "@octanejs/sonner": "workspace:*",
-    "@octanejs/tanstack-hotkeys": "workspace:*",
-    "@octanejs/tanstack-pacer": "workspace:*",
-    "@octanejs/tanstack-store": "workspace:*",
+    "@tanstack/octane-hotkeys": "^0.3.0",
+    "@tanstack/octane-pacer": "^0.3.0",
     "@octanejs/zustand": "workspace:*",
     "octane": "workspace:*",
     "@octanejs/tanstack-router-ssr-query": "workspace:*",

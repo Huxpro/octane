@@ -1,10 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as ServerRuntime from 'octane/server';
 
-import { flushSync, hydrateRoot, type ComponentBody } from '../src/index.js';
-import { act, mount } from './_helpers.js';
+import {
+	Children,
+	cloneElement,
+	createElement,
+	flushSync,
+	hydrateRoot,
+	type ComponentBody,
+	type ElementDescriptor,
+} from '../src/index.js';
+import { createScopedElement, createScopedValue } from '../src/internal/client.js';
+import { act, collectGarbage, mount } from './_helpers.js';
 import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 import * as tsx from './_fixtures/scoped-jsx-values.tsx';
+import {
+	DisclosureOwner,
+	disclosureLabels,
+	type DisclosureControls,
+	type DisclosureOwnerProps,
+} from './_fixtures/scoped-jsx-retention.tsx';
+import { NativeDisclosureOwner } from './_fixtures/scoped-jsx-retention-native.tsx';
 
 const tsrxSource = String.raw`
 import {
@@ -83,20 +99,36 @@ function InspectContextAttribute(props: { child: OctaneNode }) @{
 	</section>
 }
 
+function InspectDeferredChild(props: { child: OctaneNode; name: string }) @{
+	const child = Children.only(props.child) as ElementDescriptor;
+	<section
+		data-inspected-child={props.name}
+		data-prop-keys={Object.keys(child.props).join(',')}
+		data-observed-child={String(child.props.children)}
+	>
+		{child}
+	</section>
+}
+
+function DefaultChildren(props: { children?: OctaneNode; sequence?: string }) @{
+	<strong data-default-child="yes" data-seq={props.sequence}>{props.children}</strong>
+}
+(DefaultChildren as any).defaultProps = { children: 'default' };
+
 function InspectChildrenThenProvide(props: { child: OctaneNode }) @{
 	const child = Children.only(props.child) as ElementDescriptor;
 	const inspected = String(child.props.children);
-	<ValueContext.Provider value={inspected === 'outer' ? 'inner' : 'unexpected'}>
+	<ValueContext value={inspected === 'outer' ? 'inner' : 'unexpected'}>
 		{child}
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 function InspectRecordThenProvide(props: { child: OctaneNode }) @{
 	const child = Children.only(props.child) as ElementDescriptor;
 	const inspected = String(child.props['data-value']);
-	<ValueContext.Provider value={inspected === 'outer' ? 'inner' : 'unexpected'}>
+	<ValueContext value={inspected === 'outer' ? 'inner' : 'unexpected'}>
 		{child}
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 function InnerFragmentComponent() @{
@@ -132,64 +164,98 @@ const throwingGetter = {
 };
 
 export function DirectContext() @{
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="direct">{use(ValueContext) as string}</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function DirectGetterAttributeContext() @{
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="direct-attribute" data-value={getterValue.current}>
 			attribute
 		</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function DirectSpreadAttributeContext() @{
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="direct-spread-attribute" {...contextualAttributes}>
 			attribute
 		</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function DirectDynamicComponentContext() @{
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<contextualFragmentComponent.current />
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function RootHostAttributeContext() @{
 	const content = <span data-context="root-host-attribute" data-value={getterValue.current}>
 		attribute
 	</span>;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function RootSpreadAttributeContext() @{
 	const content = <span data-context="root-spread-attribute" {...contextualAttributes}>
 		attribute
 	</span>;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function RootComponentAttributeContext() @{
 	const content = <ContextAttributeComponent value={getterValue.current} />;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function RootDynamicComponentContext() @{
 	const content = <contextualFragmentComponent.current />;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function RootInspectedAttributeContext() @{
 	const content = <span data-context="root-inspected-attribute" data-value={getterValue.current}>
 		attribute
 	</span>;
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<InspectContextAttribute child={content} />
-	</ValueContext.Provider>
+	</ValueContext>
+}
+
+export function IndependentDeferredChildren(props: { first: string; second: string; value: string }) @{
+	const first = <span data-sibling="first" data-order="one">{(props.first + ':' + getterValue.current) as string}</span>;
+	const second = <span data-sibling="second" data-order="two">{(props.second + ':' + getterValue.current) as string}</span>;
+	const flattened = Children.toArray(first)[0];
+	const mapped = Children.map(second, (child) =>
+		cloneElement(child as ElementDescriptor, { key: 'replacement', 'data-copy': 'yes' }),
+	)![0];
+	<ValueContext value={props.value}>
+		<div data-outlet="independent-children">
+			<InspectDeferredChild child={flattened} name="first" />
+			<InspectDeferredChild child={mapped} name="second" />
+		</div>
+	</ValueContext>
+}
+
+export function DeferredChildrenSources(props: { value: string }) @{
+	const spread = {
+		get children() {
+			return 'spread';
+		},
+		'data-seq': 'spread',
+	};
+	const fromSpread = <span {...spread}>{getterValue.current as string}</span>;
+	const fromDefaults = <DefaultChildren>{getterValue.current as string}</DefaultChildren>;
+	const defaultOnly = <DefaultChildren sequence={getterValue.current} />;
+	<ValueContext value={props.value}>
+		<div data-outlet="children-sources">
+			<InspectDeferredChild child={fromSpread} name="spread" />
+			<InspectDeferredChild child={fromDefaults} name="defaults" />
+			<InspectDeferredChild child={defaultOnly} name="default-only" />
+		</div>
+	</ValueContext>
 }
 
 export function InspectedChildrenProviderContext() @{
@@ -207,18 +273,18 @@ export function InspectedRecordProviderContext() @{
 }
 
 export function VariableContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="variable">{use(ValueContext) as string}</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section data-outlet="variable">{content}</section>
 }
 
 export function PropContext() @{
 	<Slot
 		content={
-			<ValueContext.Provider value="inner">
+			<ValueContext value="inner">
 				<span data-context="prop">{use(ValueContext) as string}</span>
-			</ValueContext.Provider>
+			</ValueContext>
 		}
 	/>
 }
@@ -226,61 +292,61 @@ export function PropContext() @{
 export function NestedContext() @{
 	const nested = {
 		items: [
-			<ValueContext.Provider value="inner">
+			<ValueContext value="inner">
 				<span data-context="nested">{use(ValueContext) as string}</span>
-			</ValueContext.Provider>,
+			</ValueContext>,
 		],
 	};
 	<section data-outlet="nested">{nested.items[0]}</section>
 }
 
 export function GetterContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="getter">{getterValue.current as string}</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function FragmentContext() @{
 	const content = <>{use(ValueContext) as string}</>;
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="fragment">{content}</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function FragmentGetterContext() @{
 	const content = <>{getterValue.current as string}</>;
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="fragment-getter">{content}</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function NestedFragmentContext() @{
 	const content = <><>{getterValue.current as string}</></>;
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="fragment-nested">{content}</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function FragmentPropContext() @{
 	const content = <Slot content={<>{getterValue.current as string}</>} />;
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<section data-context="fragment-prop">{content}</section>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function FragmentArrayContext() @{
 	const content = [<>{getterValue.current as string}</>];
-	<ValueContext.Provider value="inner">
+	<ValueContext value="inner">
 		<span data-context="fragment-array">{content[0]}</span>
-	</ValueContext.Provider>
+	</ValueContext>
 }
 
 export function FragmentNestedExpressionContext() @{
 	const content = <>
 		<strong data-context="fragment-nested-expression">{getterValue.current as string}</strong>
 	</>;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function FragmentNestedAttributeContext() @{
@@ -289,67 +355,67 @@ export function FragmentNestedAttributeContext() @{
 			attribute
 		</strong>
 	</>;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function FragmentDynamicComponentContext() @{
 	const content = <><contextualFragmentComponent.current /></>;
-	<ValueContext.Provider value="inner">{content}</ValueContext.Provider>
+	<ValueContext value="inner">{content}</ValueContext>
 }
 
 export function ProxyContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="proxy">{proxyValue.current as string}</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function CoercionContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="coercion">{('' + coercibleValue) as string}</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function IterableContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="iterable">{[...iterableValue]}</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function OptionalComputedKeyContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="optional-key">
 			{valuesByContext?.[computedKey as unknown as string] as string}
 		</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function GetterAttributeContext() @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<span data-context="attribute" data-value={getterValue.current}>attribute</span>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
 export function MappedContext() @{
 	const content = <span data-context="mapped">{getterValue.current as string}</span>;
 	const mapped = Children.map(content, (child) => child);
-	<ValueContext.Provider value="inner">{mapped}</ValueContext.Provider>
+	<ValueContext value="inner">{mapped}</ValueContext>
 }
 
 export function FlattenedContext() @{
 	const content = <span data-context="flattened">{getterValue.current as string}</span>;
 	const flattened = Children.toArray(content);
-	<ValueContext.Provider value="inner">{flattened}</ValueContext.Provider>
+	<ValueContext value="inner">{flattened}</ValueContext>
 }
 
 export function ClonedContext() @{
 	const content = <span data-context="cloned">{getterValue.current as string}</span>;
 	const cloned = cloneElement(content as ElementDescriptor, { 'data-cloned': 'yes' });
-	<ValueContext.Provider value="inner">{cloned}</ValueContext.Provider>
+	<ValueContext value="inner">{cloned}</ValueContext>
 }
 
 export function MappedClonedContext() @{
@@ -357,7 +423,7 @@ export function MappedClonedContext() @{
 	const mapped = Children.map(content, (child) =>
 		cloneElement(child as ElementDescriptor, { 'data-cloned': 'yes' }),
 	);
-	<ValueContext.Provider value="inner">{mapped}</ValueContext.Provider>
+	<ValueContext value="inner">{mapped}</ValueContext>
 }
 
 export function ConfigReplacedScopedChild() @{
@@ -386,8 +452,8 @@ export function UndefinedReplacedScopedChild() @{
 
 export function SharedDescriptorProviders(props: { first: string; second: string }) @{
 	<section data-outlet="shared">
-		<ValueContext.Provider value={props.first}>{sharedContextChild}</ValueContext.Provider>
-		<ValueContext.Provider value={props.second}>{sharedContextChild}</ValueContext.Provider>
+		<ValueContext value={props.first}>{sharedContextChild}</ValueContext>
+		<ValueContext value={props.second}>{sharedContextChild}</ValueContext>
 	</section>
 }
 
@@ -396,13 +462,13 @@ export function SharedRootAttributeProviders(props: { first: string; second: str
 		{getterValue.current as string}
 	</span>;
 	<section data-outlet="shared-root">
-		<ValueContext.Provider value={props.first}>{content}</ValueContext.Provider>
-		<ValueContext.Provider value={props.second}>{content}</ValueContext.Provider>
+		<ValueContext value={props.first}>{content}</ValueContext>
+		<ValueContext value={props.second}>{content}</ValueContext>
 	</section>
 }
 
 export function DirectiveContext(props: { visible: boolean }) @{
-	const content = <ValueContext.Provider value="inner">
+	const content = <ValueContext value="inner">
 		<div data-outlet="directive">
 			@if (props.visible) {
 				<span data-context="directive">{use(ValueContext) as string}</span>
@@ -410,7 +476,7 @@ export function DirectiveContext(props: { visible: boolean }) @{
 				<span data-context="directive">hidden</span>
 			}
 		</div>
-	</ValueContext.Provider>;
+	</ValueContext>;
 	<section>{content}</section>
 }
 
@@ -580,6 +646,117 @@ export function InspectableExpressionValue() @{
 export function DirectCreateElementValue() @{
 	const content = createElement('span', { 'data-ordinary': 'create-element' }, 'direct');
 	<InspectChild child={content} />
+}
+
+let activeScope: string | null = null;
+
+function readActiveScope(): string {
+	if (activeScope === null) throw new Error('No active scope');
+	return activeScope;
+}
+
+export function runInScope<T>(scope: string, run: () => T): T {
+	const previous = activeScope;
+	activeScope = scope;
+	try {
+		return run();
+	} finally {
+		activeScope = previous;
+	}
+}
+
+class ScopedDecorator {
+	getLabel(): string {
+		return readActiveScope();
+	}
+
+	decorateInline() {
+		return <span data-scope="inline">{this.getLabel() as string}</span>;
+	}
+
+	decorateLocal() {
+		const label = this.getLabel();
+		return <span data-scope="local">{label as string}</span>;
+	}
+
+	decorateCreateElement() {
+		return createElement('span', { 'data-scope': 'create-element' }, this.getLabel());
+	}
+}
+
+export const scopedDecorator = new ScopedDecorator();
+
+export function ScopeOutlet(props: { content: OctaneNode }) @{
+	<section data-outlet="scope">{props.content}</section>
+}
+
+function CounterChild({ i }: { i: number }) {
+	return <b>{String(i)}</b>;
+}
+
+export function MappedCounterValues() {
+	let n = -1;
+	return (
+		<ul>
+			{['a', 'b', 'c'].map((x) => {
+				n++;
+				return (
+					<li key={x} data-snapshot="mapped">
+						<CounterChild i={n} />
+						<em data-value={String(n)}>{String(n)}</em>
+					</li>
+				);
+			})}
+		</ul>
+	);
+}
+
+export function LoopPushedValues({ count }: { count: number }) @{
+	const rows = [];
+	let label = '';
+	for (let i = 0; i < 3; i++) {
+		label = 'row ' + i;
+		rows.push(
+			<li key={i} data-snapshot="loop" data-value={label}>
+				<CounterChild i={count} />
+				{label as string}
+			</li>,
+		);
+		count--;
+	}
+	<ol>{rows}</ol>
+}
+
+export function SnapshotWithinProvider() @{
+	let label = 'created';
+	const content = <ValueContext value="inner">
+		<span data-snapshot="provider" data-value={label}>{getterValue.current as string}</span>
+	</ValueContext>;
+	label = 'reassigned';
+	<section>{content}</section>
+}
+
+export function WrappedReassignment() @{
+	let content = <b data-snapshot="wrapped" data-value="inner">inner</b>;
+	content = <i data-wrapper="">{content}</i>;
+	<section>{content}</section>
+}
+
+function Labeled(props: { label: string }) {
+	return <i data-snapshot="direct" data-value={props.label}>{props.label as string}</i>;
+}
+
+let directLabel = '';
+
+function DirectLabel() {
+	return <Labeled label={directLabel} />;
+}
+
+export function DirectCallRecord() @{
+	directLabel = 'called';
+	const content = DirectLabel();
+	directLabel = 'rendered';
+	<section>{content}</section>
 }
 `;
 
@@ -787,6 +964,66 @@ for (const fixture of fixtures) {
 			container.remove();
 		});
 
+		it('keeps mapped and cloned siblings bound to their own deferred children', () => {
+			const result = mount(fixture.client.IndependentDeferredChildren, {
+				first: 'one',
+				second: 'two',
+				value: 'inner',
+			});
+			const assertChildren = (first: string, second: string) => {
+				const parent = result.find('[data-outlet="independent-children"]');
+				const observed = parent.querySelectorAll('[data-inspected-child]');
+				expect(Array.from(observed, (node) => node.getAttribute('data-observed-child'))).toEqual([
+					first,
+					second,
+				]);
+				expect(Array.from(observed, (node) => node.textContent)).toEqual([first, second]);
+				expect(Array.from(observed, (node) => node.getAttribute('data-prop-keys'))).toEqual([
+					'data-sibling,data-order,children',
+					'data-sibling,data-order,data-copy,children',
+				]);
+				expect(parent.querySelector('[data-sibling="second"]')?.getAttribute('data-copy')).toBe(
+					'yes',
+				);
+			};
+			assertChildren('one:inner', 'two:inner');
+
+			result.update(fixture.client.IndependentDeferredChildren, {
+				first: 'new-one',
+				second: 'new-two',
+				value: 'next',
+			});
+			assertChildren('new-one:next', 'new-two:next');
+			result.unmount();
+		});
+
+		it('preserves spread and default children precedence and property order', () => {
+			const result = mount(fixture.client.DeferredChildrenSources, { value: 'inner' });
+			const assertChildren = (value: string) => {
+				const parent = result.find('[data-outlet="children-sources"]');
+				const observed = parent.querySelectorAll('[data-inspected-child]');
+				expect(Array.from(observed, (node) => node.getAttribute('data-observed-child'))).toEqual([
+					value,
+					value,
+					'default',
+				]);
+				expect(Array.from(observed, (node) => node.textContent)).toEqual([value, value, 'default']);
+				expect(Array.from(observed, (node) => node.getAttribute('data-prop-keys'))).toEqual([
+					'children,data-seq',
+					'children',
+					'sequence,children',
+				]);
+				const defaulted = parent.querySelector('[data-inspected-child="default-only"]');
+				const content = defaulted?.querySelector('[data-default-child="yes"]');
+				expect(content?.textContent).toBe('default');
+				expect(content?.getAttribute('data-seq')).toBe(value);
+			};
+			assertChildren('inner');
+			result.update(fixture.client.DeferredChildrenSources, { value: 'next' });
+			assertChildren('next');
+			result.unmount();
+		});
+
 		it('evaluates fragment-nested host attributes inside their represented provider', () => {
 			const result = mount(fixture.client.FragmentNestedAttributeContext);
 			expect(
@@ -940,10 +1177,11 @@ for (const fixture of fixtures) {
 				result.unmount();
 			});
 
-			it(`${exportName} server-renders its nearest error fallback`, () => {
-				const { html } = ServerRuntime.renderToString(fixture.server[exportName]);
-				expect(html).toContain('data-fallback="inner"');
-				expect(html).not.toContain('data-fallback="outer"');
+			it(`${exportName} assigns a server error to its nearest boundary`, () => {
+				const markup = document.createElement('div');
+				markup.innerHTML = ServerRuntime.renderToString(fixture.server[exportName]).html;
+				expect(markup.querySelector('[data-fallback="inner"]')?.textContent).toBe('inner');
+				expect(markup.querySelector('[data-fallback="outer"]')).toBeNull();
 			});
 		}
 
@@ -1052,8 +1290,285 @@ for (const fixture of fixtures) {
 			root.unmount();
 			container.remove();
 		});
+
+		// React reads a binding when the JSX expression runs. Octane renders the
+		// deferred parts later, so a binding reassigned in between must keep its
+		// value from creation: on the client, on the server, and through hydration.
+		// A getter in the same subtree still resolves its represented provider.
+		for (const [exportName, props, expected] of [
+			['MappedCounterValues', undefined, ['00|0', '11|1', '22|2']],
+			['LoopPushedValues', { count: 5 }, ['5row 0|row 0', '4row 1|row 1', '3row 2|row 2']],
+			['SnapshotWithinProvider', undefined, ['inner|created']],
+			['WrappedReassignment', undefined, ['inner|inner']],
+			// OCTANE DIVERGENCE: JSX a named function returns when called directly
+			// still reads when it renders (React: 'called'). Server and client must
+			// agree on that, or hydration would see different text.
+			['DirectCallRecord', undefined, ['rendered|rendered']],
+		] as const) {
+			const rows = (root: ParentNode) =>
+				Array.from(root.querySelectorAll('[data-snapshot]'), (row) => {
+					const valued = row.hasAttribute('data-value') ? row : row.querySelector('[data-value]');
+					return `${row.textContent}|${valued?.getAttribute('data-value')}`;
+				});
+
+			it(`${exportName} reads reassigned bindings on the client`, () => {
+				const result = mount(fixture.client[exportName] as ComponentBody<any>, props);
+				expect(rows(result.container)).toEqual(expected);
+				result.unmount();
+			});
+
+			it(`${exportName} reads reassigned bindings on the server`, () => {
+				const { html } = ServerRuntime.renderToString(fixture.server[exportName], props);
+				const markup = document.createElement('div');
+				markup.innerHTML = html;
+				expect(rows(markup)).toEqual(expected);
+			});
+
+			it(`${exportName} hydrates the values its reassigned bindings had`, () => {
+				const { html } = ServerRuntime.renderToString(fixture.server[exportName], props);
+				const container = document.createElement('div');
+				container.innerHTML = html;
+				document.body.appendChild(container);
+				const existing = Array.from(container.querySelectorAll('[data-snapshot]'));
+				expect(rows(container)).toEqual(expected);
+
+				const root = hydrateRoot(
+					container,
+					fixture.client[exportName] as ComponentBody<any>,
+					props,
+				);
+				flushSync(() => {});
+				expect(Array.from(container.querySelectorAll('[data-snapshot]'))).toEqual(existing);
+				expect(rows(container)).toEqual(expected);
+				root.unmount();
+				container.remove();
+			});
+		}
+
+		// A method that builds JSX inside a synchronous scope, as Lexical calls
+		// DecoratorNode.decorate() while its editor state is active. The element
+		// renders after that scope has closed.
+		for (const [method, selector, expected] of [
+			['decorateInline', '[data-scope="inline"]', 'render'],
+			['decorateLocal', '[data-scope="local"]', 'build'],
+			['decorateCreateElement', '[data-scope="create-element"]', 'build'],
+		] as const) {
+			it(`${method} reads its label in the ${expected} scope`, () => {
+				const { runInScope, scopedDecorator, ScopeOutlet } = fixture.client;
+				const content = runInScope('build', () => scopedDecorator[method]());
+				const result = runInScope('render', () => mount(ScopeOutlet, { content }));
+				expect(result.find(selector).textContent).toBe(expected);
+				result.unmount();
+			});
+
+			it(`${method} server-renders its label from the ${expected} scope`, () => {
+				const { runInScope, scopedDecorator, ScopeOutlet } = fixture.server;
+				const content = runInScope('build', () => scopedDecorator[method]());
+				const { html } = runInScope('render', () =>
+					ServerRuntime.renderToString(ScopeOutlet, { content }),
+				);
+				const markup = document.createElement('div');
+				markup.innerHTML = html;
+				expect(markup.querySelector(selector)?.textContent).toBe(expected);
+			});
+		}
 	});
 }
+
+if (process.env.OCTANE_TEST_COMPILE_MODE === 'prod') {
+	it('preserves a caller-defined children getter on mapped and cloned elements', () => {
+		vi.stubEnv('NODE_ENV', 'production');
+		try {
+			const original = createScopedElement('span', { 'data-kind': 'original' }, () => 'scoped');
+			Object.defineProperty(original, 'children', {
+				configurable: true,
+				enumerable: true,
+				get(this: ElementDescriptor<{ 'data-kind': string }>) {
+					return `${this.props['data-kind']}:${this.key}`;
+				},
+			});
+
+			const cloned = cloneElement(original, { 'data-kind': 'clone', key: 'new-key' });
+			const mapped = Children.map([original], (child) =>
+				cloneElement(child as ElementDescriptor, { 'data-kind': 'mapped' }),
+			)![0] as ElementDescriptor;
+			const flattened = Children.toArray([original])[0] as ElementDescriptor;
+			expect(original.children).toBe('original:null');
+			expect(cloned.children).toBe('clone:new-key');
+			expect(mapped.children).toBe(`mapped:${mapped.key}`);
+			expect(flattened.children).toBe(`original:${flattened.key}`);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+}
+
+it('enumerates a scoped value with the same keys as an ordinary descriptor', () => {
+	let reads = 0;
+	const value = createScopedValue(() => {
+		reads++;
+		return createElement('span', { key: 'a', id: 'a' }, 'alpha');
+	});
+	const keys = ['$$kind', 'type', 'props', 'key', 'ref', 'children'];
+	expect(Object.keys(createElement('span', { key: 'a', id: 'a' }, 'alpha'))).toEqual(keys);
+	expect(Object.keys(value)).toEqual(keys);
+	const enumerated: string[] = [];
+	for (const name in value) enumerated.push(name);
+	expect(enumerated).toEqual(keys);
+	expect(reads).toBe(0);
+});
+
+it('clones and maps scoped values whose resolved elements defer children', () => {
+	const reads: string[] = [];
+	const first = createScopedValue(() =>
+		createScopedElement('span', { key: 'a' }, () => {
+			reads.push('a');
+			return 'alpha';
+		}),
+	);
+	const second = createScopedValue(() =>
+		createScopedElement('em', { key: 'b' }, () => {
+			reads.push('b');
+			return 'beta';
+		}),
+	);
+	const clone = cloneElement(first, { title: 'copy' });
+	const mapped = Children.map([first, second], (child) => child)!;
+	const flattened = Children.toArray([first, second]);
+	expect(reads).toEqual([]);
+	expect(clone.children).toBe('alpha');
+	expect(mapped[0].children).toBe('alpha');
+	expect(mapped[1].children).toBe('beta');
+	expect(flattened[0].children).toBe('alpha');
+	expect(flattened[1].children).toBe('beta');
+	expect(cloneElement(mapped[1] as ElementDescriptor).children).toBe('beta');
+	expect(reads).toContain('a');
+	expect(reads).toContain('b');
+});
+
+it('preserves inherited children setters and default prop order in scoped elements', () => {
+	function DefaultedChild() {
+		return null;
+	}
+	(DefaultedChild as any).defaultProps = { children: 'default', 'data-after': 'after' };
+	const assigned: unknown[] = [];
+	const inherited = {
+		get children() {
+			return undefined;
+		},
+		set children(value: unknown) {
+			assigned.push(value);
+		},
+	};
+	const config = Object.create(null) as Record<string, unknown>;
+	Object.defineProperty(config, '__proto__', {
+		configurable: true,
+		enumerable: true,
+		value: inherited,
+	});
+	config['data-before'] = 'before';
+	const descriptor = createScopedElement(DefaultedChild, config, () => 'scoped');
+
+	expect(assigned).toEqual(['default']);
+	expect(Object.keys(descriptor.props)).toEqual(['data-before', 'data-after', 'children']);
+	expect(descriptor.props.children).toBe('scoped');
+	expect(descriptor.children).toBe('scoped');
+});
+
+it('copies inherited children assignments before replacing them with scoped accessors', () => {
+	const assigned: unknown[] = [];
+	const inherited = {
+		set children(value: unknown) {
+			assigned.push(value);
+		},
+		set touch(value: unknown) {
+			assigned.push(`touch:${String(value)}`);
+			(this as { children?: unknown }).children = 'from touch';
+		},
+	};
+	const config = Object.create(null) as Record<string, unknown>;
+	Object.defineProperty(config, '__proto__', { enumerable: true, value: inherited });
+	config.children = 'provided';
+	config.touch = 1;
+	const descriptor = createScopedElement('span', config, () => 'deferred');
+	// The original copy invokes both setters before installing deferred children.
+	expect(assigned).toEqual(['provided', 'touch:1', 'from touch']);
+	expect(Object.keys(descriptor.props)).toEqual(['children']);
+	expect(descriptor.props.children).toBe('deferred');
+});
+
+it('allows later inherited setters to write copied children before deferral', () => {
+	const property = '__octaneScopedTouchTest__';
+	const observed: unknown[] = [];
+	Object.defineProperty(Object.prototype, property, {
+		configurable: true,
+		set(this: { children?: unknown }, value: unknown) {
+			observed.push(value);
+			this.children = 'from inherited setter';
+		},
+	});
+	try {
+		const descriptor = createScopedElement(
+			'span',
+			{ children: 'provided', [property]: 'trigger' },
+			() => 'deferred',
+		);
+		expect(observed).toEqual(['trigger']);
+		expect(descriptor.props.children).toBe('deferred');
+	} finally {
+		delete (Object.prototype as Record<string, unknown>)[property];
+	}
+});
+
+// Open, weakly observe, and close the disclosure. Kept out of async frames so
+// no strong local outlives the call.
+function openAndClose(
+	view: ReturnType<typeof mount>,
+	controls: DisclosureControls,
+	into: WeakRef<Element>[],
+): void {
+	flushSync(() => controls.toggle());
+	const rows = view.findAll('[data-row]');
+	expect(rows.map((row) => row.textContent)).toEqual(disclosureLabels);
+	into.push(new WeakRef(view.find('[data-disclosure]')));
+	for (const row of rows) into.push(new WeakRef(row));
+	flushSync(() => controls.toggle());
+	expect(view.findAll('[data-disclosure]')).toHaveLength(0);
+}
+
+describe('scoped JSX children after their rendered subtree closes', () => {
+	it.each([
+		['ordinary', DisclosureOwner],
+		// The owner's module imports octane/signals.
+		['native-read', NativeDisclosureOwner],
+	] as const)(
+		'%s children release every closed subtree while their owner stays mounted',
+		async (_, Owner) => {
+			let controls!: DisclosureControls;
+			const props: DisclosureOwnerProps = {
+				bind(next) {
+					controls = next;
+				},
+			};
+			const view = mount(Owner, props);
+			const closed: WeakRef<Element>[] = [];
+			try {
+				// The owner never re-renders, so both opens render the same row
+				// elements: the first close and the last one must each be released.
+				openAndClose(view, controls, closed);
+				openAndClose(view, controls, closed);
+				await collectGarbage();
+				const retained = closed.flatMap((ref) => {
+					const node = ref.deref();
+					return node === undefined ? [] : [`${node.localName}:${node.textContent}`];
+				});
+				expect(retained).toEqual([]);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+});
 
 describe('TSRX directives nested in JSX values', () => {
 	it('retains the provider inside an active directive arm', () => {

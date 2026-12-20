@@ -13,6 +13,10 @@ vi.mock('octane/compiler/bundler', () => ({
 	canonicalModuleId: mocks.canonicalModuleId,
 	cleanModuleId: mocks.cleanModuleId,
 	createOctaneCompiler: mocks.createOctaneCompiler,
+	moduleBlockRequest: () => null,
+	// The worker hosts' paths, which src/worker-host.js reads as it loads.
+	SHARED_WORKER_HOST_PATH: '/_octane/shared-worker.js',
+	WORKER_HOST_PATH: '/_octane/worker.js',
 }));
 
 import octaneLoader from '../src/loader.js';
@@ -389,6 +393,7 @@ describe('octane Rspack loader', () => {
 		});
 		expect(output.module.buildInfo.octane).toEqual({
 			canonicalId: '/src/App.tsrx',
+			resourceQuery: '?cache=1',
 			transformKind: 'compile',
 			serverRpc: true,
 			universalRuntime: { runtime: 'lynx', thread: 'background' },
@@ -631,10 +636,19 @@ describe('octane Rspack loader', () => {
 
 	it.each([true, false])('forwards strong: %s to the neutral compiler', (strong) => {
 		mocks.transform.mockReturnValue(null);
-		runLoader({ options: { strong } });
+		const knownAttributeSpreads = [
+			{ source: '@stylexjs/stylex', imported: 'attrs', fields: ['class', 'style'] },
+			{
+				source: '@stylexjs/stylex',
+				imported: 'props',
+				fields: ['className', 'style'],
+				style: 'object' as const,
+			},
+		];
+		runLoader({ options: { strong, knownAttributeSpreads } });
 
 		expect(mocks.createOctaneCompiler).toHaveBeenCalledWith(
-			expect.objectContaining({ root: '/project', strong }),
+			expect.objectContaining({ root: '/project', strong, knownAttributeSpreads }),
 		);
 	});
 
@@ -736,6 +750,7 @@ describe('octane Rspack loader', () => {
 		expect(output.module.layer).toBe('octane:main-thread');
 		expect(output.module.buildInfo.octane).toEqual({
 			canonicalId: '/src/App.tsrx',
+			resourceQuery: '?cache=1',
 			transformKind: 'compile',
 			serverRpc: false,
 			universalRuntime: { runtime: 'object', thread: 'main-thread' },

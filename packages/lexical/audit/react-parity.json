@@ -3,29 +3,18 @@
   "schemaVersion": 1,
   "provenance": {
     "repo": "https://github.com/facebook/lexical.git",
-    "version": "0.46.0",
-    "commit": "ad93fe6b9917ff54d9f84e965c8dd785f5b021e2",
+    "version": "0.51.0",
+    "commit": "4c61ded2134f68c8106198d504fd1fb1fff8497a",
     "sourceRoot": "packages/lexical-react/src",
     "testRoot": "packages/lexical-react/src/__tests__",
     "license": "MIT",
-    "integrity": "sha256:a7f56b39ebc7fe1cb101d63b829947cd8ee21a28af44eadaed65453b83293060",
+    "integrity": "sha256:37af6defc5008ed23dd52323c5e5b2244f0ed3467c01a795c2660e792bddcf08",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/lexical/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
-    "tests": {
-      "roots": ["packages/lexical/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "source": { "roots": ["packages/lexical/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
+    "tests": { "roots": ["packages/lexical/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +27,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -51,7 +40,7 @@
       "environment": "workspace-node",
       "project": "lexical-differential",
       "evidenceOrigin": "repo-authored",
-      "notes": "Runs the same rich-text and list .tsrx fixtures against @lexical/react 0.46.0 on React and @octanejs/lexical on Octane, comparing byte-identical DOM after mount and identical editor updates.",
+      "notes": "Runs the same rich-text and list .tsrx fixtures against @lexical/react 0.51.0 on React and @octanejs/lexical on Octane, comparing byte-identical DOM after mount and identical editor updates.",
       "files": [
         {
           "path": "packages/lexical/tests/differential/parity.test.ts",
@@ -88,12 +77,12 @@
         {
           "path": "packages/lexical/audit/test-classifications.json",
           "role": "support",
-          "sha256": "12fbc354b7a8b13ecdda70d43acaba43b2c6c170711489b34ddabfe5eab761ff"
+          "sha256": "e3dad206d1148459165e87253ee17b5b06d840459da84b7e0b7c40bddfc6ada0"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

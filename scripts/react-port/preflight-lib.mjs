@@ -1,7 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { readFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import ts from 'typescript';
+import { is, isReparsed, parseSourceFile, SyntaxKind } from '../octane-tsc/native-syntax.mjs';
+import { verifyNpmProvenance } from './npm-provenance.mjs';
 import { bridgeReportFromSource } from '../../packages/octane-mcp-server/src/bridge.js';
 import {
 	extractTestCases,
@@ -41,8 +44,8 @@ const SOURCE_SKIP_PARTS = new Set([
 	'test',
 	'tests',
 ]);
-const MAX_SOURCE_FILES = 400;
-const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+const MAX_SOURCE_FILES = 4_000;
+const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 const TEST_SOURCE_PATTERN = /\.(?:[cm]?[jt]sx?|coffee)$/i;
 const TEST_CONFIG_PATTERN =
 	/^(?:(?:vitest|vite|jest|karma|mocha|ava|webpack)\.config|test(?:s)?\.config)\.[cm]?[jt]s$/i;
@@ -158,14 +161,18 @@ export function evaluateApprovedLicense({ manifestLicense, licenseFiles = [], no
 		}))
 		.sort((left, right) => left.path.localeCompare(right.path));
 	const reasons = [];
-	let approvedSpdx = null;
+	// SPDX matches license identifiers case-insensitively, so `apache-2.0` is
+	// `Apache-2.0`. Compound expressions and aliases still fail closed.
+	let approvedSpdx =
+		typeof manifestLicense === 'string'
+			? (APPROVED_LICENSE_IDENTIFIERS.find(
+					(identifier) => identifier.toLowerCase() === manifestLicense.toLowerCase(),
+				) ?? null)
+			: null;
 
 	if (typeof manifestLicense !== 'string' || !manifestLicense.trim()) {
 		reasons.push('The package manifest does not declare a license.');
-	} else if (APPROVED_LICENSE_IDENTIFIERS.includes(manifestLicense)) {
-		approvedSpdx = manifestLicense;
-		// Exact SPDX metadata is required; compound expressions and aliases fail closed.
-	} else {
+	} else if (approvedSpdx === null) {
 		const referencedFile = /^SEE LICENSE IN (.+)$/i.exec(manifestLicense)?.[1];
 		if (!referencedFile) {
 			reasons.push(
@@ -237,6 +244,16 @@ function sameRepository(left, right) {
 	);
 }
 
+// A monorepo package may publish only its repository URL. An explicit source
+// location supplies the directory; name/version/commit and license still have
+// to agree. A directory that metadata DOES declare must match exactly.
+function repositoryMatchesLocation(metadata, location) {
+	return sameRepository(
+		{ ...metadata, subdirectory: metadata?.subdirectory ?? location?.subdirectory },
+		location,
+	);
+}
+
 export function assessResolvedEvidence({ input, registry, source }) {
 	const blockers = [];
 	for (const [label, value] of [
@@ -264,16 +281,19 @@ export function assessResolvedEvidence({ input, registry, source }) {
 			`Published package version ${registry.version} does not match source version ${source.version}.`,
 		);
 	}
-	if (!sameRepository(registry.repository, source.repository)) {
+	if (!repositoryMatchesLocation(registry.repository, source.repository)) {
 		blockers.push(
 			'Published repository identity or package subdirectory does not match immutable source.',
 		);
 	}
-	if (!/^[0-9a-f]{40}$/i.test(registry.gitHead ?? '')) {
+	const publishedCommit =
+		registry.gitHead ??
+		(registry.sourceProvenance?.verified === true ? registry.sourceProvenance.commit : undefined);
+	if (!/^[0-9a-f]{40}$/i.test(publishedCommit ?? '')) {
 		blockers.push('Published package metadata does not contain an immutable 40-character gitHead.');
-	} else if (registry.gitHead.toLowerCase() !== source.commit?.toLowerCase()) {
+	} else if (publishedCommit.toLowerCase() !== source.commit?.toLowerCase()) {
 		blockers.push(
-			`Published gitHead ${registry.gitHead} does not match source commit ${source.commit}.`,
+			`Published source commit ${publishedCommit} does not match source commit ${source.commit}.`,
 		);
 	}
 	if (typeof registry.integrity !== 'string' || !registry.integrity) {
@@ -303,12 +323,18 @@ export function assessResolvedEvidence({ input, registry, source }) {
 	const identity = {
 		packageName: registry.name,
 		version: registry.version,
-		repository: registry.repository,
+		repository:
+			blockers.length === 0 &&
+			registry.repository?.subdirectory == null &&
+			source.repository?.subdirectory != null
+				? { ...registry.repository, subdirectory: source.repository.subdirectory }
+				: registry.repository,
 		commit: source.commit,
 		integrity: registry.integrity,
 	};
 	const fingerprintInput = {
 		identity,
+		sourceProvenance: registry.sourceProvenance ?? null,
 		publishedLicense: {
 			spdx: publishedLicense.spdx,
 			evidence: publishedLicense.evidence,
@@ -670,6 +696,8 @@ function normalizeRepository(repository) {
 	if (typeof repositoryUrl !== 'string')
 		throw new Error('Package metadata has no GitHub repository URL');
 	let value = repositoryUrl.trim();
+	// npm reads a bare `owner/repo` as a GitHub repository.
+	if (/^[\w.-]+\/[\w.-]+$/.test(value)) value = `github:${value}`;
 	if (value.startsWith('github:')) value = `https://github.com/${value.slice('github:'.length)}`;
 	if (value.startsWith('git+')) value = value.slice(4);
 	if (value.startsWith('git://github.com/'))
@@ -734,7 +762,7 @@ function isScannableSourcePath(entryPath) {
 	return !parts.some((part) => SOURCE_SKIP_PARTS.has(part.toLowerCase()));
 }
 
-export function conventionalTestPath(relativePath) {
+export function conventionalTestPath(relativePath, { runner } = {}) {
 	const segments = relativePath.toLowerCase().split('/');
 	const baseName = segments.at(-1);
 	if (
@@ -743,10 +771,25 @@ export function conventionalTestPath(relativePath) {
 	) {
 		return false;
 	}
+	// bun test selects only named files: *.test, *_test, *.spec and *_spec.
+	if (runner === 'bun') return /[._](?:test|spec)\.[cm]?[jt]sx?$/.test(baseName);
+	if (runner === 'vitest' || runner === 'jest') {
+		return (
+			/(?:^|[.-])(?:test|spec|test-d|d-test)\.[cm]?[jt]sx?$/.test(baseName) ||
+			segments.some((segment) => ['typetests', 'type-tests', 'test-d'].includes(segment)) ||
+			(runner === 'jest' && segments.includes('__tests__'))
+		);
+	}
 	return (
 		segments.some((segment) =>
 			['test', 'tests', '__tests__', 'typetests', 'type-tests', 'test-d'].includes(segment),
 		) || /(?:^|[.-])(?:test|spec|test-d|d-test)\.(?:[cm]?[jt]sx?|coffee)$/.test(baseName)
+	);
+}
+
+export function isUpstreamTypeTestPath(relativePath) {
+	return /(?:^|\/)(?:typetests|type-tests|test-d)(?:\/|$)|(?:^|[.-])(?:test-d|d-test)\.[cm]?[jt]sx?$|(?:^|\/)types?\.test\.[cm]?tsx?$/i.test(
+		relativePath,
 	);
 }
 
@@ -800,23 +843,46 @@ function normalizeConfigurationPattern(value) {
 }
 
 function commandPathPatterns(testScripts) {
+	// `bun run <file>` executes a script and `open <file>` views a report; neither
+	// selects test files.
 	return Object.values(testScripts).flatMap((command) =>
-		String(command).split(/\s+/).map(normalizeConfigurationPattern).filter(Boolean),
+		String(command)
+			.split(/&&|\|\||[;|]/)
+			.filter((segment) => !/^\s*(?:bun\s+run|open)\s/.test(segment))
+			.flatMap((segment) => segment.split(/\s+/))
+			.map(normalizeConfigurationPattern)
+			.filter(Boolean),
 	);
 }
 
+// `bun test` has no config file of its own to discover. Moon workspaces declare
+// it as a task, in the package's moon.yml or a shared .moon/tasks file.
+async function declaresMoonBunTestTask(tree, scopePrefix, options) {
+	for (const entry of tree) {
+		if (
+			isGitHubRegularBlob(entry) &&
+			(entry.path === `${scopePrefix}moon.yml` ||
+				/^\.moon\/tasks\/[^/]+\.ya?ml$/.test(entry.path)) &&
+			/\bbun\s+test\b/.test((await fetchGitHubBlob(entry, options)).toString('utf8'))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function propertyName(name) {
-	return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : null;
+	return is.isIdentifier(name) || is.isStringLiteralLikeNode(name) ? name.text : null;
 }
 
 function staticConfigurationPatterns(node) {
-	if (ts.isStringLiteralLike(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+	if (is.isStringLiteralLikeNode(node) || is.isNoSubstitutionTemplateLiteral(node)) {
 		const pattern = normalizeConfigurationPattern(node.text);
 		return pattern ? [pattern] : [];
 	}
-	if (ts.isArrayLiteralExpression(node)) {
+	if (is.isArrayLiteralExpression(node)) {
 		return node.elements.flatMap((element) =>
-			ts.isSpreadElement(element) ? [] : staticConfigurationPatterns(element),
+			is.isSpreadElement(element) ? [] : staticConfigurationPatterns(element),
 		);
 	}
 	return [];
@@ -824,7 +890,7 @@ function staticConfigurationPatterns(node) {
 
 function configurationSectionName(node) {
 	for (let parent = node.parent; parent; parent = parent.parent) {
-		if (ts.isPropertyAssignment(parent)) {
+		if (is.isPropertyAssignment(parent)) {
 			return propertyName(parent.name);
 		}
 	}
@@ -832,16 +898,12 @@ function configurationSectionName(node) {
 }
 
 function configurationPathSelections(configurationSource, fileName) {
-	const sourceFile = ts.createSourceFile(
-		fileName,
-		configurationSource,
-		ts.ScriptTarget.Latest,
-		true,
-	);
+	const sourceFile = parseSourceFile(fileName, configurationSource);
 	const testFiles = [];
 	const inlineSources = [];
 	const visit = (node) => {
-		if (ts.isPropertyAssignment(node)) {
+		if (isReparsed(node)) return;
+		if (is.isPropertyAssignment(node)) {
 			const name = propertyName(node.name);
 			const section = configurationSectionName(node);
 			const withinTestConfiguration = ['test', 'vitest', 'jest', 'ava', 'mocha'].includes(section);
@@ -856,7 +918,7 @@ function configurationPathSelections(configurationSource, fileName) {
 				testFiles.push(...staticConfigurationPatterns(node.initializer));
 			}
 		}
-		ts.forEachChild(node, visit);
+		node.forEachChild(visit);
 	};
 	visit(sourceFile);
 	return { inlineSources, testFiles };
@@ -872,26 +934,114 @@ function referencedByTestConfiguration(relativePath, configurationPatterns) {
 }
 
 function containsInlineTestMarker(source, fileName) {
-	const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+	const sourceFile = parseSourceFile(fileName, source);
 	let found = false;
 	const visit = (node) => {
+		if (isReparsed(node)) return;
 		if (
-			ts.isPropertyAccessExpression(node) &&
+			is.isPropertyAccessExpression(node) &&
 			node.name.text === 'vitest' &&
-			ts.isMetaProperty(node.expression) &&
-			node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+			is.isMetaProperty(node.expression) &&
+			node.expression.keywordToken === SyntaxKind.ImportKeyword &&
 			node.expression.name.text === 'meta'
 		) {
 			found = true;
 			return;
 		}
-		ts.forEachChild(node, visit);
+		node.forEachChild(visit);
 	};
 	visit(sourceFile);
 	return found;
 }
 
-async function immutableTestInventory(tree, subdirectory, manifest, options) {
+function extractTypeAssertionGroups(source, file) {
+	if (
+		!/(?:^|\/)(?:typetests|type-tests|test-d)(?:\/|$)|\.(?:spec|test-d|d-test)\.[cm]?tsx?$/i.test(
+			file,
+		)
+	) {
+		return [];
+	}
+	const sourceFile = parseSourceFile(file, source);
+
+	function containsAssertion(node) {
+		if (isReparsed(node)) return false;
+		if (is.isJsxElement(node) || is.isJsxSelfClosingElement(node)) return true;
+		if (is.isCallExpression(node)) return true;
+		if (is.isSatisfiesExpression(node) && !isReparsed(node.type)) return true;
+		if (is.isVariableDeclaration(node) && node.type && !isReparsed(node.type) && node.initializer)
+			return true;
+		return node.forEachChild(containsAssertion) ?? false;
+	}
+	return sourceFile.statements
+		.filter((statement) => !is.isImportDeclaration(statement) && containsAssertion(statement))
+		.map((statement, index) => {
+			const title = statement.getText(sourceFile).replace(/\s+/g, ' ').trim();
+			const id = `react-case-v1:${createHash('sha256').update(`${file}\0type-assertion\0${index}\0${title}`).digest('hex').slice(0, 20)}`;
+			const location = sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile));
+			return {
+				caseId: id,
+				declarationId: id,
+				kind: 'type-assertion',
+				title,
+				line: location.line + 1,
+				column: location.character + 1,
+				estimatedRegistrations: 1,
+				dynamicExpansion: null,
+				helperExpansion: null,
+				manualReviewReason: null,
+			};
+		});
+}
+
+export async function immutableTestInventory(tree, subdirectory, manifest, options) {
+	const profilePath = new URL(
+		`./profiles/${manifest.name?.replace(/^@/, '').replaceAll('/', '-')}-${manifest.version}.json`,
+		import.meta.url,
+	);
+	const profile = existsSync(profilePath) ? JSON.parse(readFileSync(profilePath, 'utf8')) : null;
+	const helperExpansions = {};
+	if (profile) {
+		if (
+			profile.package !== manifest.name ||
+			profile.version !== manifest.version ||
+			profile.commit !== options.sourceCommit
+		)
+			throw new Error('Test inventory profile does not match the immutable package identity');
+		for (const helper of profile.helpers ?? []) {
+			const sourceCases = [];
+			for (const module of helper.modules) {
+				const entry = tree.find(
+					(entry) => entry.path === module.path && isGitHubRegularBlob(entry),
+				);
+				if (!entry || entry.sha !== module.gitBlob)
+					throw new Error(`Test helper profile source mismatch: ${module.path}`);
+				const bytes = await fetchGitHubBlob(entry, options);
+				if (!module.registrations) continue;
+				for (const testCase of extractTestCases(bytes.toString('utf8'), { file: entry.path })) {
+					if (
+						!Number.isSafeInteger(testCase.estimatedRegistrations) ||
+						testCase.estimatedRegistrations < 1
+					)
+						throw new Error(`Cannot expand pinned test helper ${entry.path}`);
+					for (let i = 0; i < testCase.estimatedRegistrations; i++)
+						sourceCases.push({
+							source: `${entry.path}:${testCase.line}:${testCase.column}`,
+							title: testCase.title ?? testCase.titleExpression,
+							caseId: testCase.caseId,
+							row: i,
+						});
+				}
+			}
+			if (sourceCases.length === 0) throw new Error(`Empty test helper expansion: ${helper.name}`);
+			helperExpansions[helper.name] = {
+				registrations: sourceCases.length,
+				sourceCases,
+				modules: helper.modules,
+			};
+		}
+	}
+
 	const scopePrefix = subdirectory ? `${subdirectory}/` : '';
 	const testScripts = Object.fromEntries(
 		Object.entries(manifest.scripts ?? {}).filter(([name]) => /(?:test|spec|type)/i.test(name)),
@@ -942,6 +1092,36 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 	const configuredTestPatterns = [...configurationPatterns];
 	const configuredInlineSourcePatterns = [...inlineSourcePatterns];
 	const configurationEntryPaths = new Set(configurationEntries.map((entry) => entry.path));
+	// A test script that runs `bun test` names the runner, even beside an unused
+	// jest.config: its discovery decides which files hold registrations.
+	const runner = Object.values(testScripts).some((command) => /\bbun\s+test\b/.test(command))
+		? 'bun'
+		: (['vitest', 'jest'].find(
+				(name) =>
+					Object.values(testScripts).some((command) => new RegExp(`\\b${name}\\b`).test(command)) ||
+					configurationEntries.some((entry) =>
+						path.posix.basename(entry.path).startsWith(`${name}.`),
+					),
+			) ?? ((await declaresMoonBunTestTask(tree, scopePrefix, options)) ? 'bun' : undefined));
+	const jestDiscovery = profile?.jestDiscovery;
+	const pendingJestPaths = new Set(jestDiscovery?.testPaths);
+	if (jestDiscovery) {
+		if (
+			runner !== 'jest' ||
+			!pendingJestPaths.size ||
+			pendingJestPaths.size !== jestDiscovery.testPaths.length ||
+			!jestDiscovery.witnesses.length
+		)
+			throw new Error('Invalid Jest discovery profile');
+		for (const { path, gitBlob } of jestDiscovery.witnesses) {
+			if (
+				!tree.some(
+					(entry) => entry.path === path && entry.sha === gitBlob && isGitHubRegularBlob(entry),
+				)
+			)
+				throw new Error(`Jest discovery profile source mismatch: ${path}`);
+		}
+	}
 	const candidateEntries = tree.flatMap((entry) => {
 		if (!isGitHubRegularBlob(entry) || !entry.path.startsWith(scopePrefix)) return [];
 		if (configurationEntryPaths.has(entry.path)) return [];
@@ -949,15 +1129,23 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 		if (!TEST_SOURCE_PATTERN.test(relativePath) || /(?:^|\/)node_modules\//i.test(relativePath)) {
 			return [];
 		}
+		// A verified Jest list replaces its default discovery. Explicit and
+		// compile-only test selection still apply.
+		const conventional = jestDiscovery
+			? pendingJestPaths.delete(relativePath) || isUpstreamTypeTestPath(relativePath)
+			: conventionalTestPath(relativePath, { runner });
 		const directTest =
-			conventionalTestPath(relativePath) ||
-			referencedByTestConfiguration(relativePath, configuredTestPatterns);
+			conventional || referencedByTestConfiguration(relativePath, configuredTestPatterns);
 		const inlineSource = referencedByTestConfiguration(
 			relativePath,
 			configuredInlineSourcePatterns,
 		);
 		return directTest || inlineSource ? [{ directTest, entry, inlineSource, relativePath }] : [];
 	});
+	if (pendingJestPaths.size)
+		throw new Error(
+			`Jest discovery profile test missing from source: ${pendingJestPaths.values().next().value}`,
+		);
 	if (candidateEntries.length > MAX_UPSTREAM_TEST_FILES) {
 		throw new Error('Immutable upstream test inventory exceeds the file limit');
 	}
@@ -991,7 +1179,13 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 					.join(', ')}`,
 			);
 		}
-		const testCases = extractTestCases(source, { file: entry.path });
+		const runtimeCases = extractTestCases(source, {
+			file: entry.path,
+			...(profile ? { helperExpansions } : {}),
+		});
+		const typeCases =
+			runtimeCases.length === 0 ? extractTypeAssertionGroups(source, entry.path) : [];
+		const testCases = runtimeCases.length > 0 ? runtimeCases : typeCases;
 		if (testCases.length === 0) {
 			throw new Error(`Immutable upstream test ${entry.path} has no countable registrations`);
 		}
@@ -1019,7 +1213,21 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 						testCase.estimatedRegistrations === 1 ? '' : `:registration:${registrationIndex}`
 					}`,
 					kind: testCase.kind,
-					title: testCase.title ?? testCase.declaredTitle ?? testCase.titleExpression,
+					title:
+						testCase.helperExpansion?.sourceCases?.[
+							registrationIndex % testCase.helperExpansion.registrations
+						]?.title ??
+						testCase.title ??
+						testCase.declaredTitle ??
+						testCase.titleExpression,
+					...(testCase.helperExpansion?.sourceCases
+						? {
+								helperSource:
+									testCase.helperExpansion.sourceCases[
+										registrationIndex % testCase.helperExpansion.registrations
+									],
+							}
+						: {}),
 					estimatedRegistrations: testCase.estimatedRegistrations,
 					registrationIndex,
 					dynamicExpansion: testCase.dynamicExpansion,
@@ -1030,11 +1238,7 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 		});
 		inventory.push({
 			path: entry.path,
-			kind: /(?:^|\/)(?:typetests|type-tests|test-d)(?:\/|$)|(?:^|[.-])(?:test-d|d-test)\.[cm]?[jt]sx?$/i.test(
-				relativePath,
-			)
-				? 'type'
-				: 'runtime',
+			kind: typeCases.length > 0 || isUpstreamTypeTestPath(relativePath) ? 'type' : 'runtime',
 			gitBlob: entry.sha,
 			size: entry.size ?? 0,
 			registrations,
@@ -1046,36 +1250,32 @@ async function immutableTestInventory(tree, subdirectory, manifest, options) {
 function collectModuleSpecifiers(sourceFiles) {
 	const imports = new Set();
 	for (const [entryPath, bytes] of sourceFiles) {
-		const sourceFile = ts.createSourceFile(
-			entryPath,
-			bytes.toString('utf8'),
-			ts.ScriptTarget.Latest,
-			false,
-		);
+		const sourceFile = parseSourceFile(entryPath, bytes.toString('utf8'));
 		function visit(node) {
+			if (isReparsed(node)) return;
 			if (
-				(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+				(is.isImportDeclaration(node) || is.isExportDeclaration(node)) &&
 				node.moduleSpecifier &&
-				ts.isStringLiteralLike(node.moduleSpecifier)
+				is.isStringLiteralLikeNode(node.moduleSpecifier)
 			) {
 				imports.add(node.moduleSpecifier.text);
 			} else if (
-				ts.isImportEqualsDeclaration(node) &&
-				ts.isExternalModuleReference(node.moduleReference) &&
+				is.isImportEqualsDeclaration(node) &&
+				is.isExternalModuleReference(node.moduleReference) &&
 				node.moduleReference.expression &&
-				ts.isStringLiteralLike(node.moduleReference.expression)
+				is.isStringLiteralLikeNode(node.moduleReference.expression)
 			) {
 				imports.add(node.moduleReference.expression.text);
 			} else if (
-				ts.isCallExpression(node) &&
+				is.isCallExpression(node) &&
 				node.arguments.length === 1 &&
-				ts.isStringLiteralLike(node.arguments[0]) &&
-				(node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-					(ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+				is.isStringLiteralLikeNode(node.arguments[0]) &&
+				(node.expression.kind === SyntaxKind.ImportKeyword ||
+					(is.isIdentifier(node.expression) && node.expression.text === 'require'))
 			) {
 				imports.add(node.arguments[0].text);
 			}
-			ts.forEachChild(node, visit);
+			node.forEachChild(visit);
 		}
 		visit(sourceFile);
 	}
@@ -1236,11 +1436,31 @@ async function resolveRegistryArtifact(packageName, selector, options) {
 		throw new Error('Published artifact license metadata contradicts registry metadata');
 	}
 
+	let sourceProvenance;
+	if (!metadata.gitHead && options.npmProvenance) {
+		const attestations = await fetchJson(
+			`https://registry.npmjs.org/-/npm/v1/attestations/${encodeURIComponent(packageName)}@${encodeURIComponent(exactVersion)}`,
+			{
+				fetchImpl: options.fetchImpl,
+				allowedHosts: new Set(['registry.npmjs.org']),
+				headers: { ...registryHeaders, accept: 'application/json' },
+				requestTimeoutMs: options.requestTimeoutMs,
+			},
+		);
+		sourceProvenance = await verifyNpmProvenance(attestations, {
+			name: packageName,
+			version: exactVersion,
+			repository: metadataRepository,
+			artifact: artifact.bytes,
+		});
+	}
+
 	return {
 		name: contents.manifest.name,
 		version: contents.manifest.version,
 		repository: metadataRepository,
 		gitHead: metadata.gitHead,
+		sourceProvenance,
 		integrity: metadata.dist.integrity,
 		manifestLicense: contents.manifest.license,
 		licenseFiles: contents.licenseFiles,
@@ -1259,25 +1479,46 @@ export function githubHeaders(options) {
 }
 
 async function fetchGitHubBlob(entry, options) {
+	if (!Number.isSafeInteger(entry.size) || entry.size < 0)
+		throw new Error(`Invalid source evidence size: ${entry.path}`);
 	if (entry.size > REMOTE_LIMITS.licenseBytes)
 		throw new Error(`Source evidence file is too large: ${entry.path}`);
-	const response = await fetchJson(entry.url, {
-		fetchImpl: options.fetchImpl,
-		allowedHosts: new Set(['api.github.com']),
-		maxBytes: Math.min(REMOTE_LIMITS.jsonBytes, REMOTE_LIMITS.licenseBytes * 2),
-		headers: githubHeaders(options),
-		requestTimeoutMs: options.requestTimeoutMs,
-	});
-	if (response.encoding !== 'base64' || typeof response.content !== 'string') {
-		throw new Error(`GitHub blob is not inline base64 evidence: ${entry.path}`);
+	const budget = options.evidenceBudget;
+	if (budget) {
+		if (entry.size > budget.remainingBytes)
+			throw new Error(`Source evidence exceeds the total byte limit: ${entry.path}`);
+		budget.remainingBytes -= entry.size;
 	}
-	const bytes = Buffer.from(response.content.replace(/\s/g, ''), 'base64');
-	if (
-		bytes.length !== entry.size ||
-		(response.size !== undefined && response.size !== bytes.length)
-	) {
-		throw new Error(`GitHub blob size does not match tree evidence: ${entry.path}`);
+	let bytes;
+	if (options.sourceCheckout) {
+		if (!/^[0-9a-f]{40}$/i.test(entry.sha ?? ''))
+			throw new Error('Invalid immutable blob identity');
+		bytes = execFileSync(
+			'git',
+			['--no-replace-objects', '-C', options.sourceCheckout, 'cat-file', 'blob', entry.sha],
+			{ maxBuffer: REMOTE_LIMITS.licenseBytes, stdio: ['ignore', 'pipe', 'pipe'] },
+		);
+	} else {
+		const response = await fetchJson(entry.url, {
+			fetchImpl: options.fetchImpl,
+			allowedHosts: new Set(['api.github.com']),
+			maxBytes: Math.min(REMOTE_LIMITS.jsonBytes, REMOTE_LIMITS.licenseBytes * 2),
+			headers: githubHeaders(options),
+			requestTimeoutMs: options.requestTimeoutMs,
+		});
+		if (response.encoding !== 'base64' || typeof response.content !== 'string') {
+			throw new Error(`GitHub blob is not inline base64 evidence: ${entry.path}`);
+		}
+		bytes = Buffer.from(response.content.replace(/\s/g, ''), 'base64');
+		if (
+			bytes.length !== entry.size ||
+			(response.size !== undefined && response.size !== bytes.length)
+		) {
+			throw new Error(`GitHub blob size does not match tree evidence: ${entry.path}`);
+		}
 	}
+	if (bytes.length !== entry.size)
+		throw new Error(`Git blob size does not match tree evidence: ${entry.path}`);
 	const gitBlobSha = createHash('sha1')
 		.update(`blob ${bytes.length}\0`)
 		.update(bytes)
@@ -1338,7 +1579,14 @@ async function resolveGitHubSource(repository, ref, options) {
 			type: entry.type === 'tree' ? 'directory' : 'file',
 			size: entry.size ?? 0,
 		}));
-	validateArchiveEntries(sourceEntries, { maxFiles: 50_000 });
+	// The tree is metadata. Apply the aggregate byte limit to evidence we read,
+	// while retaining path, entry and per-file limits on the tree itself.
+	validateArchiveEntries(sourceEntries, { maxFiles: 50_000, maxTotalBytes: Infinity });
+	const evidenceOptions = {
+		...options,
+		sourceCommit: commit,
+		evidenceBudget: { remainingBytes: DEFAULT_ARCHIVE_LIMITS.maxTotalBytes },
+	};
 
 	const manifestPath = repository.subdirectory
 		? `${repository.subdirectory}/package.json`
@@ -1347,11 +1595,11 @@ async function resolveGitHubSource(repository, ref, options) {
 		(entry) => entry.path === manifestPath && isGitHubRegularBlob(entry),
 	);
 	if (!manifestEntry) throw new Error(`Immutable source has no ${manifestPath}`);
-	const manifestBytes = await fetchGitHubBlob(manifestEntry, options);
+	const manifestBytes = await fetchGitHubBlob(manifestEntry, evidenceOptions);
 	const manifest = parseJsonFile(manifestBytes, 'Immutable source manifest');
 	if (manifest.repository) {
 		const sourceManifestRepository = normalizeRepository(manifest.repository);
-		if (!sameRepository(repository, sourceManifestRepository)) {
+		if (!repositoryMatchesLocation(sourceManifestRepository, repository)) {
 			throw new Error('Immutable source manifest repository contradicts the requested repository');
 		}
 	}
@@ -1377,7 +1625,7 @@ async function resolveGitHubSource(repository, ref, options) {
 	const licenseFiles = [];
 	const noticeFiles = [];
 	for (const entry of candidates.sort((left, right) => left.path.localeCompare(right.path))) {
-		const bytes = await fetchGitHubBlob(entry, options);
+		const bytes = await fetchGitHubBlob(entry, evidenceOptions);
 		const file = {
 			path: entry.path,
 			scope:
@@ -1392,7 +1640,7 @@ async function resolveGitHubSource(repository, ref, options) {
 		treeResponse.tree,
 		repository.subdirectory,
 		manifest,
-		options,
+		evidenceOptions,
 	);
 
 	return {
@@ -1421,7 +1669,11 @@ export async function resolveRemoteInput(parsedInput, rawInput, options = {}) {
 			parsedInput.selector,
 			resolvedOptions,
 		);
-		source = await resolveGitHubSource(registry.repository, registry.gitHead, resolvedOptions);
+		source = await resolveGitHubSource(
+			registry.repository,
+			registry.gitHead ?? registry.sourceProvenance?.commit,
+			resolvedOptions,
+		);
 	} else {
 		const repository = {
 			owner: parsedInput.owner,
@@ -1449,6 +1701,7 @@ export async function resolveRemoteInput(parsedInput, rawInput, options = {}) {
 			registryManifestSha256: registry.manifestSha256,
 			sourceManifestSha256: source.manifestSha256,
 			artifactUrl: registry.artifactUrl,
+			sourceProvenance: registry.sourceProvenance ?? null,
 		}),
 	};
 }

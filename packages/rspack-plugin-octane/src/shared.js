@@ -50,13 +50,15 @@ export function inferRspackEnvironment(target) {
 	return 'client';
 }
 
-const LOADER_OPTION_KEYS = new Set([
+const SHARED_OPTION_KEYS = [
 	'root',
 	'environment',
 	'hmr',
 	'dev',
 	'profile',
 	'strong',
+	'strongDependencies',
+	'knownAttributeSpreads',
 	'exclude',
 	'renderers',
 	'requireDirective',
@@ -64,13 +66,27 @@ const LOADER_OPTION_KEYS = new Set([
 	'mainThreadProgramBackend',
 	'programAddressing',
 	'layerSpecializations',
+	'textTypes',
+];
+// The plugin sets `crossOriginWorkerHost` from Rspack's `output.publicPath`,
+// and passes `sharedWorkerHost` on.
+const LOADER_OPTION_KEYS = new Set([
+	...SHARED_OPTION_KEYS,
+	'crossOriginWorkerHost',
+	'sharedWorkerHost',
 ]);
 const PLUGIN_OPTION_KEYS = new Set([
-	...LOADER_OPTION_KEYS,
+	...SHARED_OPTION_KEYS,
 	'parallel',
 	'runtime',
 	'transpile',
 	'cssModuleConstants',
+	'clientBuildMode',
+	'dataWorker',
+	'dataClient',
+	'sharedWorkerHost',
+	'data',
+	'routes',
 ]);
 const LAYER_SPECIALIZATION_KEYS = new Set([
 	'runtime',
@@ -314,6 +330,50 @@ function normalizeOptions(value, plugin) {
 		throw new TypeError('@octanejs/rspack-plugin: `root` must be a path string.');
 	}
 	if (plugin) normalizeRuntimeRequest(options.runtime);
+	if (plugin) normalizeRuntimeRequest(options.dataWorker, 'dataWorker');
+	if (plugin) normalizeRuntimeRequest(options.dataClient, 'dataClient');
+	if (plugin && options.dataClient !== undefined && options.dataWorker !== undefined) {
+		throw new TypeError('@octanejs/rspack-plugin: pass `dataClient` or `dataWorker`, not both.');
+	}
+	if (options.sharedWorkerHost !== undefined && options.sharedWorkerHost !== 'dataWorker') {
+		throw new TypeError("@octanejs/rspack-plugin: `sharedWorkerHost` must be 'dataWorker'.");
+	}
+	if (
+		plugin &&
+		options.sharedWorkerHost !== undefined &&
+		options.dataWorker === undefined &&
+		options.dataClient === undefined
+	) {
+		throw new TypeError(
+			"@octanejs/rspack-plugin: `sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`.",
+		);
+	}
+	if (
+		plugin &&
+		options.routes !== undefined &&
+		typeof options.routes !== 'boolean' &&
+		(options.routes === null || typeof options.routes !== 'object' || Array.isArray(options.routes))
+	) {
+		throw new TypeError('@octanejs/rspack-plugin: `routes` must be a boolean or { dir?, out? }.');
+	}
+	if (plugin && options.dataClient !== undefined && options.data === false) {
+		throw new TypeError(
+			'@octanejs/rspack-plugin: `dataClient` needs the generated `octane/data/manifest`; drop `data: false`.',
+		);
+	}
+	if (plugin && options.data !== undefined && typeof options.data !== 'boolean') {
+		throw new TypeError('@octanejs/rspack-plugin: `data` must be a boolean when provided.');
+	}
+	if (
+		plugin &&
+		options.clientBuildMode !== undefined &&
+		options.clientBuildMode !== 'production' &&
+		options.clientBuildMode !== 'development'
+	) {
+		throw new TypeError(
+			'@octanejs/rspack-plugin: `clientBuildMode` must be "production" or "development".',
+		);
+	}
 	if (
 		options.environment !== undefined &&
 		options.environment !== 'client' &&
@@ -326,6 +386,7 @@ function normalizeOptions(value, plugin) {
 	assertBooleanOption(options, 'profile');
 	assertBooleanOption(options, 'strong');
 	assertBooleanOption(options, 'requireDirective');
+	assertBooleanOption(options, 'crossOriginWorkerHost');
 	if (
 		options.exclude !== undefined &&
 		(!Array.isArray(options.exclude) || options.exclude.some((entry) => typeof entry !== 'string'))
@@ -333,6 +394,21 @@ function normalizeOptions(value, plugin) {
 		throw new TypeError('@octanejs/rspack-plugin: `exclude` must be an array of path strings.');
 	}
 	if (plugin) assertBooleanOption(options, 'transpile');
+	if (options.textTypes !== undefined) {
+		if (
+			options.textTypes === null ||
+			typeof options.textTypes !== 'object' ||
+			Array.isArray(options.textTypes) ||
+			Object.keys(options.textTypes).some((key) => key !== 'tsconfig') ||
+			typeof options.textTypes.tsconfig !== 'string' ||
+			options.textTypes.tsconfig.trim() !== options.textTypes.tsconfig ||
+			!options.textTypes.tsconfig
+		) {
+			throw new TypeError(
+				'@octanejs/rspack-plugin: `textTypes` must be an object with a non-empty `tsconfig` path.',
+			);
+		}
+	}
 	if (
 		plugin &&
 		options.cssModuleConstants !== undefined &&
@@ -361,6 +437,12 @@ function normalizeOptions(value, plugin) {
 		...(options.dev === undefined ? null : { dev: options.dev }),
 		...(options.profile === undefined ? null : { profile: options.profile }),
 		...(options.strong === undefined ? null : { strong: options.strong }),
+		...(options.strongDependencies === undefined
+			? null
+			: { strongDependencies: options.strongDependencies }),
+		...(options.knownAttributeSpreads === undefined
+			? null
+			: { knownAttributeSpreads: options.knownAttributeSpreads }),
 		...(options.exclude === undefined ? null : { exclude: [...options.exclude] }),
 		...(renderers === undefined ? null : { renderers }),
 		...(universalRuntime === undefined ? null : { universalRuntime }),
@@ -372,9 +454,25 @@ function normalizeOptions(value, plugin) {
 		...(options.requireDirective === undefined
 			? null
 			: { requireDirective: options.requireDirective }),
+		...(options.textTypes === undefined
+			? null
+			: { textTypes: Object.freeze({ tsconfig: options.textTypes.tsconfig }) }),
+		...(options.crossOriginWorkerHost === undefined
+			? null
+			: { crossOriginWorkerHost: options.crossOriginWorkerHost }),
+		...(options.sharedWorkerHost === undefined
+			? null
+			: { sharedWorkerHost: options.sharedWorkerHost }),
 		...(plugin && parallel !== undefined ? { parallel } : null),
+		...(plugin && options.clientBuildMode !== undefined
+			? { clientBuildMode: options.clientBuildMode }
+			: null),
 		...(plugin && options.transpile !== undefined ? { transpile: options.transpile } : null),
 		...(plugin && options.runtime !== undefined ? { runtime: options.runtime } : null),
+		...(plugin && options.dataWorker !== undefined ? { dataWorker: options.dataWorker } : null),
+		...(plugin && options.dataClient !== undefined ? { dataClient: options.dataClient } : null),
+		...(plugin && options.data !== undefined ? { data: options.data } : null),
+		...(plugin && options.routes !== undefined ? { routes: options.routes } : null),
 		...(plugin && options.cssModuleConstants !== undefined
 			? { cssModuleConstants: options.cssModuleConstants }
 			: null),
@@ -566,8 +664,11 @@ export function getOctaneRspackBuildInfo(module) {
 		typeof value.canonicalId === 'string' &&
 		(value.transformKind === 'compile' ||
 			value.transformKind === 'slots' ||
-			value.transformKind === 'client-only-stub') &&
+			value.transformKind === 'client-only-stub' ||
+			value.transformKind === 'server-stubs') &&
 		typeof value.serverRpc === 'boolean' &&
+		(value.resourceQuery === undefined || typeof value.resourceQuery === 'string') &&
+		(value.independentWidgets === undefined || Array.isArray(value.independentWidgets)) &&
 		(value.clientReference === undefined || nestedReferenceValid) &&
 		(value.universalRuntime === undefined || universalRuntimeValid) &&
 		(value.mainThreadProgramCoverage === undefined ||

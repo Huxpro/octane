@@ -1,5 +1,5 @@
 // The pure docs-search engine: sectionizing raw MDX into records and ranking
-// them against a query. No imports and no module state, so it runs anywhere —
+// them against a query. No runtime imports or module state, so it runs anywhere —
 // the website's search dialog builds its index lazily on top of this (see
 // docs-search.ts), and the remote MCP server (mcp/) builds the same index at
 // build time from the same sources.
@@ -10,13 +10,16 @@
 // document's lede record (no hash). Each record keeps its paragraphs and code
 // lines as separate blocks so a result can list the individual matching lines
 // under its section heading, rather than one flattened blob.
+import type { DocMeta } from '../content/docs-meta.ts';
+
 export interface SearchBlock {
 	text: string;
 	/** Came from a ``` fence — rendered monospace. */
 	code: boolean;
 }
 
-export interface SearchRecord {
+export interface DocumentSearchRecord {
+	kind: 'doc';
 	slug: string;
 	docTitle: string;
 	/** Anchor id of the `<h2>` this section opens with; '' for the lede. */
@@ -26,8 +29,39 @@ export interface SearchRecord {
 	blocks: SearchBlock[];
 	text: string;
 	haystack: string;
+	/** Normalized registry search terms: a query equal to one belongs in this document. */
+	searchTerms: Set<string>;
 	/** Position of the owning doc in the curated registry — the tie-breaker. */
 	order: number;
+}
+
+export interface PackageSearchRecord {
+	kind: 'package';
+	/** Canonical project identifier, independent of which authored name matched. */
+	key: string;
+	/** Canonical first-party package name or community project title. */
+	title: string;
+	/** Authored package names, aliases, and public entry points, in display order. */
+	names: readonly string[];
+	purpose: string;
+	owner: string;
+	url: string;
+	normalizedTitle: string;
+	normalizedNames: readonly string[];
+	normalizedPurpose: string;
+	/** Searchable fields only; owner is deliberately excluded. */
+	haystack: string;
+}
+
+export type SearchRecord = DocumentSearchRecord | PackageSearchRecord;
+
+export interface PackageRecordInput {
+	key: string;
+	title: string;
+	names: readonly string[];
+	purpose: string;
+	owner: string;
+	url: string;
 }
 
 export interface DocHeading {
@@ -37,7 +71,8 @@ export interface DocHeading {
 }
 
 /** One section of one document, with the lines inside it that matched. */
-export interface SearchGroup {
+export interface DocumentSearchResult {
+	kind: 'doc';
 	key: string;
 	slug: string;
 	id: string;
@@ -46,6 +81,22 @@ export interface SearchGroup {
 	score: number;
 	lines: SearchLine[];
 }
+
+/** One canonical package/project, regardless of which authored name matched. */
+export interface PackageSearchResult {
+	kind: 'package';
+	key: string;
+	title: string;
+	matchedName: string;
+	purpose: string;
+	owner: string;
+	url: string;
+	score: number;
+}
+
+export type SearchResult = DocumentSearchResult | PackageSearchResult;
+/** Existing exported name retained while consumers migrate to the discriminant. */
+export type SearchGroup = SearchResult;
 
 export interface SearchLine {
 	key: string;
@@ -113,6 +164,47 @@ function blocksFor(raw: string): SearchBlock[] {
 	return blocks;
 }
 
+/**
+ * GitHub's heading anchor for `heading`, so a plain Markdown document links the
+ * same section on GitHub and on the site (the site's rehype step uses it too).
+ */
+export function githubSlug(heading: string): string {
+	return heading
+		.toLowerCase()
+		.replace(/[^\w\- ]/g, '')
+		.trim()
+		.replace(/ /g, '-');
+}
+
+/**
+ * Rewrite a plain Markdown document's `## ` and `### ` headings (outside code
+ * fences) into the `<h2 id="…">` shape the sectionizer reads, with GitHub's ids.
+ */
+export function liftMarkdownHeadings(markdown: string): string {
+	let inFence = false;
+	return markdown
+		.split('\n')
+		.map((line) => {
+			if (line.trimStart().startsWith('```')) inFence = !inFence;
+			const heading = inFence ? null : /^(#{2,3}) (.+)$/.exec(line);
+			if (!heading) return line;
+			const level = heading[1].length;
+			const title = heading[2].replace(/`/g, '').trim();
+			return `<h${level} id="${githubSlug(title)}">${title}</h${level}>`;
+		})
+		.join('\n');
+}
+
+/** A raw doc source in the sectionizer's shape: `.md` headings are lifted, `.mdx` authors its own. */
+export function docSource(path: string, raw: string): string {
+	return path.endsWith('.md') ? liftMarkdownHeadings(raw) : raw;
+}
+
+/** `…/docs/quick-start.mdx` or `…/docs/best-practices.md` → its slug. */
+export function docSlugOf(path: string): string {
+	return path.slice(path.lastIndexOf('/') + 1).replace(/\.mdx?$/, '');
+}
+
 const HEADING = /<h2\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h2>/g;
 const DOC_HEADING = /<h([23])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g;
 
@@ -128,18 +220,20 @@ export function headingsFor(source: string): DocHeading[] {
 }
 
 export function recordsFor(
-	slug: string,
-	docTitle: string,
+	doc: Pick<DocMeta, 'slug' | 'title' | 'sections' | 'searchTerms'>,
 	order: number,
 	source: string,
-): SearchRecord[] {
+): DocumentSearchRecord[] {
+	const { slug, title: docTitle } = doc;
+	const searchTerms = new Set<string>();
 	const body = source.replace(/^---[\s\S]*?---/, '');
-	const records: SearchRecord[] = [];
+	const records: DocumentSearchRecord[] = [];
 	const push = (id: string, title: string, raw: string) => {
 		const blocks = blocksFor(raw);
 		const text = blocks.map((b) => b.text).join(' ');
 		if (!text) return;
 		records.push({
+			kind: 'doc',
 			slug,
 			docTitle,
 			id,
@@ -147,6 +241,7 @@ export function recordsFor(
 			blocks,
 			text,
 			haystack: (docTitle + ' ' + title + ' ' + text).toLowerCase(),
+			searchTerms,
 			order,
 		});
 	};
@@ -162,19 +257,73 @@ export function recordsFor(
 		match = HEADING.exec(body);
 		push(id, title, body.slice(start, match ? match.index : body.length));
 	}
+	if (doc.searchTerms?.length) {
+		addSearchTerms(
+			records.find((record) => record.id === doc.sections?.[0]?.id) ?? records[0],
+			doc.searchTerms,
+		);
+	}
+	for (const section of doc.sections ?? []) {
+		if (!section.searchTerms?.length) continue;
+		const target = records.find((record) => record.id === section.id);
+		if (!target) {
+			throw new Error(`Search terms for ${slug}#${section.id} must target an indexed h2 section`);
+		}
+		addSearchTerms(target, section.searchTerms);
+	}
 	return records;
 }
 
 /** Add metadata-only aliases to one section without putting them in rendered prose. */
-export function addSearchTerms(
-	record: SearchRecord | undefined,
-	terms: readonly string[] | undefined,
-): void {
-	if (!record || !terms?.length) return;
+function addSearchTerms(record: DocumentSearchRecord | undefined, terms: readonly string[]): void {
+	if (!record) return;
 	const block = { text: terms.join(' · '), code: false };
 	record.blocks.push(block);
 	record.text += ' ' + block.text;
 	record.haystack += ' ' + block.text.toLowerCase();
+	for (const term of terms) record.searchTerms.add(normalize(term));
+}
+
+function normalize(value: string): string {
+	return value.normalize('NFKC').trim().toLowerCase();
+}
+
+function authoredNameMatches(name: string, value: string): boolean {
+	if (name.includes(value)) return true;
+	const wildcardAt = name.indexOf('*');
+	if (wildcardAt === -1) return false;
+	const prefix = name.slice(0, wildcardAt);
+	return value.length > prefix.length && value.startsWith(prefix);
+}
+
+/** Build one canonical package record from consumer-owned package metadata. */
+export function packageRecordFor(input: PackageRecordInput): PackageSearchRecord {
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (const name of input.names) {
+		const normalized = normalize(name);
+		if (!normalized || seen.has(normalized)) continue;
+		seen.add(normalized);
+		names.push(name);
+	}
+	if (names.length === 0) names.push(input.title);
+	const normalizedTitle = normalize(input.title);
+	const normalizedNames = names.map(normalize);
+	const normalizedPurpose = normalize(input.purpose);
+
+	return {
+		kind: 'package',
+		key: input.key,
+		title: input.title,
+		names,
+		purpose: input.purpose,
+		owner: input.owner,
+		url: input.url,
+		normalizedTitle,
+		normalizedNames,
+		normalizedPurpose,
+		haystack: [normalizedTitle, ...normalizedNames, normalizedPurpose].join(' '),
+	};
 }
 
 function escapeRegExp(term: string): string {
@@ -219,25 +368,95 @@ function markLine(text: string, pattern: RegExp): SnippetPart[] {
 }
 
 /**
- * Rank sections against a query. Every term must appear somewhere in the
- * section (AND); title matches outrank prose matches, a contiguous phrase
- * outranks scattered terms, and a section that keeps returning to a term
- * outranks one that merely mentions it. Each result carries the individual
- * lines that matched (up to `linesPerGroup`), so the dialog can show them.
+ * Rank document sections and canonical packages against a query. Every term
+ * must appear somewhere in one record (AND). Document scoring is unchanged;
+ * package scoring considers only canonical/authored names and purpose, never
+ * ownership or catalog source.
  */
+export function searchDocs(
+	index: readonly DocumentSearchRecord[],
+	query: string,
+	limit?: number,
+	linesPerGroup?: number,
+): DocumentSearchResult[];
+export function searchDocs(
+	index: readonly PackageSearchRecord[],
+	query: string,
+	limit?: number,
+	linesPerGroup?: number,
+): PackageSearchResult[];
+export function searchDocs(
+	index: readonly SearchRecord[],
+	query: string,
+	limit?: number,
+	linesPerGroup?: number,
+): SearchResult[];
 export function searchDocs(
 	index: readonly SearchRecord[],
 	query: string,
 	limit = 6,
 	linesPerGroup = 4,
-): SearchGroup[] {
-	const q = query.trim().toLowerCase();
+): SearchResult[] {
+	const q = normalize(query);
 	if (q.length < 2) return [];
 	const terms = q.split(/\s+/);
 	const pattern = new RegExp('(' + terms.map(escapeRegExp).join('|') + ')', 'ig');
+	const phrasePattern = new RegExp('\\b' + escapeRegExp(q) + '\\b');
 
-	const groups: SearchGroup[] = [];
+	const groups: SearchResult[] = [];
 	for (const record of index) {
+		if (record.kind === 'package') {
+			const title = record.normalizedTitle;
+			const names = record.normalizedNames;
+			const purpose = record.normalizedPurpose;
+			if (
+				!terms.every(
+					(term) =>
+						title.includes(term) ||
+						purpose.includes(term) ||
+						names.some((name) => authoredNameMatches(name, term)),
+				)
+			) {
+				continue;
+			}
+			let score = 0;
+			for (const term of terms) {
+				if (title.includes(term)) score += 8;
+				if (names.some((name) => authoredNameMatches(name, term))) score += 8;
+				if (purpose.includes(term)) score += 2;
+			}
+			const exact = names.findIndex((name) => name === q);
+			const wildcard = names.findIndex((name) => {
+				const wildcardAt = name.indexOf('*');
+				return (
+					wildcardAt !== -1 && q.length > wildcardAt && q.startsWith(name.slice(0, wildcardAt))
+				);
+			});
+			const containing = names.findIndex((name) => name.includes(q));
+			if (exact >= 0 || wildcard >= 0) score += 28;
+			else if (containing >= 0) score += 16;
+			if (title.includes(q)) score += 12;
+			if (purpose.includes(q)) score += 6;
+			if (phrasePattern.test(purpose)) score += 4;
+			score += Math.min(occurrences(purpose, q), 6) * 2;
+
+			const matchedName =
+				record.names[
+					exact >= 0 ? exact : wildcard >= 0 ? wildcard : containing >= 0 ? containing : 0
+				];
+			groups.push({
+				kind: 'package',
+				key: 'package:' + record.key,
+				title: record.title,
+				matchedName,
+				purpose: record.purpose,
+				owner: record.owner,
+				url: record.url,
+				score,
+			});
+			continue;
+		}
+
 		if (!terms.every((term) => record.haystack.includes(term))) continue;
 
 		const title = record.title.toLowerCase();
@@ -251,10 +470,14 @@ export function searchDocs(
 		if (title.includes(q)) score += 12;
 		if (text.includes(q)) score += 6;
 		// A whole-word prose hit beats an incidental substring ("state" in "stateful").
-		if (new RegExp('\\b' + escapeRegExp(q) + '\\b').test(text)) score += 4;
+		if (phrasePattern.test(text)) score += 4;
 		// Term frequency: the section that keeps returning to a term is the one
 		// that documents it, rather than one that merely uses it in an example.
 		score += Math.min(occurrences(text, q), 6) * 2;
+		// A curated search term names the document that owns the query, above a
+		// guide that merely uses it in every example. The whole document rises,
+		// so its own sections keep their order.
+		if (record.searchTerms.has(q)) score += 24;
 
 		// Prefer lines carrying the whole query, then any single term. A section
 		// that only matched through its heading still shows its opening lines.
@@ -273,6 +496,7 @@ export function searchDocs(
 			}));
 
 		groups.push({
+			kind: 'doc',
 			key: record.slug + '#' + record.id,
 			slug: record.slug,
 			id: record.id,
@@ -283,10 +507,26 @@ export function searchDocs(
 		});
 	}
 
-	// Ties are common (two docs can both title a section "Install …"), so fall
-	// back to the curated registry order — earlier docs are the friendlier answer.
-	const rank = new Map(index.map((r) => [r.slug + '#' + r.id, r.order]));
+	// Document ties retain curated registry order. Package ties use their
+	// normalized canonical key, never ownership or catalog source.
+	const rank = new Map(
+		index
+			.filter((record): record is DocumentSearchRecord => record.kind === 'doc')
+			.map((record) => [record.slug + '#' + record.id, record.order]),
+	);
 	return groups
-		.sort((a, b) => b.score - a.score || (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0))
+		.sort((a, b) => {
+			const score = b.score - a.score;
+			if (score !== 0) return score;
+			if (a.kind === 'doc' && b.kind === 'doc') {
+				return (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0);
+			}
+			if (a.kind === 'package' && b.kind === 'package') {
+				const aKey = normalize(a.key);
+				const bKey = normalize(b.key);
+				return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+			}
+			return a.kind === 'package' ? -1 : 1;
+		})
 		.slice(0, limit);
 }

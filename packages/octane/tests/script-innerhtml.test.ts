@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { compile } from 'octane/compiler';
 import * as ServerRuntime from 'octane/server';
 import { flushSync, hydrateRoot } from '../src/index.js';
+import { resetFloatResourceState } from '../src/internal/client.js';
 import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 import { collectPipeableStream } from './_server-stream.js';
 import { mount } from './_helpers.js';
@@ -117,6 +119,53 @@ describe('<script> content contract', () => {
 				expect(JSON.parse(scripts[0].textContent ?? '')).toEqual(BREAKOUT_VALUE);
 			}
 		}
+	});
+
+	it('preserves script children in buffered and streamed HTML and adopts the parsed script nodes', async () => {
+		const props = { source: EXECUTABLE_SOURCE };
+		const buffered = ServerRuntime.renderToString(server['ScriptChildren'], props);
+		const streamed = await collectPipeableStream(server['ScriptChildren'], props);
+		expect(streamed.errors).toEqual([]);
+		for (const html of [buffered.html, streamed.html]) {
+			const container = document.createElement('div');
+			container.innerHTML = html;
+			const [literal, dynamic] = container.querySelectorAll('script');
+			expect(literal.textContent).toBe("window.literal = '&<> &lt;';");
+			expect(dynamic.nonce).toBe('fixture-nonce');
+			expect(container.querySelectorAll('script')).toHaveLength(2);
+			expect(container.querySelector('[data-pwn]')).toBeNull();
+
+			const isolatedWindow: { __octaneScriptValue?: unknown } = {};
+			new Function('window', dynamic.textContent ?? '')(isolatedWindow);
+			expect(isolatedWindow.__octaneScriptValue).toEqual(BREAKOUT_VALUE);
+
+			document.body.appendChild(container);
+			const onRecoverableError = vi.fn();
+			const root = hydrateRoot(container, client.ScriptChildren, props, { onRecoverableError });
+			try {
+				flushSync(() => {});
+				await Promise.resolve();
+				expect(container.querySelector('[data-kind="literal"]')).toBe(literal);
+				expect(container.querySelector('[nonce]')).toBe(dynamic);
+				expect(onRecoverableError).not.toHaveBeenCalled();
+
+				const source = 'window.updated = "<&>";';
+				flushSync(() => root.render(client.ScriptChildren, { source }));
+				expect(container.querySelector('[nonce]')).toBe(dynamic);
+				expect(dynamic.textContent).toBe(source);
+			} finally {
+				root.unmount();
+				container.remove();
+			}
+		}
+	});
+
+	it('keeps ordinary text serialization for an SVG script children prop', () => {
+		const source = '<sample>&lt;</sample>';
+		const { html } = ServerRuntime.renderToString(server['ForeignScriptChildren'], { source });
+		const script = parseFragment(html).querySelector('script');
+		expect(script?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+		expect(script?.textContent).toBe(source);
 	});
 
 	it('hydrates the server-safe script spelling by adoption and applies later updates', () => {
@@ -341,6 +390,27 @@ describe('<script> content contract', () => {
 		);
 	});
 
+	it('rejects a static script body that an HTML end tag would cut short', () => {
+		for (const mode of ['client', 'server'] as const) {
+			for (const endTag of ['</ScRiPt>', '</SCRIPT >']) {
+				expect(() =>
+					compile(
+						`export function App() @{\n\t<script type="application/json">{"b":"${endTag}"}</script>\n}\n`,
+						'script-end-tag.tsrx',
+						{ mode },
+					),
+				).toThrow(/can end a script in HTML/);
+			}
+			expect(() =>
+				compile(
+					`export function App() @{\n\t<script type="application/json">{"b":"<\\/ScRiPt>"}</script>\n}\n`,
+					'script-end-tag.tsrx',
+					{ mode },
+				),
+			).not.toThrow();
+		}
+	});
+
 	it('hydrates a value-position static script without rewriting its server-safe text', () => {
 		const { html } = ServerRuntime.renderToString(server.ConditionalStaticJsonScript, {
 			show: true,
@@ -512,6 +582,57 @@ describe('<style> raw-text hydration', () => {
 			root.unmount();
 			warning.mockRestore();
 			container.remove();
+		}
+	});
+});
+
+describe('owned executable templates', () => {
+	it('keeps repeated async scripts at their authored SSR sites without resource deduplication', () => {
+		const { html } = ServerRuntime.renderToString(server.OwnedAsyncScripts, {});
+		const fragment = parseFragment(html);
+		const scripts = [...fragment.querySelectorAll('section > script')];
+		expect(scripts).toHaveLength(2);
+		for (const script of scripts) {
+			expect(script.getAttribute('src')).toBe('/execution.js');
+			expect(script.getAttribute('nonce')).toBe('owned-nonce');
+			expect(script.hasAttribute('__executeOnMount')).toBe(false);
+		}
+	});
+});
+
+describe('script option compatibility', () => {
+	it('retains ordinary resource deduplication and lifetime with literal false', () => {
+		const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const mounted = mount(client.OrdinaryAsyncScripts);
+		try {
+			expect(mounted.findAll('script')).toHaveLength(0);
+			const scripts = document.head.querySelectorAll('script[src="/ordinary-resource.js"]');
+			expect(scripts).toHaveLength(1);
+			expect(scripts[0].hasAttribute('__executeOnMount')).toBe(false);
+			mounted.unmount();
+			expect(scripts[0].isConnected).toBe(true);
+			expect(warning).not.toHaveBeenCalled();
+			const html = ServerRuntime.renderToString(server.OrdinaryAsyncScripts, {}).html;
+			const fragment = parseFragment(html);
+			expect(fragment.querySelectorAll('script')).toHaveLength(1);
+			expect(fragment.querySelectorAll('section > script')).toHaveLength(0);
+			expect(fragment.querySelector('script')!.hasAttribute('__executeOnMount')).toBe(false);
+		} finally {
+			mounted.unmount();
+			document.head
+				.querySelectorAll('script[src="/ordinary-resource.js"]')
+				.forEach((script) => script.remove());
+			resetFloatResourceState();
+			warning.mockRestore();
+		}
+	});
+
+	it('preserves an opaque component destination namespace', () => {
+		const mounted = mount(client.ForeignExecutingScript);
+		try {
+			expect(mounted.find('script').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		} finally {
+			mounted.unmount();
 		}
 	});
 });

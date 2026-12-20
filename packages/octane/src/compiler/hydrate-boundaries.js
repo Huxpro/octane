@@ -7,9 +7,129 @@
  * module cache is required. This is important for Rspack, whose loader is
  * intentionally instantiated afresh for every resource query.
  */
-import { builders as b, parseModule } from '@tsrx/core';
+import { builders as b, parseModule, strongHash } from '@tsrx/core';
+import { adoptTemplateShape } from './parser-template-shape.js';
+import { inheritGeneratedOrigin } from './generated-origin.js';
+import {
+	createLexicalAnalysis,
+	forEachRuntimeAstChild,
+	isIdentifierReference,
+} from './compile-universal.js';
+import { formatDomBindingIslandRequest } from './dom-binding-request.js';
+import { findPrivateCompiledContextProofs } from './private-context.js';
+import { isGeneratedSignalHandleCall } from './native-attribute-reads.js';
 
 export const HYDRATE_QUERY_PARAM = 'octane-hydrate';
+
+// Only this extraction pass can certify the loader/child ABI. Keep provenance
+// off authored attributes and parser metadata; COW rewrites preserve tag nodes.
+const compiledSplitHydrateTags = new WeakMap();
+
+export function compiledSplitHydrateTagsForAst(ast) {
+	return compiledSplitHydrateTags.get(ast);
+}
+
+// Query captures keep module-owned identities, but their generated const
+// bindings no longer look like imports or same-module declarations. Keep that
+// provenance on the prepared tree, outside parser metadata and authored props.
+const splitModuleCaptures = new WeakMap();
+export function moduleCapturesForHydrateAst(ast) {
+	return splitModuleCaptures.get(ast);
+}
+
+// An independent boundary qualifies: its own root renders the children, so the
+// parent's entry only decides whether the general child renderer ships.
+function isCompiledSplitHydrateBoundary(boundary) {
+	if (boundary.disabled || boundary.permanentStatic) return false;
+	const opening = boundary.node.openingElement;
+	if (opening.name?.type !== 'JSXIdentifier') return false;
+	if (
+		(opening.attributes ?? []).some((attribute) => {
+			const name = attribute.name?.name;
+			return (
+				attribute.type !== 'JSXAttribute' ||
+				attribute.name?.type !== 'JSXIdentifier' ||
+				typeof name !== 'string' ||
+				name === 'children' ||
+				name === 'fallback' ||
+				name.startsWith('__')
+			);
+		})
+	)
+		return false;
+	return !(boundary.node.children ?? []).some((child) => {
+		const expression = unwrapExpression(
+			child.type === 'JSXExpressionContainer' ? child.expression : null,
+		);
+		return ['ArrowFunctionExpression', 'FunctionExpression'].includes(expression?.type);
+	});
+}
+
+// Generated captures preserve a proven private Context identity, not an authored
+// escape. Certificates belong only to this prepared AST and exact parser tags.
+const privateSplitContexts = new WeakMap();
+export function privateCompiledContextsForHydrateAst(ast) {
+	return privateSplitContexts.get(ast);
+}
+
+function privateContextCaptureBoundary(boundary) {
+	if (boundary.disabled || boundary.independent || boundary.permanentStatic) return false;
+	const opening = boundary.node.openingElement;
+	if (opening?.name?.type !== 'JSXIdentifier') return false;
+	return (opening.attributes ?? []).every((attribute) => {
+		const name = attribute.name?.name;
+		return (
+			attribute.type === 'JSXAttribute' &&
+			attribute.name?.type === 'JSXIdentifier' &&
+			typeof name === 'string' &&
+			name !== 'children' &&
+			!name.startsWith('__')
+		);
+	});
+}
+
+function originalSplitContextProofs(analysis, moduleMovePlan, isDescriptorChildrenImport) {
+	const contexts = findPrivateCompiledContextProofs(analysis.ast, isDescriptorChildrenImport);
+	if (contexts.size === 0) return contexts;
+	const captured = new Set();
+	for (const boundary of analysis.boundaries) {
+		if (boundary.disabled || hasPermanentStaticAncestor(boundary)) continue;
+		const moduleBindings = moduleMovePlan.bindingsByPath.get(boundary.path) ?? new Set();
+		const names = collectCaptures(
+			boundary.node.children,
+			analysis.imports.importBindings,
+			boundary.shadowedImports,
+			moduleBindings.size === 0 ? null : moduleBindings,
+		);
+		for (const name of names) {
+			if (!contexts.has(name)) continue;
+			if (!privateContextCaptureBoundary(boundary)) contexts.delete(name);
+			else captured.add(name);
+		}
+	}
+	return new Map([...contexts].filter(([name]) => captured.has(name)));
+}
+
+function certifySplitContexts(ast, contexts, captureBindings) {
+	if (contexts.size === 0) return;
+	const byId = new Map(),
+		byTag = new Map(),
+		present = new WeakSet();
+	for (const [name, context] of contexts) {
+		byId.set(context.id, context.callee);
+		for (const tag of context.providerTags) byTag.set(tag, captureBindings.get(name) ?? context.id);
+	}
+	const callees = new Set(),
+		providers = new Map();
+	mapAstCow(ast, (node) => {
+		present.add(node);
+		if (byId.has(node)) callees.add(byId.get(node));
+		if (byTag.has(node)) providers.set(node, byTag.get(node));
+		return undefined;
+	});
+	for (const [tag, binding] of providers) if (!present.has(binding)) providers.delete(tag);
+	if (callees.size > 0 || providers.size > 0) privateSplitContexts.set(ast, { callees, providers });
+}
 
 const SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
 const TRANSPARENT_TS_EXPRESSIONS = new Set([
@@ -20,28 +140,6 @@ const TRANSPARENT_TS_EXPRESSIONS = new Set([
 	'TSSatisfiesExpression',
 	'TSTypeAssertion',
 ]);
-
-function inheritGeneratedOrigin(root, origin) {
-	const seen = new WeakSet();
-	const visit = (value) => {
-		if (!value || typeof value !== 'object' || seen.has(value)) return;
-		seen.add(value);
-		if (Array.isArray(value)) {
-			for (const item of value) visit(item);
-			return;
-		}
-		if (typeof value.type === 'string' && value.loc == null && origin?.loc != null) {
-			value.start = origin.start;
-			value.end = origin.end;
-			value.loc = origin.loc;
-		}
-		for (const [key, child] of Object.entries(value)) {
-			if (!SKIP_KEYS.has(key)) visit(child);
-		}
-	};
-	visit(root);
-	return root;
-}
 
 function mapAstCow(value, replace) {
 	if (!value || typeof value !== 'object') return value;
@@ -106,6 +204,49 @@ function jsxExpressionAttribute(name, expression, origin) {
 			false,
 			origin,
 		),
+		origin,
+	);
+}
+
+function objectProperty(name, value) {
+	return b.prop('init', b.id(name), value);
+}
+
+function independentManifestExpression(manifest, captures, origin) {
+	const template = b.object([
+		objectProperty('version', b.literal(1)),
+		objectProperty(
+			'boundaryId',
+			b.literal(manifest.boundaryId, JSON.stringify(manifest.boundaryId)),
+		),
+		objectProperty(
+			'exportName',
+			b.literal(manifest.exportName, JSON.stringify(manifest.exportName)),
+		),
+		objectProperty(
+			'captureSchema',
+			b.array(
+				manifest.captureSchema.map((capture) =>
+					b.object([
+						objectProperty('name', b.literal(capture.name, JSON.stringify(capture.name))),
+						objectProperty('type', b.literal('json', "'json'")),
+					]),
+				),
+			),
+		),
+		objectProperty('hookSeed', b.literal(manifest.hookSeed)),
+		objectProperty('idSeed', b.literal(manifest.idSeed)),
+		objectProperty(
+			'signalSites',
+			b.array(manifest.signalSites.map((site) => b.literal(site, JSON.stringify(site)))),
+		),
+		objectProperty('parentDependencies', b.literal(false, 'false')),
+	]);
+	return inheritGeneratedOrigin(
+		b.object([
+			objectProperty('manifestTemplate', template),
+			objectProperty('captures', b.array(captures.map((name) => b.id(name)))),
+		]),
 		origin,
 	);
 }
@@ -249,6 +390,7 @@ function collectImports(ast) {
 	const hydrateNames = new Set();
 	const hookNames = new Set();
 	const neverNames = new Set();
+	const conditionNames = new Set();
 	const importBindings = new Set();
 	const declarations = [];
 	for (const statement of ast.body ?? []) {
@@ -281,14 +423,16 @@ function collectImports(ast) {
 				statement.importKind !== 'type' &&
 				specifier.type === 'ImportSpecifier' &&
 				specifier.importKind !== 'type' &&
-				nameOf(specifier.imported) === 'never' &&
+				(nameOf(specifier.imported) === 'never' || nameOf(specifier.imported) === 'condition') &&
 				specifier.local?.name
 			) {
-				neverNames.add(specifier.local.name);
+				(nameOf(specifier.imported) === 'never' ? neverNames : conditionNames).add(
+					specifier.local.name,
+				);
 			}
 		}
 	}
-	return { declarations, hookNames, hydrateNames, neverNames, importBindings };
+	return { declarations, hookNames, hydrateNames, neverNames, conditionNames, importBindings };
 }
 
 function addRelevantBindings(pattern, shadowed, relevant) {
@@ -331,6 +475,87 @@ function literalSplitDisabled(node) {
 			? unwrapExpression(split.value.expression)
 			: split.value;
 	return value?.type === 'Literal' && value.value === false;
+}
+
+function literalIndependentEnabled(node, filename) {
+	let independent = null;
+	let hasSpread = false;
+	for (const attribute of node.openingElement?.attributes ?? []) {
+		if (attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute') {
+			hasSpread = true;
+			continue;
+		}
+		if (jsxAttributeName(attribute) === 'independent') independent = attribute;
+	}
+	if (independent === null) return false;
+	const raw =
+		independent.value == null
+			? null
+			: independent.value.type === 'JSXExpressionContainer'
+				? unwrapExpression(independent.value.expression)
+				: independent.value;
+	const enabled = independent.value == null || (raw?.type === 'Literal' && raw.value === true);
+	const disabled = raw?.type === 'Literal' && raw.value === false;
+	if (!enabled && !disabled) {
+		throw extractionError(
+			'OCTANE_HYDRATE_INDEPENDENT_LITERAL',
+			filename,
+			independent,
+			'`independent` must be the literal `true` or `false` so standalone ownership is decided at build time',
+		);
+	}
+	if (enabled && hasSpread) {
+		throw extractionError(
+			'OCTANE_HYDRATE_INDEPENDENT_SPREAD',
+			filename,
+			independent,
+			'an independent boundary cannot combine its ownership request with Hydrate prop spreads; author the boundary options directly',
+		);
+	}
+	if (enabled && literalSplitDisabled(node)) {
+		throw extractionError(
+			'OCTANE_HYDRATE_INDEPENDENT_SPLIT',
+			filename,
+			independent,
+			'an independent boundary requires its own split client entry; remove `split={false}` or remove `independent`',
+		);
+	}
+	return enabled;
+}
+
+/**
+ * An independent island activates without its lexical parent, so the client
+ * cannot re-evaluate `when`. The server serializes each built-in automatic
+ * strategy's parameters; reject the authored forms that need the parent:
+ * function-form `when` and `condition()`. Opaque values are checked at SSR.
+ */
+function assertIndependentWhen(node, conditionNames, shadowedImports, filename) {
+	for (const attribute of node.openingElement?.attributes ?? []) {
+		if (jsxAttributeName(attribute) !== 'when') continue;
+		const raw =
+			attribute.value?.type === 'JSXExpressionContainer'
+				? attribute.value.expression
+				: attribute.value;
+		const expression = unwrapExpression(raw);
+		const callee =
+			expression?.type === 'CallExpression' ? unwrapExpression(expression.callee) : null;
+		const kind =
+			expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
+				? 'a function-form `when`'
+				: callee?.type === 'Identifier' &&
+					  conditionNames.has(callee.name) &&
+					  !shadowedImports.has(callee.name)
+					? '`condition()`'
+					: null;
+		if (kind !== null) {
+			throw extractionError(
+				'OCTANE_HYDRATE_INDEPENDENT_WHEN',
+				filename,
+				attribute,
+				`an independent boundary cannot use ${kind} because its lexical parent never runs on the client to re-evaluate it. Use load(), idle(), visible(), media(), interaction(), or never(), or remove \`independent\``,
+			);
+		}
+	}
 }
 
 /**
@@ -394,7 +619,8 @@ function isFunction(node) {
 
 function isRenderableChild(child) {
 	if (!child || child.type === 'JSXStyleElement') return false;
-	if (child.type === 'JSXText') return !/^\s*$/.test(child.value ?? '');
+	// JSX whitespace, read from the text as written: a decoded `&nbsp;` renders.
+	if (child.type === 'JSXText') return !/^[ \t\r\n]*$/.test(child.raw ?? child.value ?? '');
 	if (child.type === 'JSXExpressionContainer') {
 		return child.expression != null && child.expression.type !== 'JSXEmptyExpression';
 	}
@@ -438,6 +664,168 @@ function isHookCall(node, hookNames) {
 		node.callee.property?.type === 'Identifier' &&
 		/^use(?:[A-Z0-9_]|$)/.test(node.callee.property.name)
 	);
+}
+
+function collectSubtreeNodes(value, output) {
+	if (!value || typeof value !== 'object') return;
+	if (Array.isArray(value)) {
+		for (const child of value) collectSubtreeNodes(child, output);
+		return;
+	}
+	if (output.has(value)) return;
+	output.add(value);
+	for (const [key, child] of Object.entries(value)) {
+		if (!SKIP_KEYS.has(key)) collectSubtreeNodes(child, output);
+	}
+}
+
+function subtreeContainsNode(root, target) {
+	if (root === target) return true;
+	const seen = new WeakSet();
+	const visit = (value) => {
+		if (!value || typeof value !== 'object') return false;
+		if (Array.isArray(value)) {
+			for (const child of value) {
+				if (visit(child)) return true;
+			}
+			return false;
+		}
+		if (seen.has(value)) return false;
+		seen.add(value);
+		if (value === target) return true;
+		for (const [key, child] of Object.entries(value)) {
+			if (!SKIP_KEYS.has(key) && visit(child)) return true;
+		}
+		return false;
+	};
+	return visit(root);
+}
+
+function collectOwnStyleBlocks(nodes) {
+	const blocks = [];
+	for (const node of nodes ?? []) {
+		if (node?.type === 'JSXStyleElement' && !isFloatStyleResource(node)) blocks.push(node);
+	}
+	return blocks;
+}
+
+function isFloatStyleResource(node) {
+	let hasHref = false;
+	let hasPrecedence = false;
+	for (const attribute of node.openingElement?.attributes ?? []) {
+		if (attribute?.type !== 'JSXAttribute' && attribute?.type !== 'Attribute') continue;
+		const name = jsxAttributeName(attribute);
+		if (name === 'href') hasHref = true;
+		else if (name === 'precedence') hasPrecedence = true;
+	}
+	return hasHref && hasPrecedence;
+}
+
+function isStampableHost(node) {
+	if (node?.type !== 'JSXElement' && node?.type !== 'Element') return false;
+	if (node.metadata?.dynamicElement) return true;
+	const name = node.openingElement?.name ?? node.name;
+	if (!name) return false;
+	if (name.type === 'JSXIdentifier' || name.type === 'Identifier') {
+		return name.name !== 'style' && !/^[A-Z]/.test(name.name);
+	}
+	// Namespaced hosts (`svg:rect`) are stamped by the style-scope pass;
+	// member expressions are composites and are not.
+	return name.type === 'JSXNamespacedName' || name.type === 'NamespacedName';
+}
+
+function walkStampableHosts(node, visitHost) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) walkStampableHosts(child, visitHost);
+		return;
+	}
+	if (isFunction(node)) return;
+	if (isStampableHost(node)) visitHost(node);
+	for (const [key, child] of Object.entries(node)) {
+		if (!SKIP_KEYS.has(key)) walkStampableHosts(child, visitHost);
+	}
+}
+
+/**
+ * A children list that holds standalone `<style>` blocks is one lexical style
+ * scope (plan S8.5 / RFC sibling scopes). Extraction is safe when that whole
+ * scope — its blocks and the host elements they stamp — sits inside the split
+ * boundary, because both compiles keep the authored-position hash. A scope
+ * that has blocks or stamped hosts on both sides of the boundary would emit
+ * disagreeing class lists; that is still `OCTANE_HYDRATE_SPLIT_STYLE`. Styles
+ * nested in functions never joined the enclosing scopes and are not checked.
+ */
+function styleScopeStraddlesBoundary(list, own, inside) {
+	let hasInside = false;
+	let hasOutside = false;
+	const mark = (node) => {
+		if (inside.has(node)) hasInside = true;
+		else hasOutside = true;
+	};
+	for (const block of own) mark(block);
+	for (const item of list) {
+		if (own.includes(item)) continue;
+		walkStampableHosts(item, mark);
+	}
+	return hasInside && hasOutside;
+}
+
+function assertHydrateStyleScopes(boundary, filename) {
+	const styleValidation =
+		boundary.ast === boundary.styleValidation?.root ? boundary.styleValidation : null;
+	if (styleValidation?.absent) return;
+	let hasStyle = false;
+	const inside = new WeakSet();
+	collectSubtreeNodes(boundary.node.children, inside);
+	const seenLists = new WeakSet();
+	const seen = new WeakSet();
+	const visit = (node, inFunction) => {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, inFunction);
+			return;
+		}
+		if (seen.has(node)) return;
+		seen.add(node);
+		if (node.type === 'JSXStyleElement') hasStyle = true;
+		if (TRANSPARENT_TS_EXPRESSIONS.has(node.type)) {
+			visit(node.expression, inFunction);
+			return;
+		}
+		if (!inFunction && isFunction(node)) {
+			const nested = !subtreeContainsNode(node, boundary.node);
+			for (const [key, child] of Object.entries(node)) {
+				if (!SKIP_KEYS.has(key)) visit(child, nested);
+			}
+			return;
+		}
+		if (
+			!inFunction &&
+			(node.type === 'JSXElement' || node.type === 'JSXFragment' || node.type === 'Element') &&
+			Array.isArray(node.children)
+		) {
+			const own = collectOwnStyleBlocks(node.children);
+			if (own.length > 0 && !seenLists.has(node.children)) {
+				seenLists.add(node.children);
+				if (styleScopeStraddlesBoundary(node.children, own, inside)) {
+					const reported = own.find((block) => inside.has(block)) ?? own[0];
+					throw extractionError(
+						'OCTANE_HYDRATE_SPLIT_STYLE',
+						filename,
+						reported,
+						'a scoped <style> cannot straddle a split Hydrate boundary — its style scope has blocks or stamped elements on both sides. Keep the whole scope inside the boundary, move it entirely outside, extract a child component, or set `split={false}`',
+					);
+				}
+			}
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (!SKIP_KEYS.has(key)) visit(child, inFunction);
+		}
+	};
+	visit(boundary.ast ?? boundary.node, false);
+	// Every boundary visits the same module nodes, even when a function is unrelated to that boundary.
+	if (styleValidation && !hasStyle) styleValidation.absent = true;
 }
 
 function validateBoundary(boundary, filename, hookNames) {
@@ -489,20 +877,6 @@ function validateBoundary(boundary, filename, hookNames) {
 				'direct hook calls cannot move into a split child. Call the hook in a child component or set `split={false}`',
 			);
 		}
-		// `directHooks` also marks the owning component's direct render scope: a
-		// scoped <style> there belongs to that component's single style scope,
-		// which extraction would tear in half (the server annotates the whole
-		// component with one scope hash; the split chunk would compile the sheet
-		// under another). Styles nested inside functions never joined the
-		// component scope, so they move freely.
-		if (directHooks && node.type === 'JSXStyleElement') {
-			throw extractionError(
-				'OCTANE_HYDRATE_SPLIT_STYLE',
-				filename,
-				node,
-				'a scoped <style> cannot move into a split child — its rules belong to the owning component’s style scope. Move the <style> outside the boundary, into a child component, or set `split={false}`',
-			);
-		}
 		if (isFunction(node)) {
 			// A nested function keeps hook calls in its own invocation. Ordinary
 			// functions also bind their own receiver; arrows still capture `this`
@@ -530,11 +904,12 @@ function validateBoundary(boundary, filename, hookNames) {
 		}
 	};
 	visit(boundary.node.children);
+	assertHydrateStyleScopes(boundary, filename);
 }
 
 /** Resolve Hydrate boundaries and assign source-order paths under their nearest boundary. */
 export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', parsedAst = null) {
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const imports = collectImports(ast);
 	if (imports.hydrateNames.size === 0) {
 		return { ast, boundaries: [], imports, roots: [] };
@@ -542,6 +917,7 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 
 	const boundaries = [];
 	const roots = [];
+	const styleValidation = { root: ast, absent: false };
 	const relevantBindings = new Set([...imports.importBindings, ...topLevelBindingNames(ast)]);
 	const seen = new WeakSet();
 	const walk = (node, shadowed, parentBoundary) => {
@@ -570,14 +946,18 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 				const siblings = parentBoundary === null ? roots : parentBoundary.children;
 				const index = siblings.length;
 				const path = parentBoundary === null ? String(index) : `${parentBoundary.path}.${index}`;
+				const independent = literalIndependentEnabled(node, filename);
+				if (independent) assertIndependentWhen(node, imports.conditionNames, shadowed, filename);
 				boundary = {
 					children: [],
 					disabled: literalSplitDisabled(node),
+					independent,
 					permanentStatic: isPermanentStaticBoundary(node, imports.neverNames, shadowed),
 					node,
 					parent: parentBoundary,
 					path,
 					shadowedImports: new Set(shadowed),
+					styleValidation,
 				};
 				siblings.push(boundary);
 				boundaries.push(boundary);
@@ -614,6 +994,7 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 		if (node.type === 'CatchClause') {
 			const inner = new Set(shadowed);
 			addRelevantBindings(node.param, inner, relevantBindings);
+			addRelevantBindings(node.resetParam, inner, relevantBindings);
 			walk(node.body, inner, parentBoundary);
 			return;
 		}
@@ -640,13 +1021,25 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 					addRelevantBindings(item.id, inner, relevantBindings);
 				}
 			}
+			addRelevantBindings(node.index, inner, relevantBindings);
 			walk(node.right, shadowed, parentBoundary);
 			walk(declaration, inner, parentBoundary);
 			walk(node.test, inner, parentBoundary);
 			walk(node.update, inner, parentBoundary);
 			walk(node.key, inner, parentBoundary);
 			walk(node.body, inner, parentBoundary);
-			walk(node.empty, inner, parentBoundary);
+			walk(node.empty, shadowed, parentBoundary);
+			return;
+		}
+
+		if (node.type === 'JSXSwitchExpression') {
+			walk(node.discriminant, shadowed, parentBoundary);
+			for (const branch of node.cases ?? []) {
+				walk(branch.test, shadowed, parentBoundary);
+				const inner = new Set(shadowed);
+				addRelevantDirectBindings(branch.consequent, inner, relevantBindings);
+				walk(branch.consequent, inner, parentBoundary);
+			}
 			return;
 		}
 
@@ -693,17 +1086,38 @@ function visitJsxTag(name, visitIdentifier) {
 }
 
 /** Collect names whose values must cross from the parent module into a queried child. */
-function collectCaptures(nodes, importBindings, shadowedImports = new Set()) {
+function collectCaptures(
+	nodes,
+	importBindings,
+	shadowedImports = new Set(),
+	additionalBindings = null,
+) {
 	const captures = new Set();
 	const scopes = [];
 	const seen = new WeakSet();
-	const isBound = (name) => {
-		if (importBindings.has(name) && !shadowedImports.has(name)) return true;
-		for (let index = scopes.length - 1; index >= 0; index--) {
-			if (scopes[index].has(name)) return true;
-		}
-		return false;
-	};
+	// Module slicing can consult a second binding set without materializing its
+	// union for every boundary. Preserve the single-set path for all other walks.
+	const isBound =
+		additionalBindings === null
+			? (name) => {
+					if (importBindings.has(name) && !shadowedImports.has(name)) return true;
+					for (let index = scopes.length - 1; index >= 0; index--) {
+						if (scopes[index].has(name)) return true;
+					}
+					return false;
+				}
+			: (name) => {
+					if (
+						(importBindings.has(name) || additionalBindings.has(name)) &&
+						!shadowedImports.has(name)
+					) {
+						return true;
+					}
+					for (let index = scopes.length - 1; index >= 0; index--) {
+						if (scopes[index].has(name)) return true;
+					}
+					return false;
+				};
 	const reference = (node) => {
 		if (node?.name && !isBound(node.name)) captures.add(node.name);
 	};
@@ -800,6 +1214,7 @@ function collectCaptures(nodes, importBindings, shadowedImports = new Set()) {
 		if (node.type === 'CatchClause') {
 			const bindings = new Set();
 			collectBindingNames(node.param, bindings);
+			collectBindingNames(node.resetParam, bindings);
 			scopes.push(bindings);
 			visitPatternDefaults(node.param);
 			visit(node.body);
@@ -817,6 +1232,7 @@ function collectCaptures(nodes, importBindings, shadowedImports = new Set()) {
 			if (declaration?.type === 'VariableDeclaration') {
 				for (const item of declaration.declarations ?? []) collectBindingNames(item.id, bindings);
 			}
+			collectBindingNames(node.index, bindings);
 			visit(node.right);
 			scopes.push(bindings);
 			if (declaration?.type === 'VariableDeclaration') {
@@ -826,8 +1242,31 @@ function collectCaptures(nodes, importBindings, shadowedImports = new Set()) {
 			visit(node.update);
 			visit(node.key);
 			visit(node.body);
-			visit(node.empty);
 			scopes.pop();
+			// `@empty` renders without a row, so it reads the enclosing scope.
+			visit(node.empty);
+			return;
+		}
+		if (node.type === 'SwitchStatement') {
+			visit(node.discriminant);
+			const bindings = new Set();
+			for (const branch of node.cases ?? []) {
+				for (const binding of directScopeBindings(branch.consequent)) bindings.add(binding);
+			}
+			scopes.push(bindings);
+			visit(node.cases);
+			scopes.pop();
+			return;
+		}
+		if (node.type === 'JSXSwitchExpression') {
+			// Unlike a JS `switch`, each template arm is its own block scope.
+			visit(node.discriminant);
+			for (const branch of node.cases ?? []) {
+				visit(branch.test);
+				scopes.push(directScopeBindings(branch.consequent));
+				visit(branch.consequent);
+				scopes.pop();
+			}
 			return;
 		}
 		if (node.type === 'VariableDeclarator') {
@@ -852,6 +1291,254 @@ function collectCaptures(nodes, importBindings, shadowedImports = new Set()) {
 	};
 	visit(nodes);
 	return [...captures];
+}
+
+function captureBindingScope(lexical, node, name) {
+	return (
+		lexical.resolveBinding(lexical.nodeScopes.get(node) ?? lexical.rootScope, name)?.scope ??
+		lexical.rootScope
+	);
+}
+
+// A pattern binding's value is its declarator initializer or, when that part is
+// undefined, any default on the path to it (`const { value = new Map() } = props`).
+function recordPatternInitializers(pattern, scopeNode, values, record) {
+	if (!pattern) return;
+	if (pattern.type === 'TSParameterProperty') {
+		recordPatternInitializers(pattern.parameter, scopeNode, values, record);
+	} else if (pattern.type === 'Identifier') {
+		for (const value of values) record(pattern.name, scopeNode, value);
+		if (values.length === 0) record(pattern.name, scopeNode, null);
+	} else if (pattern.type === 'AssignmentPattern') {
+		recordPatternInitializers(pattern.left, scopeNode, [...values, pattern.right], record);
+	} else if (pattern.type === 'RestElement') {
+		recordPatternInitializers(pattern.argument, scopeNode, values, record);
+	} else if (pattern.type === 'ArrayPattern') {
+		for (const element of pattern.elements ?? []) {
+			recordPatternInitializers(element, scopeNode, values, record);
+		}
+	} else if (pattern.type === 'ObjectPattern') {
+		for (const property of pattern.properties ?? []) {
+			recordPatternInitializers(property.argument ?? property.value, scopeNode, values, record);
+		}
+	}
+}
+
+function bindingInitializers(ast, lexical) {
+	const initializers = new WeakMap();
+	const seen = new WeakSet();
+	const record = (name, node, value) => {
+		const scope = captureBindingScope(lexical, node, name);
+		let bindings = initializers.get(scope);
+		if (bindings === undefined) initializers.set(scope, (bindings = new Map()));
+		let values = bindings.get(name);
+		if (values === undefined) bindings.set(name, (values = []));
+		values.push(value);
+	};
+	const visit = (node) => {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (node.type === 'VariableDeclarator') {
+			recordPatternInitializers(node.id, node, [node.init ?? null], record);
+		} else if (
+			(node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') &&
+			node.id?.type === 'Identifier'
+		) {
+			// A declaration is its own initializer: the parent creates that identity.
+			record(node.id.name, node, node);
+		}
+		if (isFunction(node)) {
+			// Parameter defaults run in the owner when the caller omits the value.
+			for (const param of node.params ?? [])
+				recordPatternInitializers(param, node.body, [], record);
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (!SKIP_KEYS.has(key)) visit(child);
+		}
+	};
+	visit(ast);
+	return initializers;
+}
+
+function assignedBindingsOutsideBoundary(ast, boundary, lexical) {
+	const assigned = new WeakMap();
+	const inside = new WeakSet();
+	collectSubtreeNodes(boundary.node.children, inside);
+	const seen = new WeakSet();
+	const visit = (node) => {
+		if (!node || typeof node !== 'object' || seen.has(node) || inside.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+			const names = new Set();
+			collectBindingNames(node.type === 'AssignmentExpression' ? node.left : node.argument, names);
+			for (const name of names) {
+				const scope = captureBindingScope(lexical, node, name);
+				let bindings = assigned.get(scope);
+				if (bindings === undefined) assigned.set(scope, (bindings = new Set()));
+				bindings.add(name);
+			}
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (!SKIP_KEYS.has(key)) visit(child);
+		}
+	};
+	visit(ast);
+	return assigned;
+}
+
+function unsupportedIndependentInitializer(node, lexical, initializers, assigned, memo) {
+	if (Array.isArray(node)) {
+		return node.some((value) =>
+			unsupportedIndependentInitializer(value, lexical, initializers, assigned, memo),
+		);
+	}
+	const value = unwrapExpression(node);
+	if (value == null) return false;
+	const cached = memo.get(value);
+	if (cached !== undefined) return cached;
+	// A cyclic alias cannot establish a standalone data initializer. The memo
+	// also avoids repeatedly walking shared alias chains within this widget.
+	memo.set(value, true);
+	const visit = (node, parent = null, key = null) => {
+		if (!node || typeof node !== 'object') return false;
+		if (
+			isFunction(node) ||
+			node.type === 'ClassExpression' ||
+			node.type === 'ClassDeclaration' ||
+			node.type === 'NewExpression' ||
+			node.type === 'CallExpression' ||
+			node.type === 'OptionalCallExpression'
+		) {
+			// Calls can create request, DOM, class, store, or closure identity.
+			// Wrapping that result in an alias or object does not erase its owner.
+			return true;
+		}
+		if (node.type === 'Identifier' && isIdentifierReference(node, parent, key, lexical)) {
+			const scope = captureBindingScope(lexical, node, node.name);
+			if (
+				assigned.get(scope)?.has(node.name) ||
+				unsupportedIndependentInitializer(
+					initializers.get(scope)?.get(node.name),
+					lexical,
+					initializers,
+					assigned,
+					memo,
+				)
+			) {
+				return true;
+			}
+		}
+		let unsupported = false;
+		forEachRuntimeAstChild(node, (child, childKey) => {
+			if (!unsupported) unsupported = visit(child, node, childKey);
+		});
+		return unsupported;
+	};
+	const unsupported = visit(value);
+	memo.set(value, unsupported);
+	return unsupported;
+}
+
+function signalSitesInBoundary(boundary) {
+	const sites = new Set();
+	const seen = new WeakSet();
+	const visit = (node) => {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
+			const site = node.arguments?.[0];
+			if (
+				isGeneratedSignalHandleCall(node) &&
+				site?.type === 'Literal' &&
+				typeof site.value === 'string'
+			) {
+				sites.add(site.value);
+			}
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (!SKIP_KEYS.has(key)) visit(child);
+		}
+	};
+	visit(boundary.node.children);
+	return [...sites].sort();
+}
+
+function independentWidgetMetadata(analysis, filename, moduleMovePlan) {
+	if (!analysis.boundaries.some((boundary) => boundary.independent)) return [];
+	const lexical = createLexicalAnalysis(analysis.ast);
+	const initializers = bindingInitializers(analysis.ast, lexical);
+	const widgets = [];
+	for (const boundary of analysis.boundaries) {
+		if (!boundary.independent) continue;
+		if (hasPermanentStaticAncestor(boundary)) {
+			throw extractionError(
+				'OCTANE_HYDRATE_INDEPENDENT_STATIC_PARENT',
+				filename,
+				boundary.node,
+				'an independent boundary cannot be nested below a permanently static Hydrate owner',
+			);
+		}
+		assertDirectChildren(boundary, filename);
+		validateBoundary(boundary, filename, analysis.imports.hookNames);
+		const moduleBindings = moduleMovePlan.bindingsByPath.get(boundary.path) ?? new Set();
+		const captures = collectCaptures(
+			boundary.node.children,
+			analysis.imports.importBindings,
+			boundary.shadowedImports,
+			moduleBindings.size === 0 ? null : moduleBindings,
+		);
+		const assigned = assignedBindingsOutsideBoundary(analysis.ast, boundary, lexical);
+		// Each widget excludes its own writes, so alias admission is boundary-specific.
+		const initializerMemo = new WeakMap();
+		for (const capture of captures) {
+			const scope = captureBindingScope(lexical, boundary.node, capture);
+			const initializer = initializers.get(scope)?.get(capture);
+			if (
+				assigned.get(scope)?.has(capture) ||
+				unsupportedIndependentInitializer(
+					initializer,
+					lexical,
+					initializers,
+					assigned,
+					initializerMemo,
+				)
+			) {
+				throw extractionError(
+					'OCTANE_HYDRATE_INDEPENDENT_OWNER_CAPTURE',
+					filename,
+					boundary.node,
+					`independent activation cannot preserve parent-owned runtime capture \`${capture}\`. Pass serializable data, move the lifecycle into the widget, or use ordinary parent-first Hydrate`,
+				);
+			}
+		}
+		const boundaryId = `w:${strongHash(`octane:independent-boundary:1\0${filename}\0${boundary.path}`)}`;
+		widgets.push({
+			version: 1,
+			boundaryId,
+			moduleId: filename,
+			exportName: 'default',
+			request: `${sameSourceRequest(filename)}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(boundary.path)}`,
+			captureSchema: captures.map((name) => ({ name, type: 'json' })),
+			hookSeed: Number.parseInt(strongHash(`${boundaryId}\0hook`), 16),
+			idSeed: Number.parseInt(strongHash(`${boundaryId}\0id`), 16),
+			signalSites: signalSitesInBoundary(boundary),
+			styles: [],
+			parentDependencies: false,
+		});
+	}
+	return widgets;
 }
 
 function declarationBindingSet(node) {
@@ -976,8 +1663,31 @@ function privateModuleDeclarationGraph(ast, importBindings) {
 	return { byBinding, records };
 }
 
+function sortedBoundaryRanges(boundaries) {
+	return boundaries
+		.map((boundary) => ({ end: boundary.node.end, start: boundary.node.start }))
+		.sort((left, right) => left.start - right.start || left.end - right.end);
+}
+
+function declarationContainsBoundary(node, boundaryRanges) {
+	let low = 0;
+	let high = boundaryRanges.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		if (boundaryRanges[middle].start < node.start) low = middle + 1;
+		else high = middle;
+	}
+	for (let index = low; index < boundaryRanges.length; index++) {
+		const boundary = boundaryRanges[index];
+		if (boundary.start > node.end) break;
+		if (boundary.end <= node.end) return true;
+	}
+	return false;
+}
+
 function movableModuleDeclarations(analysis) {
 	const records = [];
+	let boundaryRanges = null;
 	const moduleBindings = topLevelBindingNames(analysis.ast);
 	const exportedBindings = localExportBindings(analysis.ast);
 	for (const node of analysis.ast.body ?? []) {
@@ -994,11 +1704,8 @@ function movableModuleDeclarations(analysis) {
 		// A declaration containing its own Hydrate site needs another extraction
 		// pass after it moves. Keep that uncommon declaration in the parent until
 		// recursive declaration slicing has an explicit protocol of its own.
-		if (
-			analysis.boundaries.some(
-				(boundary) => boundary.node.start >= node.start && boundary.node.end <= node.end,
-			)
-		) {
+		boundaryRanges ??= sortedBoundaryRanges(analysis.boundaries);
+		if (declarationContainsBoundary(node, boundaryRanges)) {
 			continue;
 		}
 		const bindings = declarationBindingSet(node);
@@ -1007,6 +1714,7 @@ function movableModuleDeclarations(analysis) {
 		records.push({
 			bindings,
 			dependencies: new Set(),
+			order: records.length,
 			retainedDependencies: new Set(),
 			node,
 		});
@@ -1095,6 +1803,7 @@ function hydrateBoundaryElement(
 	request,
 	importBindings,
 	additionalModuleBindings = new Set(),
+	referencesOnly = false,
 ) {
 	const node = boundary.node;
 	const opening = node.openingElement;
@@ -1105,38 +1814,67 @@ function hydrateBoundaryElement(
 			children,
 			openingElement: {
 				...opening,
-				name: permanentStaticName(opening.name, opening.name),
-				attributes: [
-					...(opening.attributes ?? []),
-					jsxExpressionAttribute('children', b.literal(null, 'null'), opening),
-				],
+				name: inheritGeneratedOrigin(b.jsx_id(boundary.staticComponentName), opening.name),
+				// The exact split/never inputs are compiler-owned and unused by the
+				// static body. Keeping them would retain the strategy module.
+				attributes: [],
 			},
 			closingElement:
 				node.closingElement === null
 					? null
 					: {
 							...node.closingElement,
-							name: permanentStaticName(node.closingElement.name, node.closingElement.name),
+							name: inheritGeneratedOrigin(
+								b.jsx_id(boundary.staticComponentName),
+								node.closingElement.name,
+							),
 						},
 		};
 	}
 	if (boundary.disabled) return node;
 	assertDirectChildren(boundary, boundary.filename);
 	validateBoundary(boundary, boundary.filename, boundary.hookNames);
-	const availableBindings = new Set([...importBindings, ...additionalModuleBindings]);
-	const captures = collectCaptures(node.children, availableBindings, boundary.shadowedImports);
-	const attributes = [
-		...(opening.attributes ?? []),
-		jsxExpressionAttribute('__load', hydrateLoaderExpression(boundary, request), opening),
-	];
-	if (captures.length > 0) {
+	const captures = collectCaptures(
+		node.children,
+		importBindings,
+		boundary.shadowedImports,
+		additionalModuleBindings.size === 0 ? null : additionalModuleBindings,
+	);
+	const attributes = [...(opening.attributes ?? [])];
+	if (boundary.independent) {
 		attributes.push(
 			jsxExpressionAttribute(
-				'__data',
-				inheritGeneratedOrigin(b.array(captures.map((name) => b.id(name))), opening),
+				'__independent',
+				// Move planning precedes manifest validation, but still needs every capture
+				// reference to distinguish eager declarations from widget-owned code.
+				referencesOnly
+					? inheritGeneratedOrigin(b.array(captures.map((name) => b.id(name))), opening)
+					: independentManifestExpression(boundary.independentManifest, captures, opening),
 				opening,
 			),
 		);
+		attributes.push(
+			jsxExpressionAttribute(
+				'__independentLoad',
+				hydrateLoaderExpression(boundary, request),
+				opening,
+			),
+		);
+	} else {
+		attributes.push(
+			jsxExpressionAttribute('__load', hydrateLoaderExpression(boundary, request), opening),
+		);
+	}
+	if (captures.length > 0) {
+		if (!boundary.independent) {
+			attributes.push(
+				jsxExpressionAttribute(
+					'__data',
+					inheritGeneratedOrigin(b.array(captures.map((name) => b.id(name))), opening),
+					opening,
+				),
+			);
+		}
 	}
 	attributes.push(jsxExpressionAttribute('children', b.literal(null, 'null'), opening));
 	return {
@@ -1152,6 +1890,7 @@ function transformHydrateAst(
 	request,
 	bindingsByPath = new Map(),
 	removedRecords = [],
+	referencesOnly = false,
 ) {
 	const replacements = new WeakMap();
 	for (const boundary of extractionFrontier(analysis.roots)) {
@@ -1162,6 +1901,7 @@ function transformHydrateAst(
 				request,
 				analysis.imports.importBindings,
 				bindingsByPath.get(boundary.path),
+				referencesOnly,
 			),
 		);
 	}
@@ -1208,6 +1948,7 @@ function extractedModuleAst(
 	request,
 	moduleBindingsByPath = new Map(),
 	moduleDeclarationsByPath = new Map(),
+	captureBindings = new Map(),
 ) {
 	if (boundary.disabled) {
 		throw extractionError(
@@ -1222,12 +1963,14 @@ function extractedModuleAst(
 	const moduleBindings = moduleBindingsByPath.get(boundary.path) ?? new Set();
 	const captures = collectCaptures(
 		boundary.node.children,
-		new Set([...analysis.imports.importBindings, ...moduleBindings]),
+		analysis.imports.importBindings,
 		boundary.shadowedImports,
+		moduleBindings.size === 0 ? null : moduleBindings,
 	);
 	const pathName = boundary.path.replace(/[^A-Za-z0-9_$]/g, '_');
 	const componentName = uniqueGeneratedName(source, `__OctaneHydrateBoundary_${pathName}`);
 	const captureName = uniqueGeneratedName(source, `__octaneHydrateCaptures_${pathName}`);
+	const activatorName = uniqueGeneratedName(source, '__octaneCreateIndependentHydrateActivator');
 	const nestedAnalysis = {
 		...analysis,
 		roots: boundary.children,
@@ -1242,6 +1985,8 @@ function extractedModuleAst(
 		nestedAnalysis,
 		request,
 		moduleBindingsByPath,
+		[],
+		true,
 	).body;
 	const setup =
 		captures.length === 0
@@ -1252,6 +1997,11 @@ function extractedModuleAst(
 						boundary.node,
 					),
 				];
+	if (setup.length > 0) {
+		const pattern = setup[0].declarations[0].id;
+		for (let index = 0; index < captures.length; index++)
+			captureBindings.set(captures[index], pattern.elements[index]);
+	}
 	const codeBlock = inheritGeneratedOrigin(
 		{
 			type: 'JSXCodeBlock',
@@ -1261,22 +2011,73 @@ function extractedModuleAst(
 		},
 		boundary.node,
 	);
-	const generatedExport = inheritGeneratedOrigin(
-		b.export_default(b.function_declaration(b.id(componentName), [b.id(captureName)], codeBlock)),
+	const generatedComponent = inheritGeneratedOrigin(
+		b.function_declaration(b.id(componentName), [b.id(captureName)], codeBlock),
 		boundary.node,
 	);
+	const generatedNodes = boundary.independent
+		? [
+				generatedComponent,
+				inheritGeneratedOrigin(
+					b.export_default(b.call(b.id(activatorName), b.id(componentName))),
+					boundary.node,
+				),
+			]
+		: [inheritGeneratedOrigin(b.export_default(generatedComponent), boundary.node)];
+	const activatorImport = boundary.independent
+		? [
+				inheritGeneratedOrigin(
+					b.import_declaration(
+						[b.import_specifier('createIndependentHydrateActivator', activatorName)],
+						'octane/internal/client',
+					),
+					boundary.node,
+				),
+			]
+		: [];
 	const program = {
 		...analysis.ast,
 		body: [
 			...analysis.imports.declarations,
+			...activatorImport,
 			...(moduleDeclarationsByPath.get(boundary.path) ?? []).map((record) => record.node),
-			generatedExport,
+			...generatedNodes,
 		],
 	};
 	return pruneUnusedImportsAst(program, false);
 }
 
-function createModuleMovePlanAst(source, analysis, request) {
+function moduleReferencesForBoundary(analysis, boundary, request, moduleBindingsByPath) {
+	assertDirectChildren(boundary, boundary.filename);
+	validateBoundary(boundary, boundary.filename, analysis.imports.hookNames);
+	const collectModuleReferences = (nodes) =>
+		collectCaptures(nodes, analysis.imports.importBindings).filter(
+			(name) => !boundary.shadowedImports.has(name),
+		);
+	if (boundary.children.length === 0) {
+		return collectModuleReferences(boundary.node.children);
+	}
+	const nestedAnalysis = {
+		...analysis,
+		roots: boundary.children,
+	};
+	const fragment = transformHydrateAst(
+		{
+			type: 'Program',
+			sourceType: 'module',
+			body: boundary.node.children,
+			metadata: { path: [] },
+		},
+		nestedAnalysis,
+		request,
+		moduleBindingsByPath,
+		[],
+		true,
+	);
+	return collectModuleReferences(fragment.body);
+}
+
+function createModuleMovePlanAst(analysis, request) {
 	const candidates = movableModuleDeclarations(analysis);
 	if (candidates.records.length === 0) {
 		return {
@@ -1298,6 +2099,7 @@ function createModuleMovePlanAst(source, analysis, request) {
 		request,
 		allBindingsByPath,
 		candidates.records,
+		true,
 	);
 	const eagerReferences = new Set(
 		collectCaptures(
@@ -1340,13 +2142,9 @@ function createModuleMovePlanAst(source, analysis, request) {
 	const referencesByPath = new Map();
 	for (const boundary of analysis.boundaries) {
 		if (boundary.disabled || hasPermanentStaticAncestor(boundary)) continue;
-		const childAst = extractedModuleAst(source, analysis, boundary, request, allBindingsByPath);
 		referencesByPath.set(
 			boundary.path,
-			collectCaptures(
-				(childAst.body ?? []).filter((node) => node.type !== 'ImportDeclaration'),
-				analysis.imports.importBindings,
-			),
+			moduleReferencesForBoundary(analysis, boundary, request, allBindingsByPath),
 		);
 	}
 	const recordsForReferences = (childReferences) => {
@@ -1371,8 +2169,11 @@ function createModuleMovePlanAst(source, analysis, request) {
 		return records;
 	};
 	const preliminaryCounts = new Map();
-	for (const references of referencesByPath.values()) {
-		for (const record of recordsForReferences(references)) {
+	const preliminaryRecordsByPath = new Map();
+	for (const [path, references] of referencesByPath) {
+		const records = recordsForReferences(references);
+		preliminaryRecordsByPath.set(path, records);
+		for (const record of records) {
 			preliminaryCounts.set(record, (preliminaryCounts.get(record) ?? 0) + 1);
 		}
 	}
@@ -1383,9 +2184,12 @@ function createModuleMovePlanAst(source, analysis, request) {
 	const movedRecords = new Set();
 	for (const boundary of analysis.boundaries) {
 		if (boundary.disabled || hasPermanentStaticAncestor(boundary)) continue;
-		const records = recordsForReferences(referencesByPath.get(boundary.path) ?? []);
-		if (records.size === 0) continue;
-		const ordered = candidates.records.filter((record) => records.has(record));
+		const records = preliminaryRecordsByPath.get(boundary.path);
+		if (records === undefined) continue;
+		const ordered = [...records]
+			.filter((record) => !eagerRecords.has(record))
+			.sort((left, right) => left.order - right.order);
+		if (ordered.length === 0) continue;
 		bindingsByPath.set(boundary.path, new Set(ordered.flatMap((record) => [...record.bindings])));
 		declarationsByPath.set(boundary.path, ordered);
 		for (const record of ordered) movedRecords.add(record);
@@ -1484,6 +2288,50 @@ function createPermanentStaticRemovalPlanAst(analysis, request, moduleMovePlan) 
 	);
 }
 
+/**
+ * An independent island whose only child is a prop-less component imported from
+ * a project `.tsrx` module. Its activator is selected by that module, which alone
+ * can prove the component is a renderer-free binding view.
+ */
+function bindingIslandChild(boundary, analysis) {
+	if (!boundary.independent || boundary.children.length !== 0) return null;
+	const children = (boundary.node.children ?? []).filter(
+		(child) =>
+			!(child.type === 'JSXText' && child.value.trim() === '') &&
+			!(child.type === 'JSXExpressionContainer' && child.expression?.type === 'JSXEmptyExpression'),
+	);
+	const child = children.length === 1 ? children[0] : null;
+	if (child?.type !== 'JSXElement' && child?.type !== 'Element') return null;
+	const name = child.openingElement?.name ?? child.id;
+	if (
+		(name?.type !== 'JSXIdentifier' && name?.type !== 'Identifier') ||
+		!/^[A-Z]/.test(name.name) ||
+		boundary.shadowedImports.has(name.name) ||
+		(child.openingElement?.attributes ?? child.attributes ?? []).length !== 0 ||
+		(child.children ?? []).some(
+			(node) =>
+				!(node.type === 'JSXText' && node.value.trim() === '') &&
+				!(node.type === 'JSXExpressionContainer' && node.expression?.type === 'JSXEmptyExpression'),
+		)
+	)
+		return null;
+	for (const declaration of analysis.imports.declarations) {
+		const specifier = declaration.specifiers?.find(
+			(candidate) => candidate.local?.name === name.name,
+		);
+		if (!specifier) continue;
+		const source = declaration.source.value;
+		return declaration.importKind !== 'type' &&
+			specifier.type === 'ImportSpecifier' &&
+			specifier.importKind !== 'type' &&
+			/^\.\.?\//.test(source) &&
+			/^[^?#]*\.tsrx$/.test(source)
+			? { source, exportName: nameOf(specifier.imported) }
+			: null;
+	}
+	return null;
+}
+
 /** Read the stable Hydrate boundary path from a bundler resource ID. */
 export function hydrateBoundaryPathFromId(id) {
 	const queryIndex = id.indexOf('?');
@@ -1507,7 +2355,14 @@ export function hydrateBoundaryPathFromId(id) {
  * split child. Server modules deliberately bypass this pass and retain their
  * real children.
  */
-export function prepareHydrateBoundaries(source, filename, boundaryPath = null, parsedAst = null) {
+export function prepareHydrateBoundaries(
+	source,
+	filename,
+	boundaryPath = null,
+	parsedAst = null,
+	isDescriptorChildrenImport,
+	islandRenderer = false,
+) {
 	if (!source.includes('Hydrate') || !source.includes('octane')) {
 		if (boundaryPath === null) return null;
 		throw extractionError(
@@ -1527,17 +2382,30 @@ export function prepareHydrateBoundaries(source, filename, boundaryPath = null, 
 			`boundary ${JSON.stringify(boundaryPath)} does not exist`,
 		);
 	}
+	const staticComponentName = uniqueGeneratedName(source, '__OctanePermanentStaticHydrate');
 	for (const boundary of analysis.boundaries) {
 		boundary.filename = filename;
 		boundary.hookNames = analysis.imports.hookNames;
+		boundary.ast = analysis.ast;
+		boundary.staticComponentName = staticComponentName;
 	}
 	const request = sameSourceRequest(filename);
-	const moduleMovePlan = createModuleMovePlanAst(source, analysis, request);
+	const moduleMovePlan = createModuleMovePlanAst(analysis, request);
+	const contexts = originalSplitContextProofs(analysis, moduleMovePlan, isDescriptorChildrenImport);
+	const captureBindings = new Map();
+	const independentWidgets = independentWidgetMetadata(analysis, filename, moduleMovePlan);
+	let independentIndex = 0;
+	for (const boundary of analysis.boundaries) {
+		if (boundary.independent) {
+			boundary.independentManifest = independentWidgets[independentIndex++];
+		}
+	}
 	const permanentStaticRemoved =
 		boundaryPath === null
 			? createPermanentStaticRemovalPlanAst(analysis, request, moduleMovePlan)
 			: [];
 	let ast;
+	let queriedBoundary;
 	if (boundaryPath === null) {
 		ast = transformHydrateAst(analysis.ast, analysis, request, moduleMovePlan.bindingsByPath, [
 			...moduleMovePlan.movedRecords,
@@ -1554,6 +2422,37 @@ export function prepareHydrateBoundaries(source, filename, boundaryPath = null, 
 				`boundary ${JSON.stringify(boundaryPath)} does not exist`,
 			);
 		}
+		queriedBoundary = boundary;
+		const island = islandRenderer ? null : bindingIslandChild(boundary, analysis);
+		if (island !== null) {
+			// The child's module either returns a renderer-free activator or
+			// forwards back to this boundary's renderer module.
+			return {
+				ast: {
+					...analysis.ast,
+					body: [
+						inheritGeneratedOrigin(
+							b.export(
+								null,
+								[b.export_specifier('default')],
+								[],
+								'value',
+								b.literal(
+									formatDomBindingIslandRequest(island.source, {
+										exportName: island.exportName,
+										host: filename,
+										boundary: boundary.path,
+									}),
+								),
+							),
+							boundary.node,
+						),
+					],
+				},
+				boundaryPath,
+				independentWidgets,
+			};
+		}
 		ast = extractedModuleAst(
 			source,
 			analysis,
@@ -1561,11 +2460,68 @@ export function prepareHydrateBoundaries(source, filename, boundaryPath = null, 
 			request,
 			moduleMovePlan.bindingsByPath,
 			moduleMovePlan.declarationsByPath,
+			captureBindings,
 		);
 	}
+	const permanentStatic = analysis.boundaries.find((boundary) => boundary.permanentStatic);
+	if (permanentStatic) {
+		// Import the static body directly: reaching it through Hydrate's property
+		// also retains the deferred activation implementation in client bundles.
+		ast = pruneUnusedImportsAst(
+			{
+				...ast,
+				body: [
+					inheritGeneratedOrigin(
+						b.import_declaration(
+							[b.import_specifier('__PermanentStaticHydrate', staticComponentName)],
+							'octane/internal/client',
+						),
+						permanentStatic.node,
+					),
+					...ast.body,
+				],
+			},
+			true,
+		);
+	}
+	if (captureBindings.size > 0) {
+		const moduleFunctions = new Map();
+		for (const statement of analysis.ast.body) {
+			const declaration =
+				statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+					? statement.declaration
+					: statement;
+			if (declaration?.type === 'FunctionDeclaration' && declaration.id?.type === 'Identifier')
+				moduleFunctions.set(declaration.id.name, declaration.id);
+		}
+		const candidates = [...captureBindings].filter(([name]) => moduleFunctions.has(name));
+		if (candidates.length > 0) {
+			const lexical = createLexicalAnalysis(analysis.ast);
+			const bindings = new Map(
+				candidates
+					.filter(
+						([name]) =>
+							lexical.resolveBinding(lexical.nodeScopes.get(queriedBoundary.node), name)?.scope ===
+							lexical.rootScope,
+					)
+					.map(([name, binding]) => [name, { binding, moduleBinding: moduleFunctions.get(name) }]),
+			);
+			if (bindings.size > 0)
+				splitModuleCaptures.set(ast, { moduleBody: analysis.ast.body, bindings });
+		}
+	}
+	// Each tag maps to whether its boundary is independent, which selects the entry.
+	const templateTags = new Map(
+		analysis.boundaries
+			.filter(isCompiledSplitHydrateBoundary)
+			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+	);
+	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
+	certifySplitContexts(ast, contexts, captureBindings);
 	return {
 		ast,
 		boundaryPath,
+		independentWidgets,
 	};
 }
 
@@ -1666,13 +2622,33 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	if (!source.includes('Hydrate') || !source.includes('octane')) return null;
 	const analysis = analyzeHydrateBoundaries(source, filename, parsedAst);
 	if (analysis.boundaries.length === 0) return null;
+	for (const boundary of analysis.boundaries) {
+		boundary.filename = filename;
+		boundary.hookNames = analysis.imports.hookNames;
+		boundary.ast = analysis.ast;
+	}
+	const request = sameSourceRequest(filename);
+	const moduleMovePlan = createModuleMovePlanAst(analysis, request);
+	const independentWidgets = independentWidgetMetadata(analysis, filename, moduleMovePlan);
+	let independentIndex = 0;
+	for (const boundary of analysis.boundaries) {
+		if (!boundary.independent) continue;
+		boundary.independentManifest = independentWidgets[independentIndex++];
+		const moduleBindings = moduleMovePlan.bindingsByPath.get(boundary.path) ?? new Set();
+		boundary.independentCaptures = collectCaptures(
+			boundary.node.children,
+			analysis.imports.importBindings,
+			boundary.shadowedImports,
+			moduleBindings.size === 0 ? null : moduleBindings,
+		);
+	}
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
 	const elementUpdates = new Map();
 	const objectUpdates = new Map();
 	const updateElement = (node) => {
 		let update = elementUpdates.get(node);
 		if (update === undefined) {
-			update = { permanentStatic: false, removedAttributes: new Set() };
+			update = { permanentStatic: false, independent: null, removedAttributes: new Set() };
 			elementUpdates.set(node, update);
 		}
 		return update;
@@ -1687,6 +2663,12 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		}
 	};
 	for (const boundary of analysis.boundaries) {
+		if (boundary.independent) {
+			updateElement(boundary.node).independent = {
+				manifest: boundary.independentManifest,
+				captures: boundary.independentCaptures,
+			};
+		}
 		if (boundary.permanentStatic) {
 			updateElement(boundary.node).permanentStatic = true;
 		}
@@ -1720,13 +2702,46 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		const elementUpdate = elementUpdates.get(original);
 		if (elementUpdate !== undefined) {
 			const opening = node.openingElement;
+			const attributes = (opening.attributes ?? []).filter(
+				(attribute) => !elementUpdate.removedAttributes.has(attribute),
+			);
+			if (elementUpdate.independent !== null) {
+				attributes.push(
+					jsxExpressionAttribute(
+						'__independent',
+						independentManifestExpression(
+							elementUpdate.independent.manifest,
+							elementUpdate.independent.captures,
+							opening,
+						),
+						opening,
+					),
+				);
+				// Extraction always compiles an independent widget as a template body.
+				// Keep its server children on that same path even in return-JSX parents,
+				// whose descriptor children would add a range the widget cannot adopt.
+				// A hydrate boundary module never inherits its body's range for a sole
+				// component root, so the server frames that call too.
+				attributes.push(
+					jsxExpressionAttribute(
+						'children',
+						b.arrow([b.id(uniqueGeneratedName(source, '__octaneIndependentProps'))], {
+							type: 'JSXCodeBlock',
+							body: [],
+							render: b.jsx_fragment(node.children ?? []),
+							metadata: { path: [] },
+							_octaneHydrateBoundary: true,
+						}),
+						node,
+					),
+				);
+			}
 			return {
 				...node,
+				children: elementUpdate.independent !== null ? [] : node.children,
 				openingElement: {
 					...opening,
-					attributes: (opening.attributes ?? []).filter(
-						(attribute) => !elementUpdate.removedAttributes.has(attribute),
-					),
+					attributes,
 					name: elementUpdate.permanentStatic
 						? permanentStaticName(opening.name, opening.name)
 						: opening.name,
@@ -1752,5 +2767,6 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	return {
 		ast,
 		boundaryPath: null,
+		independentWidgets,
 	};
 }

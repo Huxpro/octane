@@ -25,7 +25,9 @@ interface Item {
 function Tip(props: { item: Item; cls: string }) @{
 	<div class={props.cls}>
 		<span class="tip-label">{props.item.label}</span>
-		<button class="tip-btn" onClick={hit}>{'hit'}</button>
+		<button class="tip-btn" onClick={hit}>
+			{'hit'}
+		</button>
 	</div>
 }
 
@@ -33,31 +35,35 @@ function Section(props: {
 	secClass: string;
 	tipClass: string;
 	prefix: string;
-	bind: (setOpen: (v: boolean) => void, setTick: (v: number) => void, setDistinct: (v: boolean) => void) => void;
+	bind: (
+		setOpen: (v: boolean) => void,
+		setTick: (v: number) => void,
+		setDistinct: (v: boolean) => void,
+	) => void;
 }) @{
-	let &[open] = track(false);
-	let &[tick] = track(0);
-	let &[distinct] = track(false);
+	const open = track(false);
+	const tick = track(0);
+	const distinct = track(false);
 	props.bind(
 		(v: boolean) => {
-			open = v;
+			open.value = v;
 		},
 		(v: number) => {
-			tick = v;
+			tick.value = v;
 		},
 		(v: boolean) => {
-			distinct = v;
+			distinct.value = v;
 		},
 	);
 
 	<section class={props.secClass}>
-		<h3 class="tick">{props.prefix + tick}</h3>
+		<h3 class="tick">{props.prefix + tick.value}</h3>
 		<ul class="list">
 			@for (const item of ITEMS; key item.id) {
 				<li class="item">
 					<span class="label">{item.label}</span>
-					@if (open) {
-						<Portal target={distinct ? targetFor(item.id) : sharedTarget()}>
+					@if (open.value) {
+						<Portal target={distinct.value ? targetFor(item.id) : sharedTarget()}>
 							<Tip item={item} cls={props.tipClass} />
 						</Portal>
 					}

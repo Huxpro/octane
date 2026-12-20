@@ -1,6 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { flushSync, startTransition, type ComponentBody } from '../src/index.js';
 import { act, mount, nextPaint } from './_helpers';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
+import type { SupersededArmProps } from './_fixtures/suspense-superseded-arm.tsrx';
 import {
+	ConditionalArmRootSuspensionApp,
+	DelayedBoundaryApp,
+	DescriptorRootSuspensionAfterSiblingApp,
+	ResumedTemplateApp,
+	SoleRootResumeApp,
 	HiddenPrimaryRefCatchApp,
 	HiddenInsertionCleanupApp,
 	IndependentRefApp,
@@ -14,6 +23,8 @@ import {
 	TransitionChildWipReentrantUnmountApp,
 	TransitionComponentWipReentrantUnmountApp,
 	SuspensePreservationApp,
+	RootSuspensionAfterSiblingApp,
+	RawRootSuspensionAfterSiblingApp,
 	UrgentChildSlotSuspenseApp,
 	UrgentComponentSlotSuspenseApp,
 	UrgentReturnKindSuspenseApp,
@@ -34,6 +45,84 @@ function deferred<T>() {
 function fulfilled<T>(value: T): PromiseLike<T> {
 	return { then() {}, status: 'fulfilled', value } as any;
 }
+
+it.each([
+	['a single-root and a two-root child', ResumedTemplateApp, ['#resumed-leaf', '#resumed-first']],
+	['a sole component root', SoleRootResumeApp, ['#sole-leaf']],
+] as const)(
+	'mounts a resumed child at commit, never into the hidden primary (%s)',
+	async (_name, App, ids) => {
+		const gate = deferred<string>();
+		const mutations: MutationRecord[][] = [];
+		const observer = new MutationObserver(() => {});
+		const root = mount(App, {
+			value: gate.promise,
+			probe() {
+				mutations.push(observer.takeRecords());
+			},
+		});
+		observer.observe(root.container, {
+			subtree: true,
+			childList: true,
+			characterData: true,
+			attributes: true,
+		});
+		try {
+			await act(() => gate.resolve('Ready'));
+			// The retry renders both children before the probe: none of it reached the page.
+			expect(mutations.length).toBeGreaterThan(0);
+			for (const atRender of mutations) expect(atRender).toEqual([]);
+			for (const id of ids) expect(root.find(id).textContent).toBe('Ready');
+			expect(root.container.querySelector('#late-waiting')).toBeNull();
+		} finally {
+			observer.disconnect();
+			root.unmount();
+		}
+	},
+);
+
+it('keeps the pending UI untouched while a resumed child builds its error boundary', async () => {
+	const gate = deferred<string>();
+	const seen: { pending: Element | null; loaded: Element | null; mutations: MutationRecord[] }[] =
+		[];
+	let container!: HTMLElement;
+	const observer = new MutationObserver(() => {});
+	const root = mount(DelayedBoundaryApp, {
+		value: gate.promise,
+		probe() {
+			seen.push({
+				pending: container.querySelector('#late-waiting'),
+				loaded: container.querySelector('#late-loaded'),
+				mutations: observer.takeRecords(),
+			});
+		},
+	});
+	container = root.container;
+	const pending = root.find('#late-waiting');
+	const input = pending.querySelector('input')!;
+	input.value = 'keep this note until ready';
+	observer.observe(container, {
+		subtree: true,
+		childList: true,
+		characterData: true,
+		attributes: true,
+	});
+	try {
+		await act(() => gate.resolve('Ready'));
+		// The resumed render builds off-document: nothing it does reaches the page.
+		expect(seen.length).toBeGreaterThan(0);
+		for (const atRender of seen) {
+			expect(atRender.pending).toBe(pending);
+			expect(atRender.loaded).toBeNull();
+			expect(atRender.mutations).toEqual([]);
+		}
+		expect(root.find('#late-loaded').textContent).toBe('Ready');
+		expect(container.querySelector('#late-waiting')).toBeNull();
+	} finally {
+		observer.disconnect();
+		root.unmount();
+	}
+});
 
 function makeStore() {
 	let value = 0;
@@ -82,7 +171,379 @@ function setup(shape: 'same' | 'swap' = 'swap') {
 	return { root, pending, portalTarget, store, log, renderLog, refLog, controls: () => controls };
 }
 
+function setupNestedPortal(onDetach?: (mounted: ReturnType<typeof mount>) => void) {
+	const inner = deferred<string>();
+	const outer = deferred<string>();
+	const portalTarget = document.createElement('div');
+	document.body.appendChild(portalTarget);
+	const store = makeStore();
+	const log: string[] = [];
+	let mounted!: ReturnType<typeof mount>;
+	const portalRef = vi.fn((node: Element | null) => {
+		if (node === null) onDetach?.(mounted);
+	});
+	const common = { portalTarget, store, log, portalRef };
+	mounted = mount(NestedPortalPreservation, {
+		...common,
+		innerPromise: fulfilled('inner-a'),
+		outerPromise: fulfilled('outer-a'),
+	});
+	const portal = portalTarget.querySelector('#preserved-portal') as HTMLElement;
+	expect(portal).toBeTruthy();
+	expect(portalRef.mock.calls.map(([node]) => node)).toEqual([portal]);
+	return {
+		mounted,
+		inner,
+		outer,
+		portal,
+		portalTarget,
+		portalRef,
+		store,
+		hide() {
+			mounted.update(NestedPortalPreservation, {
+				...common,
+				innerPromise: inner.promise,
+				outerPromise: outer.promise,
+			});
+		},
+		dispose() {
+			onDetach = undefined;
+			try {
+				mounted.unmount();
+			} finally {
+				portalTarget.remove();
+			}
+		},
+	};
+}
+
 describe('Suspense preserves committed host DOM', () => {
+	it('abandons a suspended new conditional arm before growing and replacing the accepted arm', async () => {
+		const pending = deferred<string>();
+		const initial = fulfilled('A');
+		const accepted = fulfilled('C');
+		const root = mount(ConditionalArmRootSuspensionApp, { active: false, promise: initial });
+		try {
+			const shell = root.find('#conditional-arm-root-shell');
+			const content = root.find('#conditional-arm-content');
+			const replacement = root.find('#conditional-arm-replacement');
+			const reader = root.find('#root-suspension-reader');
+
+			root.update(ConditionalArmRootSuspensionApp, { active: true, promise: pending.promise });
+			expect(root.find('#conditional-arm-root-shell')).toBe(shell);
+			expect(root.find('#conditional-arm-content')).toBe(content);
+			expect(root.find('#conditional-arm-replacement')).toBe(replacement);
+			expect(root.findAll('#conditional-arm-expand')).toHaveLength(0);
+			expect(root.findAll('#conditional-arm-detail')).toHaveLength(0);
+			expect(root.find('#root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:A');
+
+			root.update(ConditionalArmRootSuspensionApp, { active: true, promise: accepted });
+			const expand = root.find('#conditional-arm-expand');
+			expect(content.textContent).toBe('expandreplacement');
+			expect(root.find('#root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:C');
+			root.click('#conditional-arm-expand');
+			expect(root.find('#conditional-arm-expand')).toBe(expand);
+			expect(root.findAll('#conditional-arm-detail')).toHaveLength(1);
+			expect(content.textContent).toBe('expanddetailreplacement');
+
+			root.update(ConditionalArmRootSuspensionApp, { active: false, promise: accepted });
+			expect(root.find('#conditional-arm-replacement')).toBe(replacement);
+			expect(root.findAll('#conditional-arm-expand')).toHaveLength(0);
+			expect(root.findAll('#conditional-arm-detail')).toHaveLength(0);
+			expect(content.textContent).toBe('replacement');
+
+			await act(() => pending.resolve('B'));
+			expect(root.find('#conditional-arm-root-shell')).toBe(shell);
+			expect(root.find('#conditional-arm-content')).toBe(content);
+			expect(root.find('#conditional-arm-replacement')).toBe(replacement);
+			expect(root.findAll('#conditional-arm-expand')).toHaveLength(0);
+			expect(root.findAll('#conditional-arm-detail')).toHaveLength(0);
+			expect(root.find('#root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:C');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('restores externally edited descriptor text when a later sibling suspends', async () => {
+		const pending = deferred<string>();
+		let value: string | null = 'A';
+		const read = () => {
+			if (value === null) throw pending.promise;
+			return value;
+		};
+		const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+		try {
+			const label = root.find('#raw-root-suspension-label');
+			const text = label.firstChild!;
+			text.nodeValue = 'external text';
+			value = null;
+			root.update(DescriptorRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+			expect(root.find('#raw-root-suspension-label')).toBe(label);
+			expect(label.firstChild).toBe(text);
+			expect(text.nodeValue).toBe('external text');
+			expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:A');
+
+			value = 'B';
+			await act(() => pending.resolve('ready'));
+			expect(root.find('#raw-root-suspension-label')).toBe(label);
+			expect(label.firstChild).toBe(text);
+			expect(text.nodeValue).toBe('replacement');
+			expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:B');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// A render compares descriptor text with the live DOM and its commit writes
+	// what that render chose. Whatever happens to the DOM while the render is
+	// held, the accepted render shows its own text on the same Text node.
+	it.each([
+		['urgent', 'no edit', null],
+		['urgent', 'an edit to other text', 'external text'],
+		['urgent', 'an edit to the replacement', 'replacement'],
+		['transition', 'no edit', null],
+		['transition', 'an edit to other text', 'external text'],
+		['transition', 'an edit to the replacement', 'replacement'],
+	] as const)(
+		'applies the newest descriptor text after a held %s update and %s',
+		async (priority, _edit, external) => {
+			const pending = deferred<string>();
+			let value: string | null = 'A';
+			const read = () => {
+				if (value === null) throw pending.promise;
+				return value;
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				const text = label.firstChild!;
+				value = null;
+				const update = () =>
+					root.root.render(DescriptorRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+				flushSync(priority === 'transition' ? () => startTransition(update) : update);
+				expect(text.nodeValue).toBe('original');
+				if (external !== null) text.nodeValue = external;
+
+				value = 'B';
+				await act(() => pending.resolve('ready'));
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe('replacement');
+				expect(label.getAttribute('title')).toBe('replacement');
+				expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:B');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	// The later sibling's render edits the label after the label's render read
+	// it, before the commit writes: the commit still lands the authored text.
+	it.each(['replacement', 'external text'])(
+		'applies descriptor text when the DOM changes to %s between render and commit',
+		(edit) => {
+			let text: Text | null = null;
+			const read = () => {
+				if (text !== null) text.nodeValue = edit;
+				return 'A';
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				text = label.firstChild as Text;
+				const node = text;
+				root.update(DescriptorRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(node);
+				expect(node.nodeValue).toBe('replacement');
+				expect(label.getAttribute('title')).toBe('replacement');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each(['original', 'final'])(
+		'drops a held descriptor text change when an urgent update renders %s',
+		async (finalLabel) => {
+			const pending = deferred<string>();
+			let value: string | null = 'A';
+			const read = () => {
+				if (value === null) throw pending.promise;
+				return value;
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				const text = label.firstChild!;
+				value = null;
+				flushSync(() =>
+					startTransition(() =>
+						root.root.render(DescriptorRootSuspensionAfterSiblingApp, {
+							label: 'replacement',
+							read,
+						}),
+					),
+				);
+				expect(text.nodeValue).toBe('original');
+
+				value = 'B';
+				flushSync(() =>
+					root.root.render(DescriptorRootSuspensionAfterSiblingApp, { label: finalLabel, read }),
+				);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe(finalLabel);
+
+				await act(() => pending.resolve('ready'));
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe(finalLabel);
+				expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:B');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it('keeps committed siblings when a previously synchronous reader throws its first thenable', async () => {
+		const pending = deferred<string>();
+		let value: string | null = 'A';
+		const read = () => {
+			if (value === null) throw pending.promise;
+			return value;
+		};
+		const root = mount(RawRootSuspensionAfterSiblingApp, { label: 'original', read });
+		try {
+			const shell = root.find('#raw-root-suspension-shell');
+			const label = root.find('#raw-root-suspension-label');
+			const reader = root.find('#raw-root-suspension-reader');
+			value = null;
+			root.update(RawRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+			expect(root.find('#raw-root-suspension-shell')).toBe(shell);
+			expect(root.find('#raw-root-suspension-label')).toBe(label);
+			expect(label.textContent).toBe('original');
+			expect(label.getAttribute('title')).toBe('original');
+			expect(root.find('#raw-root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:A');
+
+			value = 'B';
+			await act(() => pending.resolve('ready'));
+			expect(root.find('#raw-root-suspension-shell')).toBe(shell);
+			expect(root.find('#raw-root-suspension-label')).toBe(label);
+			expect(label.textContent).toBe('replacement');
+			expect(root.find('#raw-root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:B');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps earlier sibling writes and an edited input intact while a root props refresh suspends', async () => {
+		const pending = deferred<string>();
+		const root = mount(RootSuspensionAfterSiblingApp, {
+			label: 'original',
+			promise: fulfilled('A'),
+		});
+		try {
+			const shell = root.find('#root-suspension-shell');
+			const label = root.find('#root-suspension-label');
+			const reader = root.find('#root-suspension-reader');
+			const draft = root.find('#root-suspension-draft') as HTMLInputElement;
+			draft.value = 'edited';
+			draft.focus();
+			draft.setSelectionRange(2, 4);
+			// An external owner may have changed live DOM since Octane's last commit.
+			// A suspended write must put that exact browser state back.
+			label.firstChild!.nodeValue = 'external text';
+			label.setAttribute('title', 'external title');
+
+			root.update(RootSuspensionAfterSiblingApp, {
+				label: 'replacement',
+				promise: pending.promise,
+			});
+			expect(root.find('#root-suspension-shell')).toBe(shell);
+			expect(root.find('#root-suspension-label')).toBe(label);
+			expect(label.textContent).toBe('external text');
+			expect(label.getAttribute('title')).toBe('external title');
+			expect(root.find('#root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:A');
+			expect(root.find('#root-suspension-draft')).toBe(draft);
+			expect(draft.value).toBe('edited');
+			expect(document.activeElement).toBe(draft);
+			expect([draft.selectionStart, draft.selectionEnd]).toEqual([2, 4]);
+
+			await act(() => pending.resolve('B'));
+			expect(root.find('#root-suspension-shell')).toBe(shell);
+			expect(root.find('#root-suspension-label')).toBe(label);
+			expect(label.textContent).toBe('replacement');
+			expect(label.getAttribute('title')).toBe('replacement');
+			expect(root.find('#root-suspension-reader')).toBe(reader);
+			expect(reader.textContent).toBe('resource:B');
+			expect(root.find('#root-suspension-draft')).toBe(draft);
+			expect(draft.value).toBe('edited');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		{ state: 'absent', title: null },
+		{ state: 'empty', title: '' },
+	])(
+		'preserves an externally $state title through successive suspended refreshes',
+		async ({ title }) => {
+			const pending = deferred<string>();
+			const root = mount(RootSuspensionAfterSiblingApp, {
+				label: 'original',
+				promise: fulfilled('A'),
+			});
+			try {
+				const label = root.find('#root-suspension-label');
+				const text = label.firstChild!;
+				if (title === null) label.removeAttribute('title');
+				else label.setAttribute('title', title);
+				text.nodeValue = 'first external text';
+				root.update(RootSuspensionAfterSiblingApp, {
+					label: 'first replacement',
+					promise: pending.promise,
+				});
+				expect(root.find('#root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe('first external text');
+				expect(label.getAttribute('title')).toBe(title);
+				expect(label.hasAttribute('title')).toBe(title !== null);
+
+				// Each attempt restores its immediately preceding DOM, including an edit
+				// made while the same resource is already holding the committed screen.
+				text.nodeValue = 'second external text';
+				const nextTitle = title === null ? '' : null;
+				if (nextTitle === null) label.removeAttribute('title');
+				else label.setAttribute('title', nextTitle);
+				root.update(RootSuspensionAfterSiblingApp, {
+					label: 'latest replacement',
+					promise: pending.promise,
+				});
+				expect(root.find('#root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe('second external text');
+				expect(label.getAttribute('title')).toBe(nextTitle);
+				expect(label.hasAttribute('title')).toBe(nextTitle !== null);
+
+				await act(() => pending.resolve('B'));
+				expect(root.find('#root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe('latest replacement');
+				expect(label.getAttribute('title')).toBe('latest replacement');
+				expect(root.find('#root-suspension-reader').textContent).toBe('resource:B');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
 	async function expectPreservedHosts(shape: 'same' | 'swap'): Promise<void> {
 		const t = setup(shape);
 		const panel = t.root.find('#preserved-panel') as HTMLElement;
@@ -302,6 +763,73 @@ describe('Suspense preserves committed host DOM', () => {
 		root.unmount();
 		portalTarget.remove();
 	});
+
+	it('keeps a nested portal hidden when the outer boundary resolves first', async () => {
+		const t = setupNestedPortal();
+		try {
+			t.hide();
+			expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null]);
+			await act(() => t.outer.resolve('outer-b'));
+			expect(t.mounted.findAll('#outer-fallback')).toHaveLength(0);
+			expect(t.mounted.find('#inner-fallback')).toBeTruthy();
+			expect(t.portalTarget.querySelector('#preserved-portal')).toBe(t.portal);
+			expect(t.portal.style.display).toBe('none');
+			expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null]);
+			await act(() => t.inner.resolve('inner-b'));
+			expect(t.mounted.findAll('#inner-fallback')).toHaveLength(0);
+			expect(t.portalTarget.querySelector('#preserved-portal')).toBe(t.portal);
+			expect(t.portal.style.display).toBe('');
+			expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null, t.portal]);
+		} finally {
+			t.dispose();
+		}
+	});
+
+	it('reconnects a nested portal once when both hidden boundaries resolve together', async () => {
+		const t = setupNestedPortal();
+		try {
+			t.hide();
+			expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null]);
+			await act(() => {
+				t.inner.resolve('inner-b');
+				t.outer.resolve('outer-b');
+			});
+			expect(t.mounted.findAll('#outer-fallback')).toHaveLength(0);
+			expect(t.mounted.findAll('#inner-fallback')).toHaveLength(0);
+			expect(t.portalTarget.querySelector('#preserved-portal')).toBe(t.portal);
+			expect(t.portal.style.display).toBe('');
+			expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null, t.portal]);
+		} finally {
+			t.dispose();
+		}
+	});
+
+	it.each(['unmount', 'replace'] as const)(
+		'stops nested publication when the portal detach callback requests %s',
+		async (request) => {
+			const Replacement = () => 'replacement';
+			const t = setupNestedPortal((mounted) => {
+				if (request === 'unmount') mounted.root.unmount();
+				else mounted.root.render(Replacement);
+			});
+			try {
+				expect(() => t.hide()).not.toThrow();
+				expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null]);
+				expect(t.portalTarget.childNodes).toHaveLength(0);
+				expect(t.mounted.container.textContent).toBe(request === 'replace' ? 'replacement' : '');
+				await act(() => {
+					t.inner.resolve('inner-b');
+					t.outer.resolve('outer-b');
+				});
+				expect(t.portalRef.mock.calls.map(([node]) => node)).toEqual([t.portal, null]);
+				expect(t.portalTarget.childNodes).toHaveLength(0);
+				expect(t.mounted.container.textContent).toBe(request === 'replace' ? 'replacement' : '');
+				expect(t.store.listenerCount()).toBe(0);
+			} finally {
+				t.dispose();
+			}
+		},
+	);
 
 	it('does not detach a hidden primary ref again when its retry enters catch', async () => {
 		const rejected = deferred<string>();
@@ -552,3 +1080,510 @@ describe('Suspense preserves committed host DOM', () => {
 		expect(log).toEqual(['cleanup:old']);
 	});
 });
+
+// A parent render can reveal a pending boundary and then roll back because a
+// later sibling suspends the root. The rollback restores the fallback screen, and
+// the boundary must still be pending on its committed inputs afterwards, so the
+// next commit or its own wakeable can reveal it. A later fallback or catch arm
+// must also come from the committed render, not the abandoned one.
+const ROLLED_BACK_REVEAL = `
+import { ErrorBoundary, memo, Suspense, use, useLayoutEffect, useLinkedState, useState } from 'octane';
+function Next(props) @{ use(props.next); <s>{'next'}</s> }
+function Hold(props) @{
+  use(props.wait);
+  <>
+    <i>{'ready'}</i>
+    @if (props.next) { <Next next={props.next} /> }
+  </>
+}
+function Gate(props) @{ if (props.gate) use(props.gate); <u>{'gate'}</u> }
+export function App(props) @{
+  <main>
+    <b>{props.selection as string}</b>
+    @try {
+      <>
+        <span>{props.selection as string}</span>
+        @if (props.wait) { <Hold wait={props.wait} next={props.next} /> }
+      </>
+    } @pending { <p>{'pending'}</p> }
+    <Gate gate={props.gate} />
+  </main>
+}
+function SelfSuspending(props) @{
+  const [wait, setWait] = useState(null);
+  useLayoutEffect(() => { props.controls.setWait = setWait; });
+  if (wait !== null) use(wait);
+  <s>{'self'}</s>
+}
+export function JsxApp(props) @{
+  <main>
+    <b>{props.selection as string}</b>
+    <Suspense fallback={<p>{('pending ' + props.selection) as string}</p>}>
+      <span>{props.selection as string}</span>
+      @if (props.wait) { <Hold wait={props.wait} /> }
+      <SelfSuspending controls={props.controls} />
+    </Suspense>
+    <Gate gate={props.gate} />
+  </main>
+}
+function Fails(props) @{
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => { props.controls.fail = () => setFailed(true); });
+  if (failed) throw new Error('boom');
+  <q>{'ok'}</q>
+}
+export function CatchApp(props) @{
+  <main>
+    <b>{props.selection as string}</b>
+    <ErrorBoundary key="boundary" fallback={<p>{('caught ' + props.selection) as string}</p>}>
+      <Fails controls={props.controls} />
+    </ErrorBoundary>
+    <Gate gate={props.gate} />
+  </main>
+}
+function Advance(props) @{ props.advance(); <em>{'advance'}</em> }
+export function RevealAgainApp(props) @{
+  const [step, setStep] = useState(0);
+  <main>
+    <b>{props.selection as string}</b>
+    @try {
+      <>
+        <span>{props.selection as string}</span>
+        @if (props.wait) { <Hold wait={props.wait} /> }
+        @if (step === 1 && props.again) { <Hold wait={props.again} /> }
+      </>
+    } @pending { <p>{'pending'}</p> }
+    @if (props.again) { <Advance advance={() => setStep(1)} /> }
+    <Gate gate={step === 1 ? props.gate : null} />
+  </main>
+}
+export function StatefulApp(props) @{
+  const [view, setView] = useState(() => props.initial);
+  useLayoutEffect(() => { props.controls.setView = setView; });
+  <App selection={view.selection} wait={view.wait} gate={view.gate} />
+}
+
+function LinkedValue(props) @{
+  const [source, setSource] = useState('A');
+  const [value, , getValue] = useLinkedState(source, (next) => next);
+  useLayoutEffect(() => {
+    props.controls.setSource = setSource;
+    props.controls.getValue = getValue;
+  });
+  <em>{value as string}</em>
+}
+const MemoLinkedValue = memo(LinkedValue);
+function Sibling(props) @{
+  const [resource, setResource] = useState(null);
+  useLayoutEffect(() => { props.controls.setResource = setResource; });
+  if (!props.ready && resource !== null) use(resource);
+  <i>{'ready'}</i>
+}
+export function LinkedApp(props) @{
+  <main>
+    @try {
+      <>
+        <MemoLinkedValue controls={props.controls} />
+        <Sibling controls={props.controls} ready={props.ready} />
+      </>
+    } @pending { <p>{'pending'}</p> }
+    <Gate gate={props.gate} />
+  </main>
+}
+`;
+
+describe.each([false, true])('Boundaries after a rolled-back root render (dev=%s)', (dev) => {
+	const { App, JsxApp, CatchApp, StatefulApp, LinkedApp, RevealAgainApp } =
+		loadCompiledFixtureSource<
+			Record<'App' | 'JsxApp' | 'CatchApp' | 'StatefulApp' | 'LinkedApp' | 'RevealAgainApp', any>
+		>(ROLLED_BACK_REVEAL, {
+			id: `/src/rolled-back-reveal-${dev ? 'dev' : 'prod'}.tsrx`,
+			mode: 'client',
+			compileOptions: { strong: true, dev, hmr: false },
+		});
+
+	const never = () => new Promise<never>(() => {});
+
+	function screen(root: ReturnType<typeof mount>) {
+		const visible = (node: Element) => (node as HTMLElement).style.display !== 'none';
+		return {
+			selection: root.find('b').textContent,
+			primary: root
+				.findAll('span, i, s')
+				.filter(visible)
+				.map((node) => node.textContent),
+			fallback: root.findAll('p').map((node) => node.textContent),
+		};
+	}
+
+	const pendingB = { selection: 'B', primary: [], fallback: ['pending'] };
+
+	it('keeps the fallback through the rolled-back reveal and reveals on the next update', () => {
+		const root = mount(App, { selection: 'A' });
+		try {
+			root.update(App, { selection: 'B', wait: never() });
+			const primary = root.find('span');
+			expect(screen(root)).toEqual(pendingB);
+
+			root.update(App, { selection: 'A', gate: never() });
+			expect(screen(root)).toEqual(pendingB);
+			expect(root.find('span')).toBe(primary);
+
+			root.update(App, { selection: 'C' });
+			expect(screen(root)).toEqual({ selection: 'C', primary: ['C'], fallback: [] });
+			expect(root.find('span')).toBe(primary);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('reveals when the sibling that rolled back the reveal resolves', async () => {
+		const gate = deferred<void>();
+		const root = mount(App, { selection: 'A' });
+		try {
+			root.update(App, { selection: 'B', wait: never() });
+			root.update(App, { selection: 'A', gate: gate.promise });
+			expect(screen(root)).toEqual(pendingB);
+
+			await act(() => gate.resolve());
+			expect(screen(root)).toEqual({ selection: 'A', primary: ['A'], fallback: [] });
+			expect(root.find('u').textContent).toBe('gate');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('resumes with the committed inputs when its own wakeable settles', async () => {
+		const wait = deferred<void>();
+		const root = mount(App, { selection: 'A' });
+		try {
+			root.update(App, { selection: 'B', wait: wait.promise });
+			root.update(App, { selection: 'X', gate: never() });
+			expect(screen(root)).toEqual(pendingB);
+
+			await act(() => wait.resolve());
+			expect(screen(root)).toEqual({ selection: 'B', primary: ['B', 'ready'], fallback: [] });
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('resumes JSX Suspense children from the committed render', async () => {
+		const controls = {};
+		const wait = deferred<void>();
+		const root = mount(JsxApp, { selection: 'A', controls });
+		try {
+			root.update(JsxApp, { selection: 'B', wait: wait.promise, controls });
+			root.update(JsxApp, { selection: 'X', gate: never(), controls });
+			expect(screen(root)).toEqual({ selection: 'B', primary: [], fallback: ['pending B'] });
+
+			await act(() => wait.resolve());
+			expect(screen(root)).toEqual({
+				selection: 'B',
+				primary: ['B', 'ready', 'self'],
+				fallback: [],
+			});
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('mounts the committed JSX fallback when a child suspends after a rolled-back render', () => {
+		const controls = {} as { setWait(wait: Promise<unknown>): void };
+		const root = mount(JsxApp, { selection: 'A', controls });
+		try {
+			root.update(JsxApp, { selection: 'X', gate: never(), controls });
+			flushSync(() => controls.setWait(never()));
+			expect(screen(root)).toEqual({ selection: 'A', primary: [], fallback: ['pending A'] });
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('mounts the committed ErrorBoundary fallback when a child throws after a rolled-back render', () => {
+		const controls = {} as { fail(): void };
+		const root = mount(CatchApp, { selection: 'A', controls });
+		try {
+			root.update(CatchApp, { selection: 'X', gate: never(), controls });
+			expect(root.find('b').textContent).toBe('A');
+			flushSync(() => controls.fail());
+			expect(root.findAll('p').map((node) => node.textContent)).toEqual(['caught A']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('mounts a fresh primary after a rolled-back restart of a never-revealed boundary', () => {
+		const root = mount(App, { selection: 'A', wait: never() });
+		try {
+			expect(screen(root)).toEqual({ selection: 'A', primary: [], fallback: ['pending'] });
+
+			root.update(App, { selection: 'B', gate: never() });
+			expect(screen(root)).toEqual({ selection: 'A', primary: [], fallback: ['pending'] });
+
+			root.update(App, { selection: 'C' });
+			expect(screen(root)).toEqual({ selection: 'C', primary: ['C'], fallback: [] });
+			expect(root.findAll('span')).toHaveLength(1);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps a resumed restart hidden while it suspends again', async () => {
+		const wait = deferred<void>();
+		const next = deferred<void>();
+		const root = mount(App, { selection: 'A', wait: wait.promise, next: next.promise });
+		try {
+			root.update(App, { selection: 'B', gate: never() });
+			expect(screen(root)).toEqual({ selection: 'A', primary: [], fallback: ['pending'] });
+
+			// The retry renders the committed inputs and suspends on `next`.
+			await act(() => wait.resolve());
+			expect(screen(root)).toEqual({ selection: 'A', primary: [], fallback: ['pending'] });
+
+			await act(() => next.resolve());
+			expect(screen(root)).toEqual({
+				selection: 'A',
+				primary: ['A', 'ready', 'next'],
+				fallback: [],
+			});
+			expect(root.findAll('span')).toHaveLength(1);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('restores a hidden primary that one rolled-back render revealed and suspended again', () => {
+		// Advance updates RevealAgainApp while rendering, which development builds report.
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const root = mount(RevealAgainApp, { selection: 'A' });
+		try {
+			root.update(RevealAgainApp, { selection: 'B', wait: never() });
+			expect(screen(root)).toEqual(pendingB);
+			const primary = root.find('span');
+			const held = root.container.innerHTML;
+
+			// The first pass reveals the boundary. Advance then renders the app
+			// again in the same attempt: the boundary suspends again and the gate
+			// suspends the root, so the whole attempt rolls back.
+			root.update(RevealAgainApp, { selection: 'C', again: never(), gate: never() });
+			expect(root.container.innerHTML).toBe(held);
+			expect(root.find('span')).toBe(primary);
+
+			root.update(RevealAgainApp, { selection: 'D' });
+			expect(screen(root)).toEqual({ selection: 'D', primary: ['D'], fallback: [] });
+			expect(root.find('span')).toBe(primary);
+		} finally {
+			root.unmount();
+			error.mockRestore();
+		}
+	});
+
+	it('keeps the fallback when a transition reveal is held at the root', async () => {
+		const gate = deferred<void>();
+		const controls = {} as { setView(view: object): void };
+		const root = mount(StatefulApp, { controls, initial: { selection: 'A' } });
+		try {
+			flushSync(() => controls.setView({ selection: 'B', wait: never() }));
+			flushSync(() =>
+				startTransition(() => controls.setView({ selection: 'A', gate: gate.promise })),
+			);
+			expect(screen(root)).toEqual(pendingB);
+
+			await act(() => gate.resolve());
+			expect(screen(root)).toEqual({ selection: 'A', primary: ['A'], fallback: [] });
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('reveals on an urgent update after a held transition reveal', () => {
+		const controls = {} as { setView(view: object): void };
+		const root = mount(StatefulApp, { controls, initial: { selection: 'A' } });
+		try {
+			flushSync(() => controls.setView({ selection: 'B', wait: never() }));
+			flushSync(() => startTransition(() => controls.setView({ selection: 'A', gate: never() })));
+			expect(screen(root)).toEqual(pendingB);
+
+			flushSync(() => controls.setView({ selection: 'C' }));
+			expect(screen(root)).toEqual({ selection: 'C', primary: ['C'], fallback: [] });
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('still publishes a linked draft parked on the boundary', () => {
+		const controls = {} as {
+			setSource(next: string): void;
+			getValue(): string;
+			setResource(next: Promise<unknown>): void;
+		};
+		const root = mount(LinkedApp, { controls });
+		try {
+			// The draft completes in its own render, then a sibling suspends the
+			// boundary. The draft stays visible but uncommitted until the reveal.
+			flushSync(() => {
+				controls.setSource('B');
+				controls.setResource(never());
+			});
+			expect(root.findAll('p')).toHaveLength(1);
+			expect(root.find('em').textContent).toBe('B');
+			expect(controls.getValue()).toBe('A');
+
+			root.update(LinkedApp, { controls, ready: true, gate: never() });
+			expect(root.findAll('p')).toHaveLength(1);
+			expect(controls.getValue()).toBe('A');
+
+			// The memoized draft does not render again, so only the parked
+			// publication can commit it.
+			root.update(LinkedApp, { controls, ready: true });
+			expect(root.findAll('p')).toHaveLength(0);
+			expect(root.find('em').textContent).toBe('B');
+			expect(controls.getValue()).toBe('B');
+		} finally {
+			root.unmount();
+		}
+	});
+});
+
+const supersededArmPath = 'packages/octane/tests/_fixtures/suspense-superseded-arm.tsrx';
+
+// Strong development and production output reach these runtime paths through
+// different emitted code, so the fixture compiles explicitly in both modes.
+function loadSupersededArmFixture(dev: boolean) {
+	return loadCompiledFixtureSource<typeof import('./_fixtures/suspense-superseded-arm.tsrx')>(
+		readFileSync(supersededArmPath, 'utf8'),
+		{
+			id: supersededArmPath,
+			mode: 'client',
+			compileOptions: { strong: true, dev, hmr: false },
+		},
+	);
+}
+
+type Priority = 'urgent' | 'transition';
+
+function mountSupersededArm(App: ComponentBody<SupersededArmProps>) {
+	const mounted = mount(App, { selection: 'A' });
+	return {
+		mounted,
+		render(props: SupersededArmProps, priority: Priority = 'urgent') {
+			return act(() => {
+				if (priority === 'transition') startTransition(() => mounted.root.render(App, props));
+				else mounted.root.render(App, props);
+			});
+		},
+		content() {
+			return mounted
+				.findAll('b, span, i, p')
+				.map((node) => `${node.localName}:${node.textContent}`);
+		},
+	};
+}
+
+for (const dev of [true, false]) {
+	describe(`a pending arm superseded beside a replaced sibling (${dev ? 'dev' : 'prod'})`, () => {
+		const fixture = loadSupersededArmFixture(dev);
+		const siblings = {
+			'keyed component': fixture.KeyedComponentSibling,
+			'keyed @for row': fixture.KeyedForSibling,
+			'@if/@else arm': fixture.BranchSibling,
+		};
+		const orders: Array<[Priority, Priority]> = [
+			['urgent', 'urgent'],
+			['urgent', 'transition'],
+			['transition', 'transition'],
+			['transition', 'urgent'],
+		];
+
+		for (const [sibling, App] of Object.entries(siblings)) {
+			for (const [pendingPriority, finalPriority] of orders) {
+				for (const final of ['A', 'C']) {
+					it(`keeps the ${sibling} when a ${finalPriority} update to ${final} supersedes a ${pendingPriority} suspended B`, async () => {
+						const app = mountSupersededArm(App);
+						try {
+							expect(app.content()).toEqual(['b:A', 'span:A']);
+							await app.render({ selection: 'B', wait: new Promise(() => {}) }, pendingPriority);
+							if (pendingPriority === 'urgent') {
+								expect(app.mounted.find('b').textContent).toBe('B');
+								expect(app.mounted.find('p').textContent).toBe('pending');
+							} else {
+								// The boundary holds its committed primary instead.
+								expect(app.mounted.findAll('p')).toHaveLength(0);
+								expect(app.mounted.find('span').textContent).toBe('A');
+							}
+
+							await app.render({ selection: final }, finalPriority);
+							expect(app.content()).toEqual([`b:${final}`, `span:${final}`]);
+						} finally {
+							app.mounted.unmount();
+						}
+					});
+				}
+			}
+		}
+
+		for (const sibling of ['keyed component', '@if/@else arm'] as const) {
+			it(`bounds a still-suspended arm after the ${sibling} before it is replaced`, async () => {
+				const app = mountSupersededArm(siblings[sibling]);
+				const pending = deferred<void>();
+				try {
+					await app.render({ selection: 'B', wait: pending.promise });
+					expect(app.mounted.find('p').textContent).toBe('pending');
+					// The replacement commits while the arm is still pending.
+					await app.render({ selection: 'C', wait: pending.promise });
+					expect(app.mounted.find('p').textContent).toBe('pending');
+
+					await act(() => pending.resolve());
+					expect(app.content()).toEqual(['b:C', 'span:C', 'i:ready']);
+					await app.render({ selection: 'D' });
+					expect(app.content()).toEqual(['b:D', 'span:D']);
+				} finally {
+					app.mounted.unmount();
+				}
+			});
+		}
+
+		it('rolls back a root update that superseded the arm, then applies the next update', () => {
+			const mounted = mount(fixture.RootGatedSibling, { selection: 'A' });
+			const content = () => mounted.html().replace(/<!--[^>]*-->/g, '');
+			try {
+				mounted.update(fixture.RootGatedSibling, { selection: 'B', wait: new Promise(() => {}) });
+				const pendingScreen = content();
+				expect(mounted.find('p').textContent).toBe('pending');
+
+				// The arm is superseded and A staged while the boundary stays pending on
+				// another arm. A later sibling then suspends the root, so the whole
+				// update is discarded.
+				const never = new Promise(() => {});
+				mounted.update(fixture.RootGatedSibling, { selection: 'A', second: never, gate: never });
+				expect(content()).toBe(pendingScreen);
+
+				mounted.update(fixture.RootGatedSibling, { selection: 'C' });
+				expect(mounted.findAll('b, span, i, p, u').map((node) => node.textContent)).toEqual([
+					'C',
+					'C',
+					'gate',
+				]);
+			} finally {
+				mounted.unmount();
+			}
+		});
+
+		it('removes the content an arm retry inserted before it suspended again', async () => {
+			const app = mountSupersededArm(fixture.PartialRetryArm);
+			const first = deferred<void>();
+			try {
+				await app.render({ selection: 'B', wait: first.promise, second: new Promise(() => {}) });
+				expect(app.mounted.find('p').textContent).toBe('pending');
+				await act(() => first.resolve());
+				expect(app.mounted.find('p').textContent).toBe('pending');
+
+				await app.render({ selection: 'C' });
+				expect(app.content()).toEqual(['b:C', 'span:C']);
+			} finally {
+				app.mounted.unmount();
+			}
+		});
+	});
+}

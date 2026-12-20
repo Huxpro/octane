@@ -176,8 +176,10 @@ The package now contains:
   generation, and universal-root provenance, while stale, detached,
   cross-root, text, and native-list targets reject before mutation;
 - real universal `startTransition()`/`useTransition()` pending publication,
-  `useDeferredValue()` preview/final commits, and conservative owner-local
-  `memo()` bailouts that invalidate for local updates and observed context;
+  time-sliced transition renders that reach the main thread as one batch after
+  their last slice, `useDeferredValue()` preview/final commits, and conservative
+  owner-local `memo()` bailouts that invalidate for local updates and observed
+  context;
 - source-level compatible HMR wrappers that retain component identity and
   background state when renderer and owner topology remain compatible, plus
   disposal-time invalidation for compiler-owned thread-function sites;
@@ -427,7 +429,7 @@ environment `0.3.0`, Lynx types `4.1.0`, TypeScript `5.9.3`, and web-core
 `0.26.0`. The minimum lane uses Rspack `2.2.2`; the current lane uses Rspack
 `2.2.3`, within Rsbuild's declared `~2.2.2` edge, and verifies registry drift
 for that upstream build graph. Both lanes retain the
-audited Webpack `5.108.4` tooling peer; the strict external install and builds
+audited Webpack `5.112.0` tooling peer; the strict external install and builds
 prove its compatibility without requiring every new Webpack 5 release. Newer
 standalone Lynx types releases remain excluded until their renderer-owned
 compatibility slice is audited. Each required CI job packs the Octane packages,

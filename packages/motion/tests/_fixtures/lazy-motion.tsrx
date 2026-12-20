@@ -1,5 +1,6 @@
 import { LazyMotion, domMax, motion } from '@octanejs/motion';
 import * as m from '@octanejs/motion/react-m';
+import { Activity } from 'octane';
 
 export function LazyMotionSurface() @{
 	<LazyMotion features={domMax}>
@@ -10,12 +11,24 @@ export function LazyMotionSurface() @{
 }
 
 export function UnloadedMotionSurface() @{
-	<m.div id="unloaded-div" animate={{ opacity: 1 }}>{'unloaded'}</m.div>
+	<m.div id="unloaded-div" animate={{ opacity: 1 }}>
+		{'unloaded'}
+	</m.div>
 }
 
 export function AsyncLazyMotionSurface(props) @{
 	<LazyMotion features={props.features}>
-		<m.div id="async-lazy-div" initial={props.initial} animate={{ opacity: 1 }}>{'async'}</m.div>
+		<m.div id="async-lazy-div" initial={props.initial} animate={props.animate ?? { opacity: 1 }}>
+			{'async'}
+		</m.div>
+	</LazyMotion>
+}
+
+export function HiddenLazyMotionSurface(props) @{
+	<LazyMotion features={props.features}>
+		<Activity mode={props.mode}>
+			<m.div initial={false} animate={{ opacity: props.opacity }} />
+		</Activity>
 	</LazyMotion>
 }
 
@@ -37,7 +50,9 @@ export function FeatureBundleSurface(props) @{
 			drag
 			dragConstraints={{ left: -50, right: 50, top: -50, bottom: 50 }}
 			onDrag={props.onDrag}
-		>{'features'}</m.div>
+		>
+			{'features'}
+		</m.div>
 	</LazyMotion>
 }
 

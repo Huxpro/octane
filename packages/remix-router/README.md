@@ -2,6 +2,13 @@
 
 [react-router](https://reactrouter.com) for the [octane](https://github.com/octanejs/octane) UI framework.
 
+## Installation
+
+```sh
+npm install @octanejs/remix-router
+pnpm add @octanejs/remix-router
+```
+
 react-router v8 ships as a single package, so this port **vendors the
 framework-agnostic router core byte-close** (loaders, actions, redirects,
 matching, history — validated by 161 ported upstream router tests plus four
@@ -76,8 +83,10 @@ function User() @{
 ## How it works
 
 - The router core under `src/lib/router/` is vendored verbatim from
-  react-router 8.2.0 (`scripts/vendor-remix-router.mjs`; two documented
-  Octane integration deviations; hand-edits prohibited).
+  react-router 8.2.0 (`scripts/vendor-remix-router.mjs`; hand-edits
+  prohibited). The script applies three documented deviations: two Octane
+  integration points, and edits to unused declarations so the source
+  typechecks under an application's `noUnusedLocals` and `noUnusedParameters`.
 - `RouterProvider` preserves upstream's exact commit paths — `startTransition`
   wrapping, the `flushSync` option, and the ViewTransition dance (dormant until
   Phase E) — on octane's `useState`/`useLayoutEffect`/`useOptimistic`/

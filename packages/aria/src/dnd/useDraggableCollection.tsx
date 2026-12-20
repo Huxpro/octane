@@ -12,9 +12,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { DraggableCollectionState } from '../upstream-exports/react-stately/useDraggableCollectionState';
+import type { DraggableCollectionState } from '../upstream-exports/react-stately/useDraggableCollectionState';
 import { globalDndState, setDraggingCollectionRef } from './utils';
-import { RefObject } from '@react-types/shared';
+import type { RefObject } from '@react-types/shared';
 
 export interface DraggableCollectionOptions {}
 
@@ -23,7 +23,7 @@ export interface DraggableCollectionOptions {}
  * touch based drag and drop, in addition to full parity for keyboard and screen reader users.
  */
 export function useDraggableCollection(
-	props: DraggableCollectionOptions,
+	_props: DraggableCollectionOptions,
 	state: DraggableCollectionState,
 	ref: RefObject<HTMLElement | null>,
 ): void {

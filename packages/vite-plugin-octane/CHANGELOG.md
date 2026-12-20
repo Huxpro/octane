@@ -1,5 +1,1576 @@
 # @octanejs/vite-plugin
 
+## 0.9.4
+
+### Patch Changes
+
+- Updated dependencies [9df5be0]
+- Updated dependencies [757b984]
+- Updated dependencies [66977ba]
+- Updated dependencies [6c9097a]
+- Updated dependencies [6e4ca3f]
+- Updated dependencies [f74c078]
+- Updated dependencies [7ccdaf2]
+- Updated dependencies [713c9c3]
+- Updated dependencies [4dea5fe]
+- Updated dependencies [e6d2b81]
+- Updated dependencies [ce3c0e0]
+- Updated dependencies [40fef25]
+  - octane@0.42.0
+  - @octanejs/app-core@0.4.10
+
+## 0.9.3
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+  - @octanejs/app-core@0.4.9
+
+## 0.9.2
+
+### Patch Changes
+
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+  - @octanejs/app-core@0.4.8
+
+## 0.9.1
+
+### Patch Changes
+
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+  - @octanejs/app-core@0.4.7
+
+## 0.9.0
+
+### Minor Changes
+
+- 124a766: Serve `module sharedWorker` calls from the `octane/data` worker with the bundler option `sharedWorkerHost: 'dataWorker'`, which needs `dataWorker` or `dataClient`. A tab whose `sharedWorkerScope(key)` names its store's account then runs its calls and its store in one SharedWorker, on separate ports. The data worker serves only the blocks it was built with, so a tab of another build, such as a later deploy or a dev edit, runs its calls in its build's own `_octane/shared-worker-<hash>.js`, and no call runs twice or against another build's code.
+
+### Patch Changes
+
+- Updated dependencies [fd3fa62]
+- Updated dependencies [3caf92b]
+- Updated dependencies [3bd668f]
+- Updated dependencies [ed88723]
+- Updated dependencies [159e971]
+- Updated dependencies [aebeeca]
+- Updated dependencies [7180895]
+- Updated dependencies [ffc7908]
+- Updated dependencies [6bef6fc]
+- Updated dependencies [716eee7]
+- Updated dependencies [e7aa04c]
+- Updated dependencies [207894a]
+- Updated dependencies [5755def]
+- Updated dependencies [61ae6e5]
+- Updated dependencies [7137c25]
+- Updated dependencies [124a766]
+- Updated dependencies [98ae3a9]
+- Updated dependencies [417968d]
+- Updated dependencies [2ecc291]
+- Updated dependencies [4da7395]
+- Updated dependencies [efdfd67]
+- Updated dependencies [9f344bd]
+- Updated dependencies [6dbf684]
+- Updated dependencies [61b0546]
+- Updated dependencies [148ec52]
+- Updated dependencies [67a77ee]
+- Updated dependencies [1829f39]
+- Updated dependencies [270436b]
+- Updated dependencies [3e3d1c1]
+- Updated dependencies [66e6d2d]
+- Updated dependencies [d32a9ed]
+- Updated dependencies [74efb61]
+- Updated dependencies [cb0e025]
+- Updated dependencies [95b0ab3]
+- Updated dependencies [6b4cda6]
+- Updated dependencies [249ce44]
+  - octane@0.38.0
+  - @octanejs/app-core@0.4.6
+
+## 0.8.5
+
+### Patch Changes
+
+- Updated dependencies [4392cee]
+- Updated dependencies [00ccdc2]
+- Updated dependencies [9fcbff2]
+- Updated dependencies [117a556]
+- Updated dependencies [111e0d7]
+- Updated dependencies [752d0b3]
+- Updated dependencies [739e7de]
+- Updated dependencies [56e3b21]
+- Updated dependencies [91bddbb]
+- Updated dependencies [a72c279]
+- Updated dependencies [a72c279]
+  - octane@0.37.0
+  - @octanejs/app-core@0.4.5
+
+## 0.8.4
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+  - @octanejs/app-core@0.4.4
+
+## 0.8.3
+
+### Patch Changes
+
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [830c318]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+  - @octanejs/app-core@0.4.3
+
+## 0.8.2
+
+### Patch Changes
+
+- 6db603b: Pass `crossOriginIsolation` from `octane()` in `@octanejs/vite-plugin` to the compiler plugin, and declare it in the plugin's options type. The module worker guide and the build tools docs describe the option for this plugin, but it reached only `octane/compiler/vite`: with `octane({ crossOriginIsolation: true })` the dev and preview servers sent no `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy` header, and TypeScript rejected the option. Both servers now send `same-origin` and `require-corp`.
+
+  In dev, the responses the plugin's own routes and server functions send, error pages included, now carry Vite's `server.headers`, and with them these two. Before, a server-rendered page had none of them, so it was not cross-origin isolated even with the headers set. A route's own headers still replace any configured header of the same name, and a configured `Content-Length`, `Content-Encoding` or `Transfer-Encoding` is left off, since it describes no body the plugin writes.
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+  - @octanejs/app-core@0.4.2
+
+## 0.8.1
+
+### Patch Changes
+
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+  - @octanejs/app-core@0.4.1
+
+## 0.8.0
+
+### Minor Changes
+
+- 22c366f: Add `RouterRoute`, which serves an `octane/router` route tree from
+  `octane.config.ts`: `new RouterRoute({ path: '/', routes: '/src/routes.ts' })`.
+  The `routes` module default-exports the route list, or router options that
+  include it. The route answers its path and every path below it, behind more
+  specific routes.
+
+  Each request gets its own router. A POST goes through `handleRouterRequest`
+  (a native form's 303, a single-flight JSON response, or 403 from another
+  origin), and `router.load()` sets the status, redirect and head. Once the page
+  has rendered, the router's dehydrated state is written after it, and the
+  browser hydrates its router from that state, so hydration runs no loader. The
+  browser router starts each set of loaders inside `batchServerCalls`:
+  contextual `module server` reads made in the same tick go out as one request.
+  A `RouterRoute` hydrates fully; `hydrate: 'islands'` is rejected. The
+  production handler, the Vite dev server and Rsbuild all serve it.
+
+  A request path with a malformed percent escape now gets 400 from the
+  production handler instead of failing the request, and the built-in Node
+  server leaves it to the handler instead of answering 500.
+
+### Patch Changes
+
+- 7b46bbd: Depend on `@ripple-ts/adapter` 0.5.9 instead of 0.4.0.
+
+  Octane imports only `is_rpc_request` and `build_rpc_lookup` from
+  `@ripple-ts/adapter/rpc`. Both functions, their type declarations and the RPC
+  path prefix are identical in 0.4.0 and 0.5.9, so server-function routing is
+  unchanged. The bump keeps the adapter on the same release line as the Ripple
+  runtime and Vite plugin that the benchmark fixtures now use.
+- f86e827: Import a file's `module server` functions from another module with a `?server`
+  query, as in `import { getThread } from './thread.tsrx?server'`. The import
+  holds every export of the block and none of the component, so a route's loader
+  module can call them before the component's chunk loads. The browser gets the
+  same RPC stubs, under the same ids, as the file's own `import … from 'server'`.
+  On the server the import re-exports the plain module's functions, so the block
+  still evaluates once.
+
+  The neutral compiler reports these modules as a new `server-stubs` transform
+  kind, which Rspack's `getOctaneRspackBuildInfo` accepts. The Vite dev server now
+  loads a server function's module on its first call. Before this, a function
+  whose module only a lazily loaded browser chunk had reached answered 404 until a
+  server render evaluated that module.
+
+  TypeScript cannot resolve a query, so the Vite and Rspack plugins write
+  `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+  the block's functions as the file's own `import … from 'server'` sees them.
+  Commit it. It declares one ambient module per imported file name, so two
+  imported files that share a name are left untyped, and the build warns. The
+  editor view of a file with a `module server` block now also exports the type
+  `_$_server_$_`, through which the declaration reads those functions.
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [7b46bbd]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [22c366f]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+  - @octanejs/app-core@0.4.0
+
+## 0.7.6
+
+### Patch Changes
+
+- Updated dependencies [2da5028]
+- Updated dependencies [26ab695]
+- Updated dependencies [35599c1]
+- Updated dependencies [95456af]
+- Updated dependencies [1100da2]
+- Updated dependencies [a3a30cd]
+- Updated dependencies [d1cf1c5]
+- Updated dependencies [5e0e039]
+- Updated dependencies [a893f98]
+  - octane@0.31.0
+  - @octanejs/app-core@0.3.14
+
+## 0.7.5
+
+### Patch Changes
+
+- 7838acb: Apply SSR dependency settings to an existing Vite SSR environment. Application builds that target the browser and a separately configured Worker no longer gain an unused SSR environment.
+- Updated dependencies [e3441b3]
+- Updated dependencies [ef3d4bd]
+- Updated dependencies [ef3d5b2]
+- Updated dependencies [6d770a9]
+- Updated dependencies [474ab8f]
+- Updated dependencies [2e9817f]
+- Updated dependencies [b804675]
+- Updated dependencies [07734ca]
+- Updated dependencies [ac471ad]
+- Updated dependencies [9427d0f]
+- Updated dependencies [40cfb0e]
+- Updated dependencies [ed339ed]
+- Updated dependencies [5dddd8b]
+- Updated dependencies [8e2c523]
+- Updated dependencies [485a1b8]
+- Updated dependencies [87f554f]
+- Updated dependencies [7610158]
+- Updated dependencies [f364aef]
+- Updated dependencies [2d573e4]
+- Updated dependencies [417c50d]
+- Updated dependencies [dd75681]
+- Updated dependencies [266ef48]
+- Updated dependencies [11cbcc0]
+- Updated dependencies [3a9b924]
+- Updated dependencies [7838acb]
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [7d026c4]
+- Updated dependencies [5aae7f4]
+- Updated dependencies [bc5996e]
+  - octane@0.30.0
+  - @octanejs/app-core@0.3.13
+
+## 0.7.4
+
+### Patch Changes
+
+- Updated dependencies [abcc48e]
+- Updated dependencies [609e0cf]
+- Updated dependencies [d943556]
+- Updated dependencies [4756ada]
+- Updated dependencies [7878a61]
+- Updated dependencies [54776b8]
+- Updated dependencies [8c9aca3]
+- Updated dependencies [4004b66]
+- Updated dependencies [3f00b9f]
+- Updated dependencies [b5f4c04]
+  - octane@0.29.0
+  - @octanejs/app-core@0.3.12
+
+## 0.7.3
+
+### Patch Changes
+
+- Updated dependencies [b81fa19]
+- Updated dependencies [036063e]
+- Updated dependencies [513a809]
+- Updated dependencies [7418b57]
+- Updated dependencies [e833687]
+- Updated dependencies [457ac5f]
+- Updated dependencies [3baf57f]
+- Updated dependencies [26cfcb9]
+- Updated dependencies [3435626]
+- Updated dependencies [199e5a5]
+- Updated dependencies [ca40c96]
+- Updated dependencies [1c253cb]
+  - octane@0.28.0
+  - @octanejs/app-core@0.3.11
+
+## 0.7.2
+
+### Patch Changes
+
+- Updated dependencies [49c29fd]
+- Updated dependencies [022f8e2]
+- Updated dependencies [2e94006]
+  - octane@0.27.0
+  - @octanejs/app-core@0.3.10
+
+## 0.7.1
+
+### Patch Changes
+
+- Updated dependencies [d0ad25e]
+- Updated dependencies [fd8f2a3]
+- Updated dependencies [604f4fc]
+- Updated dependencies [f5f036b]
+- Updated dependencies [a3cb80c]
+- Updated dependencies [82bf618]
+- Updated dependencies [7c4e749]
+  - octane@0.26.0
+  - @octanejs/app-core@0.3.9
+
+## 0.7.0
+
+### Minor Changes
+
+- 19d6c6f: Declare an app's data client once and let the build make its data worker. `export default defineDataClient({ transport, listen?, persist? })` from `octane/data`, with `persist` a function of the signed-in account, in one module, and set the new `dataClient` option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`, or of `OctaneRspackPlugin`, to its path. The plugins generate the data worker from it, emitted and served at `/_octane/data-worker.js` as `dataWorker` is, and `octane/data/client`, whose `openDataStore(account, { seed?, seedAge?, form? })` opens a page's store over that worker with the client's options and the build's contracts. `dataWorker` stays for apps that write their own worker module; the two options are exclusive, and `dataClient` needs the generated manifest, so it refuses `data: false`.
+
+### Patch Changes
+
+- Updated dependencies [27d219c]
+- Updated dependencies [19d6c6f]
+- Updated dependencies [79df583]
+- Updated dependencies [cabb8a7]
+- Updated dependencies [5d2cfb1]
+- Updated dependencies [aa6d735]
+- Updated dependencies [1973a9d]
+- Updated dependencies [31d39db]
+- Updated dependencies [aae666f]
+  - octane@0.25.0
+  - @octanejs/app-core@0.3.8
+
+## 0.6.7
+
+### Patch Changes
+
+- Updated dependencies [0a71dc2]
+- Updated dependencies [683ae6f]
+- Updated dependencies [2209592]
+- Updated dependencies [e5a7d65]
+- Updated dependencies [be45e99]
+- Updated dependencies [29a1fc2]
+- Updated dependencies [cdc0785]
+- Updated dependencies [b4485f6]
+- Updated dependencies [a9f89b6]
+- Updated dependencies [c9d063a]
+  - octane@0.24.0
+  - @octanejs/app-core@0.3.7
+
+## 0.6.6
+
+### Patch Changes
+
+- Updated dependencies [18ceb2a]
+- Updated dependencies [0d388ad]
+- Updated dependencies [685e1a7]
+- Updated dependencies [adc43d2]
+- Updated dependencies [247be5a]
+- Updated dependencies [2277400]
+- Updated dependencies [591b885]
+- Updated dependencies [11a2e2c]
+- Updated dependencies [ebb5ca4]
+- Updated dependencies [d85efff]
+- Updated dependencies [6a1e0c4]
+- Updated dependencies [e4338ff]
+- Updated dependencies [eba13ee]
+- Updated dependencies [57c2638]
+- Updated dependencies [6d8e877]
+  - octane@0.23.0
+  - @octanejs/app-core@0.3.6
+
+## 0.6.5
+
+### Patch Changes
+
+- Updated dependencies [a245b0c]
+- Updated dependencies [857b26e]
+- Updated dependencies [1c62ea0]
+- Updated dependencies [56d7687]
+- Updated dependencies [343bbec]
+- Updated dependencies [2aae6b0]
+- Updated dependencies [b6dbbe0]
+- Updated dependencies [dff5a90]
+- Updated dependencies [ad10124]
+- Updated dependencies [00e05f6]
+- Updated dependencies [1931c90]
+- Updated dependencies [c1788cc]
+  - octane@0.22.0
+  - @octanejs/app-core@0.3.5
+
+## 0.6.4
+
+### Patch Changes
+
+- Updated dependencies [23c13d1]
+- Updated dependencies [03addab]
+- Updated dependencies [12dbf62]
+- Updated dependencies [5faf206]
+- Updated dependencies [e44f566]
+- Updated dependencies [1985ce9]
+- Updated dependencies [f94ced3]
+- Updated dependencies [40d070e]
+- Updated dependencies [249dce4]
+- Updated dependencies [e50b52b]
+- Updated dependencies [60dff19]
+- Updated dependencies [643f476]
+- Updated dependencies [1cd087c]
+- Updated dependencies [1ffb942]
+- Updated dependencies [e2beb61]
+- Updated dependencies [799c4d4]
+- Updated dependencies [494e47b]
+- Updated dependencies [2e1f7f1]
+  - octane@0.21.0
+  - @octanejs/app-core@0.3.4
+
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [32e6a02]
+- Updated dependencies [dea55aa]
+- Updated dependencies [84cd776]
+- Updated dependencies [3735d72]
+- Updated dependencies [90721b3]
+- Updated dependencies [6c5c451]
+  - octane@0.20.0
+  - @octanejs/app-core@0.3.3
+
+## 0.6.2
+
+### Patch Changes
+
+- Updated dependencies [aa7068e]
+- Updated dependencies [bdd71fa]
+- Updated dependencies [d3994e6]
+- Updated dependencies [801df5d]
+- Updated dependencies [82828d1]
+- Updated dependencies [a588f5d]
+- Updated dependencies [901e2c5]
+- Updated dependencies [1005f7d]
+- Updated dependencies [e452908]
+- Updated dependencies [51227c8]
+- Updated dependencies [d058a1c]
+- Updated dependencies [8274f84]
+- Updated dependencies [349a168]
+- Updated dependencies [f4f9658]
+- Updated dependencies [ecf05ed]
+- Updated dependencies [1247dfd]
+- Updated dependencies [6fd588c]
+- Updated dependencies [4f51cc8]
+- Updated dependencies [1950df7]
+- Updated dependencies [f35440d]
+- Updated dependencies [b1d701b]
+- Updated dependencies [69eafbb]
+- Updated dependencies [5fa8210]
+- Updated dependencies [cc568ff]
+- Updated dependencies [df79854]
+- Updated dependencies [1ada0a3]
+- Updated dependencies [28b5ebf]
+- Updated dependencies [aba2955]
+- Updated dependencies [523bf0e]
+- Updated dependencies [f5a9920]
+- Updated dependencies [d6b46e7]
+- Updated dependencies [489470f]
+- Updated dependencies [271454d]
+- Updated dependencies [10bf0fa]
+- Updated dependencies [bc63bc3]
+- Updated dependencies [4706e9c]
+- Updated dependencies [15c0987]
+- Updated dependencies [e811e62]
+- Updated dependencies [ff666bb]
+- Updated dependencies [6b8a3b3]
+- Updated dependencies [9c2054c]
+- Updated dependencies [ef249e7]
+- Updated dependencies [f16b371]
+- Updated dependencies [7cde992]
+  - octane@0.19.0
+  - @octanejs/app-core@0.3.2
+
+## 0.6.1
+
+### Patch Changes
+
+- 9507c7b: Add the whole-program `octane/data` contract check and the generated `octane/data/manifest`. Once an app imports `octane/data/manifest` (or sets `data: true` on the Vite or Rspack plugin), the build checks each module's contracts and reports contracts no `createDataHandler` serves, contracts served twice, names shared across `*.data.ts` modules, and unused contracts. The manifest exports `contracts`, `writes`, and `identity`. `octane analyze` runs the same checks, and `contractIdentity` is exported from `octane/data`.
+- 4ef6951: Forward the `dataWorker` option to the compiler plugin, so apps on `@octanejs/vite-plugin` emit their `octane/data` worker at `/_octane/data-worker.js`.
+- Updated dependencies [7a917ac]
+- Updated dependencies [14af2dc]
+- Updated dependencies [9507c7b]
+- Updated dependencies [7a0fa8a]
+- Updated dependencies [45536c1]
+- Updated dependencies [cb13e64]
+- Updated dependencies [9a756ff]
+- Updated dependencies [35f0615]
+- Updated dependencies [cd695f2]
+- Updated dependencies [229c9fa]
+- Updated dependencies [c6641b6]
+- Updated dependencies [a5b9bef]
+- Updated dependencies [ff21aac]
+- Updated dependencies [30acf9b]
+- Updated dependencies [01a68e4]
+- Updated dependencies [c3bea0c]
+- Updated dependencies [bbbb499]
+- Updated dependencies [c493477]
+- Updated dependencies [33224c9]
+- Updated dependencies [dd23f96]
+- Updated dependencies [cbadc1e]
+- Updated dependencies [13f4a75]
+- Updated dependencies [e6024c4]
+- Updated dependencies [36a0ac5]
+- Updated dependencies [116bb8c]
+- Updated dependencies [98de84e]
+- Updated dependencies [d2a12e2]
+- Updated dependencies [0b487b9]
+- Updated dependencies [69b5971]
+- Updated dependencies [79e59b7]
+- Updated dependencies [08c8f21]
+- Updated dependencies [52963f5]
+- Updated dependencies [7d04546]
+- Updated dependencies [0c0ab0d]
+- Updated dependencies [e43ef86]
+- Updated dependencies [46e438c]
+- Updated dependencies [235acdb]
+- Updated dependencies [4ae0559]
+- Updated dependencies [a60018e]
+- Updated dependencies [998ad73]
+- Updated dependencies [42d6270]
+- Updated dependencies [4abf364]
+- Updated dependencies [988a2d0]
+- Updated dependencies [7240091]
+- Updated dependencies [3158125]
+- Updated dependencies [6fe9c4e]
+- Updated dependencies [598df83]
+- Updated dependencies [173a573]
+- Updated dependencies [6921d3d]
+- Updated dependencies [09160df]
+- Updated dependencies [db22792]
+- Updated dependencies [aa67310]
+- Updated dependencies [84ae971]
+- Updated dependencies [f3e22ba]
+- Updated dependencies [b117586]
+- Updated dependencies [92ad772]
+- Updated dependencies [296e948]
+  - octane@0.18.0
+  - @octanejs/app-core@0.3.1
+
+## 0.6.0
+
+### Minor Changes
+
+- c8513d8: Route seeds and a config `data` module. `routeSeed(context, name, produce)` hands the browser text once a page has finished rendering, streamed boundaries included, as a JSON script before `</body>`; `readRouteSeed(name)` from `/seeds` reads it there. Naming a module as `data` in `octane.config.ts` opens its default export's store once per request on the server, renders every route inside it, seeds its `dehydrate()` output into the page, retires it when the response ends, and opens the browser's store from that seed, so hydration loads nothing. Both the Vite and Rsbuild integrations support it, in development and production.
+
+### Patch Changes
+
+- 21f3bbf: Packages can declare Strong mode in their package.json with `"octane": { "strong": true }`, or with a list of paths such as `["src"]`. Declared modules compile under Strong in every consumer. Applications can require Strong dependencies with `compiler.strongDependencies: { require: true, allow: [] }` (needs `compiler.strong`). The build then fails with `OCTANE_STRONG_DEPENDENCY` at any import that reaches a non-Strong module in another Octane package, or an `octane/react` boundary, unless `allow` names the package or `"octane/react"`. `octane analyze` reports the same errors, and `--strong-dependencies` now shares the compiler's walk.
+- Updated dependencies [8b6998e]
+- Updated dependencies [bf398e2]
+- Updated dependencies [cd974fa]
+- Updated dependencies [61e724f]
+- Updated dependencies [3c4f5ad]
+- Updated dependencies [ac86023]
+- Updated dependencies [3dc24cf]
+- Updated dependencies [5add880]
+- Updated dependencies [75bcd35]
+- Updated dependencies [5af6e70]
+- Updated dependencies [f925209]
+- Updated dependencies [6512e48]
+- Updated dependencies [4258cf5]
+- Updated dependencies [343be9a]
+- Updated dependencies [792af47]
+- Updated dependencies [a2fa609]
+- Updated dependencies [1325880]
+- Updated dependencies [0fda24c]
+- Updated dependencies [5a5aa6c]
+- Updated dependencies [3975992]
+- Updated dependencies [7db3f95]
+- Updated dependencies [1868a5b]
+- Updated dependencies [e821117]
+- Updated dependencies [6fa5f7f]
+- Updated dependencies [435bdac]
+- Updated dependencies [67298b5]
+- Updated dependencies [4b64604]
+- Updated dependencies [b244f8c]
+- Updated dependencies [c9bcc4f]
+- Updated dependencies [909a2ed]
+- Updated dependencies [613a05a]
+- Updated dependencies [acadce2]
+- Updated dependencies [2c9d3e3]
+- Updated dependencies [04b73de]
+- Updated dependencies [898c502]
+- Updated dependencies [0d65190]
+- Updated dependencies [3778ae7]
+- Updated dependencies [64d779e]
+- Updated dependencies [ecd6844]
+- Updated dependencies [c8513d8]
+- Updated dependencies [5450451]
+- Updated dependencies [d5d6be8]
+- Updated dependencies [26b65e9]
+- Updated dependencies [21f3bbf]
+- Updated dependencies [b42faf3]
+- Updated dependencies [3378352]
+- Updated dependencies [ad6cb45]
+- Updated dependencies [2060f37]
+- Updated dependencies [895fc94]
+  - @octanejs/app-core@0.3.0
+  - octane@0.17.0
+
+## 0.5.0
+
+### Minor Changes
+
+- 8aa17d0: Production Vite builds now ship a hydrate entry sized to the app. When every
+  hydrated page and layout is a proven void `@{}` component and no root boundary
+  is configured, the entry hydrates without returned-value reconciliation. Root
+  boundary, independent island and streamed signal code ships only when the
+  build configures or compiles that feature. A one-button RenderRoute app's
+  initial JavaScript drops from 86.2 kB to 39.9 kB gzip.
+
+### Patch Changes
+
+- 0764a19: Load the server-call response reader off the critical path. Calls still encode their arguments and send their request at call time; the reader (result streaming, batch decoding and devalue's parser) now preloads once the page has loaded and gone idle, and a call made before then fetches it alongside the server's reply. Server functions that take a `ServerCallContext` compile to a new `__serverRpcStream` target, so an app whose calls all stream no longer ships devalue's encoder. In the signal-chat example this removes about 4.2 KB gzip from the first view.
+- Updated dependencies [de689bf]
+- Updated dependencies [a7457a1]
+- Updated dependencies [b7e4965]
+- Updated dependencies [f47ddbf]
+- Updated dependencies [0764a19]
+- Updated dependencies [c08072b]
+- Updated dependencies [8aa17d0]
+- Updated dependencies [b7e4965]
+- Updated dependencies [1580f0c]
+- Updated dependencies [f3998b0]
+- Updated dependencies [9ab525f]
+- Updated dependencies [3827e24]
+- Updated dependencies [3c05c86]
+- Updated dependencies [af767d7]
+- Updated dependencies [31d7f86]
+- Updated dependencies [1085e32]
+- Updated dependencies [41ba7bd]
+  - octane@0.16.0
+  - @octanejs/app-core@0.2.0
+
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [ba56ef8]
+- Updated dependencies [b7def42]
+- Updated dependencies [c62bf86]
+- Updated dependencies [4f6852b]
+- Updated dependencies [a37bddf]
+  - octane@0.15.0
+  - @octanejs/app-core@0.1.9
+
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [069aa15]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [59e83ac]
+- Updated dependencies [6ad2083]
+- Updated dependencies [2c635ad]
+- Updated dependencies [6d1f75e]
+- Updated dependencies [bfccf26]
+- Updated dependencies [b8b772a]
+- Updated dependencies [175b85d]
+- Updated dependencies [d57645f]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [da83e7a]
+- Updated dependencies [12e2417]
+- Updated dependencies [175b85d]
+- Updated dependencies [996a44e]
+- Updated dependencies [3c8272e]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [d91942b]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [ab18fa6]
+- Updated dependencies [1924a92]
+- Updated dependencies [217ce34]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [4a33765]
+- Updated dependencies [bb2f650]
+- Updated dependencies [1842a3a]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [175b85d]
+- Updated dependencies [3203b52]
+- Updated dependencies [5dc82f5]
+- Updated dependencies [ed24d6b]
+- Updated dependencies [9bceb81]
+- Updated dependencies [175b85d]
+- Updated dependencies [e62eee2]
+- Updated dependencies [c144725]
+  - octane@0.14.0
+  - @octanejs/app-core@0.1.8
+
+## 0.4.1
+
+### Patch Changes
+
+- 4798fab: Make Vite production builds reproducible. The client build identity that the hydration entry carries is now a hash of the rendered client modules rather than a random UUID, so building unchanged sources again, or from another checkout path, emits byte-identical client and server files. A source change still produces a new identity and a new hydration entry file name. Development and HMR identities are unchanged.
+- Updated dependencies [177f44e]
+  - @octanejs/app-core@0.1.7
+
+## 0.4.0
+
+### Minor Changes
+
+- bdc21d8: Add opt-in TypeScript build handoff for web and Valdi. Preserve typed compiler output and maps for automatic custom-hook modules, and let Vite's native TypeScript transform compose maps through client and SSR builds. Document and verify real Valdi Workspace emission with separately composed authored source maps.
+
+### Patch Changes
+
+- Updated dependencies [64c33de]
+- Updated dependencies [7dcbc75]
+- Updated dependencies [4fe0867]
+- Updated dependencies [a0c7f0e]
+- Updated dependencies [6518d90]
+- Updated dependencies [a03d79d]
+- Updated dependencies [dd8805f]
+- Updated dependencies [4cc2a1e]
+- Updated dependencies [4ff7d0d]
+- Updated dependencies [974a3a6]
+- Updated dependencies [05699de]
+- Updated dependencies [773144a]
+- Updated dependencies [c30f912]
+- Updated dependencies [d7c1de0]
+- Updated dependencies [152e4f7]
+- Updated dependencies [0258e74]
+- Updated dependencies [36c6bf3]
+- Updated dependencies [b27d8db]
+- Updated dependencies [5d6d02c]
+- Updated dependencies [6101f66]
+- Updated dependencies [2fe1f9f]
+- Updated dependencies [54ee25f]
+- Updated dependencies [2075c0e]
+- Updated dependencies [8c09d81]
+- Updated dependencies [bdc21d8]
+- Updated dependencies [c9d4793]
+- Updated dependencies [440fb6f]
+  - octane@0.13.0
+  - @octanejs/app-core@0.1.6
+
+## 0.3.3
+
+### Patch Changes
+
+- Updated dependencies [28552d9]
+- Updated dependencies [f934732]
+- Updated dependencies [7d5a0df]
+- Updated dependencies [ae05de0]
+- Updated dependencies [dbab7f5]
+- Updated dependencies [ec86041]
+  - octane@0.12.0
+  - @octanejs/app-core@0.1.5
+
+## 0.3.2
+
+### Patch Changes
+
+- Updated dependencies [7540c35]
+- Updated dependencies [f6b6615]
+- Updated dependencies [293d143]
+- Updated dependencies [9d4c14f]
+- Updated dependencies [b6c040c]
+- Updated dependencies [247dffe]
+- Updated dependencies [3a94771]
+- Updated dependencies [79ca088]
+- Updated dependencies [d1e308b]
+- Updated dependencies [6e6aa98]
+- Updated dependencies [5e922d9]
+- Updated dependencies [8fa3398]
+- Updated dependencies [3557100]
+- Updated dependencies [1fb0ecd]
+- Updated dependencies [37a1c14]
+- Updated dependencies [0d95b26]
+- Updated dependencies [a3dcbd9]
+- Updated dependencies [c0192ec]
+- Updated dependencies [6df3359]
+- Updated dependencies [d30025a]
+- Updated dependencies [0ce371a]
+- Updated dependencies [8444db8]
+- Updated dependencies [78750a0]
+- Updated dependencies [f183be7]
+- Updated dependencies [0f3abca]
+- Updated dependencies [cbc1e8e]
+- Updated dependencies [1048eab]
+- Updated dependencies [188d60b]
+- Updated dependencies [3557100]
+- Updated dependencies [b4a61e7]
+- Updated dependencies [90a57d8]
+- Updated dependencies [47e030e]
+- Updated dependencies [d788d32]
+- Updated dependencies [e2044cb]
+- Updated dependencies [a7ae419]
+- Updated dependencies [21f911d]
+- Updated dependencies [3557100]
+- Updated dependencies [3557100]
+- Updated dependencies [3557100]
+- Updated dependencies [1e74902]
+- Updated dependencies [7e6bda5]
+- Updated dependencies [43b60d9]
+  - octane@0.11.0
+  - @octanejs/app-core@0.1.4
+
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [8e16346]
+- Updated dependencies [ceba949]
+- Updated dependencies [0bb170c]
+- Updated dependencies [50e18cc]
+- Updated dependencies [e595a13]
+- Updated dependencies [5722871]
+- Updated dependencies [8a9969c]
+- Updated dependencies [995aa9a]
+- Updated dependencies [8996380]
+- Updated dependencies [b8e55da]
+- Updated dependencies [7e1793f]
+- Updated dependencies [8855e2f]
+- Updated dependencies [7023961]
+  - octane@0.10.1
+  - @octanejs/app-core@0.1.3
+
+## 0.3.0
+
+### Minor Changes
+
+- e233e4a: Stop shipping the signal binding runtime in apps that never pass signal
+  handles through ordinary props.
+
+  Since async signals landed, the compiler bound every opaque text, attribute,
+  control, and textarea hole, such as `{row.label as string}`, as a potential
+  signal handle in every module. Every app therefore carried the binding runtime
+  and stamped signal identities on every component. Now such a hole binds a
+  handle only in a module with an import from `octane/signals`; a type-only
+  `import type { SignalHandle } from 'octane/signals'` is enough and does not
+  enable native reads. Modules using DOM bindings keep binding handles, and
+  `$`-named expressions such as `{props.label$}` still bind everywhere.
+
+  This removes 1.7 to 3.3 kB gzip of runtime from the benchmark applications
+  (rows 38,991 → 37,307 bytes, TodoMVC 44,217 → 41,076, chat 43,638 → 40,347).
+
+  An untyped component that renders handles from a lazily loaded signals engine
+  can either type its props or set the new `opaqueSignalHandles` compiler option
+  (also accepted by `octane()` and `@octanejs/vite-plugin`) to keep the previous
+  behavior. In development, a handle that reaches a plain text hole logs an
+  error naming these fixes instead of silently rendering `[object Object]`.
+
+  Hydration through the ordinary writers now matches the signal-aware path it
+  replaces for these holes: a sibling or whole-output `{expr}` hole whose first
+  client value is `undefined` discards the server content it cannot adopt, and an
+  attribute whose first client value is `undefined` removes the server attribute.
+
+### Patch Changes
+
+- 1d5832e: Honour `server.trustProxy` in the request URL. Behind a proxy that terminates
+  TLS or rewrites `Host`, the Node bridge built every URL from `http://` and the
+  `Host` header, so `Context.url` named a different origin than the browser's and
+  same-origin checks rejected legitimate requests. With `server.trustProxy: true`,
+  `nodeHandler`, the built-in server, `octane-preview`, and the Vite and Rsbuild
+  dev servers take the scheme from the first `X-Forwarded-Proto` entry (`http` or
+  `https` only) and the host from the first `X-Forwarded-Host` entry (a plain
+  `host[:port]` only). A malformed value is ignored, and the path and query always
+  come from the request. `nodeRequestToWebRequest` and `createNodeServer` accept
+  the same `trustProxy` option. The default is unchanged.
+
+  `server.trustProxy` must now be a boolean, so a string such as `'false'` read
+  from an environment variable can no longer enable it.
+- 95090b1: Keep a request path that starts with `//` on the request's own host. The Node
+  bridge resolved the raw request target against the request origin, so a target
+  such as `//evil.example/x` (or `/\evil.example/x`) became host `evil.example`
+  and path `/x` in `Context.url`, and the Vite and Rsbuild dev servers routed it
+  as `/x`. An origin-form target now keeps its whole path and query on the
+  request origin (the `Host` header, or the trusted proxy's with
+  `server.trustProxy`) in `nodeRequestToWebRequest`, the built-in static file
+  layer, and both dev servers. An `http://` or `https://` absolute-form target
+  still keeps its own origin. An absolute-form target with any other scheme, such
+  as `ftp://`, becomes a path under the root instead of a foreign-scheme URL.
+  `@octanejs/app-core/node` exports `nodeRequestUrl`, the URL the bridge gives a
+  Node request.
+- Updated dependencies [ed57b1e]
+- Updated dependencies [8aeb6c0]
+- Updated dependencies [6182678]
+- Updated dependencies [3fb1bec]
+- Updated dependencies [c15aa5a]
+- Updated dependencies [5cad0fa]
+- Updated dependencies [5041f00]
+- Updated dependencies [f7980e0]
+- Updated dependencies [97f1b8e]
+- Updated dependencies [fb404c2]
+- Updated dependencies [9bacb23]
+- Updated dependencies [2f88235]
+- Updated dependencies [8aeb6c0]
+- Updated dependencies [b353f54]
+- Updated dependencies [72cd60b]
+- Updated dependencies [91079dd]
+- Updated dependencies [393b75a]
+- Updated dependencies [f50c128]
+- Updated dependencies [ba46692]
+- Updated dependencies [f69215f]
+- Updated dependencies [9c84293]
+- Updated dependencies [1d5832e]
+- Updated dependencies [95090b1]
+- Updated dependencies [e233e4a]
+- Updated dependencies [087cd77]
+- Updated dependencies [c3c0a3b]
+- Updated dependencies [262926c]
+- Updated dependencies [9dafaef]
+- Updated dependencies [35c0d1b]
+- Updated dependencies [21e0575]
+- Updated dependencies [8b97478]
+- Updated dependencies [ab9a043]
+- Updated dependencies [32e4f3f]
+- Updated dependencies [1de873c]
+- Updated dependencies [7a92ad2]
+- Updated dependencies [a2a0c41]
+- Updated dependencies [e03350a]
+- Updated dependencies [0d6ef67]
+- Updated dependencies [c213e87]
+- Updated dependencies [da6524e]
+- Updated dependencies [ace4737]
+- Updated dependencies [b77ab18]
+- Updated dependencies [1744e83]
+- Updated dependencies [023aa7d]
+- Updated dependencies [82a5f31]
+  - octane@0.10.0
+  - @octanejs/app-core@0.1.2
+
+## 0.2.1
+
+### Patch Changes
+
+- 1066cf6: Keep the signal Action frame and transition coordinator, about 4 KB gzip, out of islands-only pages. Only the renderer uses them, to hold back signal writes made inside a `startTransition` Action until it settles, so a page that loads signals without the renderer never runs them. Until now every bundle that loaded the signal graph also carried them.
+
+  Octane's package imports now choose where they live. By default they stay with the signal graph. A bundler that resolves with the `octane-islands` condition bundles them with the renderer instead. Both placements stage Action writes the same way, including for signals imported after an Action awaited. The condition only decides which pages download the code.
+
+  `@octanejs/vite-plugin` adds the condition to the production client build when every `RenderRoute` uses `hydrate: 'islands'`. Apps that also have fully hydrated routes keep the default.
+- Updated dependencies [1aa7696]
+- Updated dependencies [8e68622]
+- Updated dependencies [c1a8faf]
+- Updated dependencies [12c32ec]
+- Updated dependencies [1066cf6]
+- Updated dependencies [00f8304]
+- Updated dependencies [00f8304]
+- Updated dependencies [dfff293]
+- Updated dependencies [00cb8a5]
+- Updated dependencies [39006d3]
+- Updated dependencies [16d6090]
+- Updated dependencies [949894d]
+- Updated dependencies [39cf382]
+- Updated dependencies [6651f44]
+- Updated dependencies [6651f44]
+- Updated dependencies [425a32a]
+- Updated dependencies [02e6726]
+- Updated dependencies [414e192]
+  - octane@0.9.0
+  - @octanejs/app-core@0.1.1
+
+## 0.2.0
+
+### Minor Changes
+
+- 53db436: `new RenderRoute({ …, hydrate: 'islands' })` serves a route's server-rendered shell with a renderer-free bootstrap: the shell's module, layout and the renderer never load, and only the page's independent `<Hydrate>` islands activate. The shell's CSS still ships. The Vite build fails if the shell needs client work (hooks, handlers, refs, controlled values, ordinary `<Hydrate>`, `@try`, signal reads, spreads, unchecked components or root boundaries) or if the bootstrap or `preHydrate` hook reaches the renderer. The Rsbuild integration rejects the option for now.
+- 950ef0b: Development server renders now report the client work an islands-only shell actually renders. The Vite dev server renders a `hydrate: 'islands'` route with the new `shellWitness` render option and warns once per site when the shell, outside its independent `<Hydrate>` islands, renders an event handler or function form action, a ref, an effect or store-subscription hook, a controlled `value` or `checked` the user can edit, or a live signal-handle binding. None of these would run, because the shell's modules never load in the browser.
+
+  The report follows the render rather than the source, so it also catches what the build's source check cannot follow: components passed by reference, local aliases, handlers and refs passed through spreads, and elements a plain helper creates with `createElement`. It covers only the branches, rows, and streamed boundaries a request reaches. The route keeps serving either way, and the production build check is unchanged.
+
+  `renderToString`, `renderToReadableStream`, and the other server renderers accept `shellWitness` in development. Production renders ignore it at no cost, and the production compiler output is unchanged.
+
+### Patch Changes
+
+- bc6761f: The `hydrate: 'islands'` shell check now rejects more interactive shells and also runs in dev:
+
+  - A hook is recognized through an import alias (`useEffect as onMount`) and through a namespace or member call (`O.useState()`), and so is an aliased signal declaration.
+  - Every local function the shell references is checked, not only JSX tags: a component passed as a prop (`render={Item}`) and a helper called to render output. A relative import passed into JSX is checked when it can render (a function, or a component-named value), including a namespace member such as `UI.Button` and a module-level alias of a local function. Strings, asset URLs and other plain values, including any export of a non-Octane module, are not shell output. A package component or a module-level wrapper such as `memo(...)` passed as a value cannot be checked.
+  - A signal handle bound through a member (`{state.count$}`), an import alias (`count$ as live`) or a module-level alias (`const live = count$`) is reported.
+  - In dev, an islands-only route whose shell needs client work now logs a warning naming the module, line and problem, once per problem, while the page keeps serving. The production build still fails on it.
+- Updated dependencies [fbf6e40]
+- Updated dependencies [a50b846]
+- Updated dependencies [9ef7385]
+- Updated dependencies [6ea582e]
+- Updated dependencies [52c9d33]
+- Updated dependencies [8f8349b]
+- Updated dependencies [f355acd]
+- Updated dependencies [53db436]
+- Updated dependencies [3ffd8cc]
+- Updated dependencies [9350268]
+- Updated dependencies [4212874]
+- Updated dependencies [f03d812]
+- Updated dependencies [3315f74]
+- Updated dependencies [f5896c6]
+- Updated dependencies [3770c1e]
+- Updated dependencies [3994e1e]
+- Updated dependencies [6f019c5]
+- Updated dependencies [6c50c70]
+- Updated dependencies [de31710]
+- Updated dependencies [fbaf501]
+- Updated dependencies [70ee6a3]
+- Updated dependencies [ab2798e]
+- Updated dependencies [95421bb]
+- Updated dependencies [9168bf6]
+- Updated dependencies [11a9da9]
+- Updated dependencies [92495b9]
+- Updated dependencies [bfed959]
+- Updated dependencies [c016c2d]
+- Updated dependencies [21c3bfe]
+- Updated dependencies [320f9e3]
+- Updated dependencies [da9b1e4]
+- Updated dependencies [4ab33b6]
+- Updated dependencies [8e90048]
+- Updated dependencies [6bb20ac]
+- Updated dependencies [6959fa0]
+- Updated dependencies [105e0f0]
+- Updated dependencies [0d91b93]
+- Updated dependencies [7698907]
+- Updated dependencies [3baa492]
+- Updated dependencies [1fa3853]
+- Updated dependencies [62e76bf]
+- Updated dependencies [3e3749d]
+- Updated dependencies [a1f136c]
+- Updated dependencies [39f3e97]
+- Updated dependencies [11aebc7]
+- Updated dependencies [416882f]
+- Updated dependencies [3ec43da]
+- Updated dependencies [0b833bb]
+- Updated dependencies [11aebc7]
+- Updated dependencies [bc30a18]
+- Updated dependencies [b319c16]
+- Updated dependencies [53db436]
+- Updated dependencies [bc6761f]
+- Updated dependencies [950ef0b]
+- Updated dependencies [f5644f7]
+- Updated dependencies [5ef4f9a]
+- Updated dependencies [18c1b77]
+- Updated dependencies [2b69387]
+- Updated dependencies [07cc1d2]
+- Updated dependencies [3d0e5e2]
+- Updated dependencies [f647cef]
+- Updated dependencies [8e90048]
+- Updated dependencies [d496796]
+- Updated dependencies [fdf54fe]
+- Updated dependencies [ce97a96]
+- Updated dependencies [dc3e180]
+- Updated dependencies [e219d88]
+- Updated dependencies [ed188d7]
+- Updated dependencies [afbad9f]
+- Updated dependencies [09cf476]
+- Updated dependencies [0887a68]
+- Updated dependencies [b319c16]
+- Updated dependencies [3514dc7]
+- Updated dependencies [3f1a7b2]
+- Updated dependencies [985a81e]
+- Updated dependencies [cb71034]
+- Updated dependencies [69b02f1]
+- Updated dependencies [3041f5d]
+- Updated dependencies [b58c783]
+- Updated dependencies [02e4eb0]
+- Updated dependencies [5f354d2]
+- Updated dependencies [02e4eb0]
+- Updated dependencies [ad203e9]
+- Updated dependencies [5e586e2]
+- Updated dependencies [cdc9b07]
+- Updated dependencies [90c209e]
+- Updated dependencies [f34be34]
+- Updated dependencies [d5030cf]
+- Updated dependencies [a9594d0]
+- Updated dependencies [15c7b97]
+- Updated dependencies [3971840]
+- Updated dependencies [d930afb]
+- Updated dependencies [d930afb]
+- Updated dependencies [6615a19]
+- Updated dependencies [791f12e]
+- Updated dependencies [0a14c20]
+- Updated dependencies [9aa6736]
+- Updated dependencies [541ecdc]
+- Updated dependencies [5ef4f9a]
+- Updated dependencies [e93bb26]
+- Updated dependencies [97618d7]
+- Updated dependencies [b5277d1]
+- Updated dependencies [5ef4f9a]
+- Updated dependencies [648a8d2]
+- Updated dependencies [63f07f5]
+- Updated dependencies [1d33932]
+- Updated dependencies [2b4b3fc]
+- Updated dependencies [b98179f]
+- Updated dependencies [2b69559]
+- Updated dependencies [5ef4f9a]
+- Updated dependencies [1c44df5]
+- Updated dependencies [f151614]
+- Updated dependencies [f151614]
+- Updated dependencies [1c44df5]
+- Updated dependencies [dc4800b]
+- Updated dependencies [cda985b]
+- Updated dependencies [b6a414a]
+- Updated dependencies [09565b4]
+- Updated dependencies [752028d]
+- Updated dependencies [b6a414a]
+- Updated dependencies [0339abc]
+- Updated dependencies [e936a90]
+- Updated dependencies [dc4800b]
+- Updated dependencies [dc4800b]
+- Updated dependencies [752028d]
+- Updated dependencies [752028d]
+- Updated dependencies [dc4800b]
+- Updated dependencies [54ff59e]
+- Updated dependencies [25017f3]
+- Updated dependencies [c2fea71]
+- Updated dependencies [5ef4f9a]
+- Updated dependencies [27c2a12]
+- Updated dependencies [b682c2b]
+- Updated dependencies [56de31a]
+- Updated dependencies [ad12525]
+- Updated dependencies [85cb387]
+- Updated dependencies [7422815]
+- Updated dependencies [517b61d]
+  - octane@0.8.0
+  - @octanejs/app-core@0.1.0
+
+## 0.1.62
+
+### Patch Changes
+
+- 8a1fa61: Abort failed streamed responses and end HEAD responses without draining the body.
+
+  When a Web Response body failed after the Node transport had sent headers, the
+  built-in server appended `Internal Server Error` to the partial body and
+  completed the response normally. Clients saw a successful HTTP 200 with the
+  wrong bytes. `sendWebResponse` now destroys the response instead, so the client
+  sees an interrupted transfer. It then rejects with the body error, which the
+  caller logs. If the body fails before any byte is sent, the sender removes the
+  Web Response's headers. The server's 500 response then no longer carries the
+  failed response's `Content-Encoding` or `Content-Length`, which previously made
+  it undecodable or truncated. The built-in server, the generated `nodeHandler`,
+  and the Vite and Rsbuild dev middlewares no longer write to a response whose
+  headers were already sent. In Vite dev, this also stops a late body failure from
+  leaving the request open.
+
+  HEAD responses now end as soon as the status and headers are sent, and the
+  unused body is cancelled so its producer is released. Previously the transport
+  read the whole body, which Node discards for HEAD, before ending the response.
+  A streaming SSR page or a long-lived stream could therefore hold a HEAD request
+  open indefinitely.
+- Updated dependencies [55c2c01]
+- Updated dependencies [38a5443]
+- Updated dependencies [0547835]
+- Updated dependencies [877a7a4]
+- Updated dependencies [68c094d]
+- Updated dependencies [c1a86ce]
+- Updated dependencies [63baf8c]
+- Updated dependencies [489db93]
+- Updated dependencies [687f584]
+- Updated dependencies [1b8c949]
+- Updated dependencies [04df7e9]
+- Updated dependencies [4c1ca88]
+- Updated dependencies [489b121]
+- Updated dependencies [ce47fae]
+- Updated dependencies [b2e4b9a]
+- Updated dependencies [8de664c]
+- Updated dependencies [5cc6b64]
+- Updated dependencies [0f8cb49]
+- Updated dependencies [7fa3a2d]
+- Updated dependencies [aa6753b]
+- Updated dependencies [ce11f82]
+- Updated dependencies [bd21050]
+- Updated dependencies [5575ff6]
+- Updated dependencies [5f14459]
+- Updated dependencies [9230292]
+- Updated dependencies [e4974cc]
+- Updated dependencies [19f07e0]
+- Updated dependencies [ba95169]
+- Updated dependencies [8a1fa61]
+- Updated dependencies [8432cb8]
+- Updated dependencies [898820a]
+- Updated dependencies [25cc659]
+- Updated dependencies [8fb96a0]
+- Updated dependencies [699e363]
+- Updated dependencies [84d2eaf]
+- Updated dependencies [ca7d55d]
+- Updated dependencies [5bc3af7]
+- Updated dependencies [94ba1b6]
+- Updated dependencies [03e7ba0]
+- Updated dependencies [ddb655c]
+- Updated dependencies [4ebe8d4]
+- Updated dependencies [e325a83]
+- Updated dependencies [d78f279]
+- Updated dependencies [ddb655c]
+- Updated dependencies [8fb96a0]
+- Updated dependencies [d7ffa13]
+- Updated dependencies [32c1bf4]
+- Updated dependencies [7ee5f1a]
+- Updated dependencies [608ff43]
+- Updated dependencies [09c58dc]
+- Updated dependencies [28a3636]
+- Updated dependencies [3f9b16b]
+- Updated dependencies [25b6e6d]
+- Updated dependencies [9d322ef]
+- Updated dependencies [4d8a93b]
+- Updated dependencies [d455cb1]
+- Updated dependencies [40f4827]
+- Updated dependencies [4180828]
+- Updated dependencies [c587109]
+- Updated dependencies [ba483f4]
+- Updated dependencies [c37f922]
+- Updated dependencies [007691e]
+  - octane@0.7.0
+  - @octanejs/app-core@0.0.58
+
+## 0.1.61
+
+### Patch Changes
+
+- Updated dependencies [4b235d2]
+- Updated dependencies [411c555]
+- Updated dependencies [ac2a217]
+- Updated dependencies [6e86908]
+- Updated dependencies [b9b0bc4]
+- Updated dependencies [c3dda51]
+  - octane@0.6.0
+  - @octanejs/app-core@0.0.57
+
+## 0.1.60
+
+### Patch Changes
+
+- Updated dependencies [3390f40]
+- Updated dependencies [d285bd7]
+- Updated dependencies [701b8c3]
+- Updated dependencies [4f25786]
+- Updated dependencies [afc0bee]
+- Updated dependencies [752d750]
+- Updated dependencies [2d46905]
+- Updated dependencies [a95c2dc]
+- Updated dependencies [fd81578]
+- Updated dependencies [bdd7db7]
+- Updated dependencies [47580bd]
+  - octane@0.5.0
+  - @octanejs/app-core@0.0.56
+
+## 0.1.59
+
+### Patch Changes
+
+- 2554d85: Cancel Node request signals when clients disconnect after their upload completes, including while an async handler or streaming response is still running. The Node request helper accepts the corresponding response so custom hosts can preserve the same cancellation lifetime.
+- Updated dependencies [2554d85]
+  - @octanejs/app-core@0.0.55
+
+## 0.1.58
+
+### Patch Changes
+
+- 3a859dd: Specialize DOM binding child programs for explicitly fixed primitive props so unused presentation branches do not ship. Caller propagation is opt-in through `domBindingFixedProps`; default child requests remain generic and shared. Dynamic values, literal defaults, DOM adoption, and renderer hydration handoff retain their existing behavior.
+
+  Expose the fixed-prop binding benchmark in the MCP benchmark tool alongside the unified runner.
+- Updated dependencies [3a859dd]
+- Updated dependencies [620769b]
+- Updated dependencies [dbcabb2]
+- Updated dependencies [92227f6]
+- Updated dependencies [6580880]
+- Updated dependencies [db35ac1]
+- Updated dependencies [f209f7c]
+- Updated dependencies [a2c3e07]
+- Updated dependencies [a2c3e07]
+- Updated dependencies [34e83ce]
+  - octane@0.4.0
+  - @octanejs/app-core@0.0.54
+
+## 0.1.57
+
+### Patch Changes
+
+- 5f4b258: Share script-safe route hydration serialization between development and production, preserving field defaults and using the same key order when client-build metadata is present.
+- Updated dependencies [5f4b258]
+  - @octanejs/app-core@0.0.53
+
+## 0.1.56
+
+### Patch Changes
+
+- Updated dependencies [debd7df]
+- Updated dependencies [873f4d2]
+- Updated dependencies [68a6690]
+- Updated dependencies [c32e76b]
+- Updated dependencies [a6d7f49]
+- Updated dependencies [14fd908]
+- Updated dependencies [893cc83]
+  - octane@0.3.0
+  - @octanejs/app-core@0.0.52
+
+## 0.1.55
+
+### Patch Changes
+
+- 5ead1ff: Add owner-bound signal declarations, async derivations and keyed streams, direct native signal bindings, and independent hydration infrastructure. Add request-local server-call context, bounded streamed RPC, and explicitly batched independent reads. Preserve operation identity and cancellation boundaries across navigation and uncertain acknowledgements.
+
+  Allow a later widget activation to retry a failed framework-loaded stylesheet
+  without discarding queued interactions or revealing the widget before CSS loads.
+
+  Support renderer-free global signal and streamed-state activation for hosts that
+  retain server-owned HTML. Adopt initial document seeds before behavior reads,
+  preserve early edits, bind native control properties without reconciliation, and
+  let envelope owners emit the early capture script before interactive markup
+  without duplicating it in rendered fragments.
+
+  Catalog the new core runtime diagnostics while preserving their error classes,
+  and verify the published streaming bootstrap subpath and inline script export.
+
+  Keep individual and batched server calls on the page's origin when an authored
+  base element points to another origin.
+
+  Keep reusable DOM, CSS, and component prop types scalar while allowing direct
+  signal bindings at native JSX sites, preserving existing binding consumers.
+  Use scalar public props for Zag's state-machine normalization results and
+  to-print's imperative iframe options.
+- 5ead1ff: Add opt-in native `sx` authoring with signal-aware StyleX arguments. Normal rendering and renderer-free bindings share a native projection that prepares class, style, and metadata together, preserves SSR adoption and source ownership, and skips unchanged DOM writes. StyleX remains responsible for style composition, units, and extracted CSS.
+
+  Expose a shared StyleX compiler contract and a TSRX type-check provider so supported native `sx` expressions can sample signal arguments without widening ordinary StyleX function parameters or component props. Forward native attribute contracts through the application Vite plugin.
+- Updated dependencies [5ead1ff]
+  - @octanejs/app-core@0.0.51
+
+## 0.1.54
+
+### Patch Changes
+
+- 7ddaf82: Ignore virtual module IDs when watching `octane.config.ts` dependencies, so decorator helpers cannot crash the Vite dev server while imported files still trigger reloads.
+- 02ecadb: Recognize locally proven primitive string, number, and bigint DOM children while preserving explicit `as string` text bindings. Add an optional TypeScript project proof for one-shot Vite, Rspack, and Rsbuild production builds, with matching server and hydration output.
+- 2ffcc71: Promote scoped signals to a stable API. Detect signal capabilities automatically in the compiler and remove the experimental `nativeReads` build option. Signal handles and helpers keep their `$` naming convention; local hooks, inferred memos, async resources, and DOM SSR/hydration work through the standard toolchain. Add the signals website guide and llms.txt reference.
+- Updated dependencies [2ffcc71]
+  - @octanejs/app-core@0.0.50
+
+## 0.1.53
+
+### Patch Changes
+
+- Updated dependencies [aec5373]
+- Updated dependencies [1f19beb]
+- Updated dependencies [ab7bbc1]
+- Updated dependencies [56c850e]
+  - @octanejs/app-core@0.0.49
+
+## 0.1.52
+
+### Patch Changes
+
+- ddaa8c5: Promote Octane to beta and begin the 0.2 release line.
+- Updated dependencies [ddaa8c5]
+  - @octanejs/app-core@0.0.48
+
+## 0.1.51
+
+### Patch Changes
+
+- Updated dependencies [9321d39]
+- Updated dependencies [fdb711a]
+- Updated dependencies [5e80135]
+- Updated dependencies [ad499d0]
+- Updated dependencies [892da9a]
+- Updated dependencies [babf8d7]
+- Updated dependencies [2785a2f]
+- Updated dependencies [df82fbc]
+- Updated dependencies [0824502]
+- Updated dependencies [47c8f54]
+  - octane@0.1.51
+  - @octanejs/app-core@0.0.47
+
+## 0.1.50
+
+### Patch Changes
+
+- Updated dependencies [157543f]
+- Updated dependencies [4d13159]
+- Updated dependencies [a944ff3]
+- Updated dependencies [f9f0d23]
+- Updated dependencies [edf2b9d]
+- Updated dependencies [9779569]
+- Updated dependencies [96c86fc]
+  - octane@0.1.50
+  - @octanejs/app-core@0.0.46
+
+## 0.1.49
+
+### Patch Changes
+
+- 8adc693: Add an opt-in experimental scoped signal engine backed by Alien Signals 3.2.0, with owned async resources, retained values, ready-state adoption, and native compiler read tracking. Expose the `nativeReads` compiler option through the application and bundler integrations while preserving explicit hook dependency arrays and the external Alien Signals binding.
+
+  The experiment is not a stable API or a release recommendation. Local derived and async hooks remain deferred, and the accompanying evidence distinguishes supplemental compiler, runtime, and browser checks from the acceptance gates for the locked workspace.
+
+  Expose native read ownership and cached activity metadata through the existing DevTools inspector without evaluating signals or retaining a global graph registry. Match the private compiler ABI's CommonJS entry points to the public runtime so native SSR reads use one protocol instance.
+
+  Collect native reads around actual component invocation, including parameter defaults and indirect returns. Track and replay native reads in inferred memos, preserve deferred element inspection and rendering, and revoke live retained results when a contributing data owner retires. Keep held Suspense output, refs, effects, and native subscriptions together until replacement work is accepted.
+
+  Avoid duplicate native collection setup when invocation collection already owns the scope, while preserving independent child retirement, observer restoration, write guards, and stored-value witness replay.
+
+  Preserve nested Suspense ref lifetimes, finish caught deletion cleanup before replacement effects connect, and reveal the latest urgent state when it supersedes every held state update. Register native compiler and server hook diagnostics in the production error catalog and CLI explanations.
+
+- Updated dependencies [8adc693]
+- Updated dependencies [a51c8c6]
+  - octane@0.1.49
+  - @octanejs/app-core@0.0.45
+
+## 0.1.48
+
+### Patch Changes
+
+- bba4cd0: Cache small complete CSS results while mapping routes through a shared Vite
+  manifest graph. Expose the accompanying client-asset benchmark through the
+  Octane MCP benchmark tool.
+- Updated dependencies [3ca30fc]
+- Updated dependencies [efdc8cb]
+- Updated dependencies [922df8c]
+- Updated dependencies [9dda682]
+- Updated dependencies [8a8afd8]
+- Updated dependencies [37a8ca1]
+- Updated dependencies [c84edbb]
+- Updated dependencies [d5175ca]
+- Updated dependencies [4a4996e]
+  - octane@0.1.48
+  - @octanejs/app-core@0.0.44
+
 ## 0.1.47
 
 ### Patch Changes

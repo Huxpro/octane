@@ -11,10 +11,10 @@
 // hydration adopts the real chart instead of replacing a chart shell.
 import { useMemo, useState } from 'octane';
 import type { BenchCard } from '../content/benchmarks.ts';
+import { inkOnFill, type FillInk } from '../lib/contrast.ts';
 
 function fmt(value: unknown): string {
-	const n =
-		typeof value === 'number' ? value : Number(value);
+	const n = typeof value === 'number' ? value : Number(value);
 	if (!Number.isFinite(n)) return '—';
 	// A literal 0 is a sub-timer-resolution measurement — show it as plain 0,
 	// not a misleading "0.00".
@@ -26,8 +26,7 @@ function fmt(value: unknown): string {
 
 // ×-vs-Octane ratios (format: 'x'): 15.35 → "15×", 2.99 → "3.0×", 0.73 → "0.73×".
 function fmtX(value: unknown): string {
-	const n =
-		typeof value === 'number' ? value : Number(value);
+	const n = typeof value === 'number' ? value : Number(value);
 	if (!Number.isFinite(n)) return '—';
 	if (n >= 10) return Math.round(n) + '×';
 	if (n >= 1) return (n === Math.round(n) ? String(n) : n.toFixed(1)) + '×';
@@ -37,15 +36,13 @@ function fmtX(value: unknown): string {
 // Deterministic operation counters (format: 'count') — exact integers with
 // thousands separators; no unit suffix and no decimal padding.
 function fmtCount(value: unknown): string {
-	const n =
-		typeof value === 'number' ? value : Number(value);
+	const n = typeof value === 'number' ? value : Number(value);
 	if (!Number.isFinite(n)) return '—';
 	return Math.round(n).toLocaleString('en-US');
 }
 
 function fmtBytes(value: unknown): string {
-	const n =
-		typeof value === 'number' ? value : Number(value);
+	const n = typeof value === 'number' ? value : Number(value);
 	if (!Number.isFinite(n)) return '—';
 	if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
 	if (n >= 1024) return Math.round(n / 1024) + ' kB';
@@ -56,10 +53,9 @@ function fmtBytes(value: unknown): string {
 // "React 19 + Compiler" becomes "React + Compiler", while an explicitly
 // uncompiled control remains visibly distinct. Full labels stay in the table.
 function shortLabel(label: string): string {
-	return label.replace(
-		/\s+[\d][\d.]*(?:\s+beta)?(?=\s+(?:\+ Compiler|\(uncompiled control\))|$)/,
-		'',
-	).replace(' (uncompiled control)', ' (uncompiled)');
+	return label
+		.replace(/\s+[\d][\d.]*(?:\s+(?:beta|RC))?(?=\s+(?:\+ Compiler|\(uncompiled control\))|$)/, '')
+		.replace(' (uncompiled control)', ' (uncompiled)');
 }
 
 // The picker's synthetic first entry — no suite has an operation named this.
@@ -69,7 +65,28 @@ interface BarItem {
 	key: string;
 	label: string;
 	value: number;
+	/** Upper end of the bar's range, when it extends past `value`. */
+	ceiling?: number;
 	color: string;
+	ink: FillInk;
+}
+
+// A ceiling at or below its value would draw a negative-width range, and one
+// that prints the same reads "10 kB–10 kB", so either stays a single value.
+function rangeEnd(
+	value: number,
+	ceiling: number | undefined,
+	format: (value: unknown) => string,
+): number | undefined {
+	return ceiling !== undefined && ceiling > value && format(ceiling) !== format(value)
+		? ceiling
+		: undefined;
+}
+
+function geomeanRatio(pairs: Array<[number, number]>): number {
+	return Math.exp(
+		pairs.reduce((sum, [value, base]) => sum + Math.log(value / base), 0) / pairs.length,
+	);
 }
 
 interface BarView {
@@ -81,7 +98,7 @@ interface BarView {
 function barView(present: BarItem[], missing: BarView['missing']): BarView {
 	present.sort((a, b) => a.value - b.value);
 	let max = 0;
-	for (const item of present) max = Math.max(max, item.value);
+	for (const item of present) max = Math.max(max, item.ceiling ?? item.value);
 	// 1.05 headroom keeps the longest bar off the card edge; an all-zero row
 	// (sub-timer-resolution scores) falls back to 1 so fractions stay finite.
 	return { present, missing, scaleMax: max > 0 ? max * 1.05 : 1 };
@@ -119,12 +136,14 @@ export function BenchBars(props: { card: BenchCard }) @{
 			const present: BarItem[] = [];
 			for (const row of card.rows) {
 				const value = row[only.key];
-				if (typeof value === 'number') present.push({
-					key: row.op as string,
-					label: row.op as string,
-					value,
-					color: only.color,
-				});
+				if (typeof value === 'number')
+					present.push({
+						key: row.op as string,
+						label: row.op as string,
+						value,
+						color: only.color,
+						ink: inkOnFill(only.color),
+					});
 			}
 			return barView(present, []);
 		}
@@ -133,121 +152,68 @@ export function BenchBars(props: { card: BenchCard }) @{
 		if (op === OVERALL_OP) {
 			// Rows where either side is missing or zero (unsupported combinations,
 			// sub-timer-resolution scores) drop out of that series' mean.
+			// A ceiling is also relative to the reference series' row value, so
+			// every range shares the one 1× baseline.
 			const reference = card.series[0];
 			for (const s of card.series) {
-				const ratios: number[] = [];
+				const ratios: Array<[number, number]> = [];
+				const ceilingRatios: Array<[number, number]> = [];
 				for (const row of card.rows) {
 					const base = row[reference.key];
 					const value = row[s.key];
 					if (typeof base === 'number' && base > 0 && typeof value === 'number' && value > 0) {
-						ratios.push(value / base);
+						ratios.push([value, base]);
+						const ceiling = card.ceilings?.[row.op]?.[s.key];
+						if (ceiling) ceilingRatios.push([ceiling, base]);
 					}
 				}
-				if (ratios.length > 0) present.push({
-					key: s.key,
-					label: shortLabel(s.label),
-					value: Math.exp(ratios.reduce((sum, r) => sum + Math.log(r), 0) / ratios.length),
-					color: s.color,
-				});
-				else missing.push({ key: s.key, label: shortLabel(s.label) });
+				if (ratios.length > 0) {
+					const value = geomeanRatio(ratios);
+					present.push({
+						key: s.key,
+						label: shortLabel(s.label),
+						value,
+						ceiling:
+							ceilingRatios.length === ratios.length
+								? rangeEnd(value, geomeanRatio(ceilingRatios), fmtX)
+								: undefined,
+						color: s.color,
+						ink: inkOnFill(s.color),
+					});
+				} else missing.push({ key: s.key, label: shortLabel(s.label) });
 			}
 			return barView(present, missing);
 		}
 		const row = card.rows.find((r) => r.op === op) ?? card.rows[0];
 		for (const s of card.series) {
 			const value = row[s.key];
-			if (typeof value === 'number') present.push({
-				key: s.key,
-				label: shortLabel(s.label),
-				value,
-				color: s.color,
-			});
+			if (typeof value === 'number')
+				present.push({
+					key: s.key,
+					label: shortLabel(s.label),
+					value,
+					ceiling: rangeEnd(value, card.ceilings?.[row.op as string]?.[s.key], format),
+					color: s.color,
+					ink: inkOnFill(s.color),
+				});
 			else missing.push({ key: s.key, label: shortLabel(s.label) });
 		}
 		return barView(present, missing);
 	});
 	const valueFormat = overall ? fmtX : format;
+	const barText = (item: BarItem) =>
+		item.ceiling === undefined
+			? valueFormat(item.value)
+			: valueFormat(item.value) + '–' + valueFormat(item.ceiling);
+	const ceilingRows = card.ceilings
+		? card.rows.map((row) => ({
+				op: row.op as string,
+				label: (row.op as string) + ', whole client API',
+				values: card.ceilings![row.op as string] ?? {},
+			}))
+		: [];
 
-	<figure class="bench-card">
-		<figcaption class="bench-card-head">
-			<span class="bench-card-title">{card.title as string}</span>
-			<span class="bench-card-desc">{card.description as string}</span>
-		</figcaption>
-		@if (compare) {
-			<div class="bench-ops" role="group" aria-label="Operation">
-				<button
-					type="button"
-					class={['bench-op', { 'bench-op-on': overall }]}
-					aria-pressed={overall}
-					onClick={() => setOp(OVERALL_OP)}
-				>{OVERALL_OP as string}</button>
-				@for (const r of card.rows; key r.op) {
-					<button
-						type="button"
-						class={['bench-op', { 'bench-op-on': r.op === op }]}
-						aria-pressed={r.op === op}
-						onClick={() => setOp(r.op as string)}
-					>{r.op as string}</button>
-				}
-			</div>
-		}
-		<div class="bench-plot" aria-hidden="true">
-			@for (const item of bars.present; key item.key) {
-				<div class="bench-row">
-					<span class="bench-row-label" title={item.label}>{item.label as string}</span>
-					<div class="bench-track">
-						<div
-							class="bench-fill"
-							style={'width:' + (item.value / bars.scaleMax) * 100 + '%;background:' + item.color}
-						></div>
-						<span
-							class={[
-								'bench-val',
-								item.value / bars.scaleMax > 0.62 ? 'bench-val-in' : 'bench-val-out',
-							]}
-							style={'left:' + (item.value / bars.scaleMax) * 100 + '%'}
-						>{valueFormat(item.value) as string}</span>
-					</div>
-				</div>
-			}
-			@for (const item of bars.missing; key item.key) {
-				<div class="bench-row bench-row-empty">
-					<span class="bench-row-label" title={item.label}>{item.label as string}</span>
-					<div class="bench-track">
-						<span class="bench-val bench-val-out bench-muted" style="left:0">{'—'}</span>
-					</div>
-				</div>
-			}
-		</div>
-		@if (overall) {
-			<p class="bench-plot-note">
-				{'geometric mean across all operations, × vs ' + shortLabel(card.series[0].label) +
-					' — lower is better'}
-			</p>
-		}
-		<details class="bench-table">
-			<summary>{tableCaption as string}</summary>
-			<table>
-				<thead>
-					<tr>
-						<th scope="col">operation</th>
-						@for (const s of card.series; key s.key) {
-							<th scope="col">{s.label as string}</th>
-						}
-					</tr>
-				</thead>
-				<tbody>
-					@for (const row of card.rows; key row.op) {
-						<tr>
-							<th scope="row">{row.op as string}</th>
-							@for (const s of card.series; key s.key) {
-								<td>{format(row[s.key])}</td>
-							}
-						</tr>
-					}
-				</tbody>
-			</table>
-		</details>
+	<>
 		<style>
 			.bench-card {
 				margin: 0;
@@ -366,10 +332,29 @@ export function BenchBars(props: { card: BenchCard }) @{
 			.bench-val-in {
 				transform: translate(-100%, -50%);
 				padding-right: 0.45rem;
-				color: #fff;
-				text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 			}
-			.bench-row:hover .bench-fill {
+			/* The rest of a range: same hue, hatched, so it reads as "up to" rather
+			   than as a second measurement. */
+			.bench-fill-range {
+				position: absolute;
+				top: 0;
+				height: 100%;
+				border-radius: 0 0.35rem 0.35rem 0;
+				opacity: 0.45;
+				background-image: repeating-linear-gradient(
+					135deg,
+					transparent 0 4px,
+					rgba(0, 0, 0, 0.35) 4px 6px
+				);
+				transition:
+					left 0.3s ease,
+					width 0.3s ease;
+			}
+			.bench-fill-cut {
+				border-radius: 0;
+			}
+			.bench-row:hover .bench-fill,
+			.bench-row:hover .bench-fill-range {
 				filter: brightness(1.12);
 			}
 			.bench-row-empty .bench-row-label,
@@ -429,11 +414,143 @@ export function BenchBars(props: { card: BenchCard }) @{
 			}
 			@media (prefers-reduced-motion: reduce) {
 				.bench-fill,
+				.bench-fill-range,
 				.bench-val,
 				.bench-op {
 					transition: none;
 				}
 			}
 		</style>
-	</figure>
+		<figure class="bench-card">
+			<figcaption class="bench-card-head">
+				<span class="bench-card-title">{card.title as string}</span>
+				<span class="bench-card-desc">{card.description as string}</span>
+			</figcaption>
+			@if (compare) {
+				<div class="bench-ops" role="group" aria-label="Operation">
+					<button
+						type="button"
+						class={['bench-op', { 'bench-op-on': overall }]}
+						aria-pressed={overall}
+						onClick={() => setOp(OVERALL_OP)}
+					>
+						{OVERALL_OP as string}
+					</button>
+					@for (const r of card.rows; key r.op) {
+						<button
+							type="button"
+							class={['bench-op', { 'bench-op-on': r.op === op }]}
+							aria-pressed={r.op === op}
+							onClick={() => setOp(r.op as string)}
+						>
+							{r.op as string}
+						</button>
+					}
+				</div>
+			}
+			<div class="bench-plot" aria-hidden="true">
+				@for (const item of bars.present; key item.key) {
+					<div class="bench-row" data-series={item.key}>
+						<span class="bench-row-label" title={item.label}>
+							{item.label as string}
+						</span>
+						<div class="bench-track">
+							<div
+								class={['bench-fill', { 'bench-fill-cut': item.ceiling !== undefined }]}
+								style={'width:' + (item.value / bars.scaleMax) * 100 + '%;background:' + item.color}
+							></div>
+							@if (item.ceiling !== undefined) {
+								<div
+									class="bench-fill-range"
+									style={
+										'left:' +
+										(item.value / bars.scaleMax) * 100 +
+										'%;width:' +
+										((item.ceiling - item.value) / bars.scaleMax) * 100 +
+										'%;background-color:' +
+										item.color
+									}
+								></div>
+							}
+							<span
+								class={[
+									'bench-val',
+									(item.ceiling ?? item.value) / bars.scaleMax > 0.62
+										? 'bench-val-in'
+										: 'bench-val-out',
+								]}
+								style={
+									'left:' +
+									((item.ceiling ?? item.value) / bars.scaleMax) * 100 +
+									'%' +
+									((item.ceiling ?? item.value) / bars.scaleMax > 0.62
+										? item.ceiling === undefined
+											? ';color:' + item.ink.color + ';text-shadow:' + item.ink.shadow
+											: ';text-shadow:0 0 3px var(--panel)' // the hatched range is translucent, so the panel's ink reads on it
+										: '')
+								}
+							>
+								{barText(item) as string}
+							</span>
+						</div>
+					</div>
+				}
+				@for (const item of bars.missing; key item.key) {
+					<div class="bench-row bench-row-empty">
+						<span class="bench-row-label" title={item.label}>
+							{item.label as string}
+						</span>
+						<div class="bench-track">
+							<span class="bench-val bench-val-out bench-muted" style="left:0">
+								{'—'}
+							</span>
+						</div>
+					</div>
+				}
+			</div>
+			@if (overall) {
+				<p class="bench-plot-note">
+					{'geometric mean across all operations, × vs ' +
+						shortLabel(card.series[0].label) +
+						' — lower is better'}
+				</p>
+			}
+			@if (card.ceilings) {
+				<p class="bench-plot-note">
+					{'hatched: the same application using the framework’s whole client API'}
+				</p>
+			}
+			<details class="bench-table">
+				<summary>{tableCaption as string}</summary>
+				<table>
+					<thead>
+						<tr>
+							<th scope="col">operation</th>
+							@for (const s of card.series; key s.key) {
+								<th scope="col">{s.label as string}</th>
+							}
+						</tr>
+					</thead>
+					<tbody>
+						@for (const row of card.rows; key row.op) {
+							<tr>
+								<th scope="row">{row.op as string}</th>
+								@for (const s of card.series; key s.key) {
+									<td>{format(row[s.key])}</td>
+								}
+							</tr>
+						}
+						@for (const row of ceilingRows; key row.op) {
+							<tr>
+								<th scope="row">{row.label as string}</th>
+								@for (const s of card.series; key s.key) {
+									<td>{format(row.values[s.key])}</td>
+								}
+							</tr>
+						}
+					</tbody>
+				</table>
+			</details>
+		</figure>
+	</>
 }

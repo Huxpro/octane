@@ -14,17 +14,15 @@ function LocalStatus(props) {
 	if (props.mode === 'null') return null;
 	if (props.mode === 'primitive') return props.tail;
 	if (props.mode === 'array') {
-		return [
-			<badge key="badge" value={props.value} />,
-			props.tail,
-			null,
-		];
+		return [<badge key="badge" value={props.value} />, props.tail, null];
 	}
 	if (props.mode === 'fragment') {
-		return <>
-			<badge value={props.value} />
-			<fragment-marker value={props.tail} />
-		</>;
+		return (
+			<>
+				<badge value={props.value} />
+				<fragment-marker value={props.tail} />
+			</>
+		);
 	}
 	return <badge value={props.value} />;
 }
@@ -52,7 +50,7 @@ export function CompositionScene(props) @{
 		return markerProps.show ? <inline-marker value={markerProps.value} /> : null;
 	}
 	<scene {...props.sceneFirst} tone="explicit" {...props.sceneLast}>
-		<CompositionTheme.Provider value={props.theme}>
+		<CompositionTheme value={props.theme}>
 			<LocalStatus mode={props.statusMode} value={props.statusValue} tail={props.tail} />
 			<InlineMarker show={props.showInline} value={props.statusValue} />
 			@if (props.showIf) {
@@ -99,7 +97,7 @@ export function CompositionScene(props) @{
 			} @catch (error, reset) {
 				<caught-result value={error.message} onReset={reset} />
 			}
-		</CompositionTheme.Provider>
+		</CompositionTheme>
 	</scene>
 }
 
@@ -111,18 +109,19 @@ function AtomicChild(props) @{
 	}, [props.log, props.value]);
 	if (props.bumpDraft) setCount((value) => value + 10);
 	if (props.mode === 'error') throw new Error('atomic render failed');
-	const resolved =
-		props.mode === 'suspend' ? use(props.resource) : props.value;
+	const resolved = props.mode === 'suspend' ? use(props.resource) : props.value;
 	<atomic-node
 		value={resolved}
 		count={count}
 		ref={props.hostRef}
-		onPress={props.listen
-			? (event) => {
-					props.log(`atomic-press:${props.handler}:${event.delta}`);
-					setCount((value) => value + event.delta);
-				}
-			: undefined}
+		onPress={
+			props.listen
+				? (event) => {
+						props.log(`atomic-press:${props.handler}:${event.delta}`);
+						setCount((value) => value + event.delta);
+					}
+				: undefined
+		}
 	/>
 }
 

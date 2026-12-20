@@ -58,10 +58,14 @@ and statistics contracts.
 
 `work.mjs` makes an unminified production build and runs Chromium with JIT disabled.
 It reuses `benchmarks/lib/precise-work.mjs` to count named calls to `useCallback`,
-`useMemo`, `resolveHookArgs`, `resolveSlot`, `appendSlotKey`, and `withSlot` without
-adding probes to the component render bodies. An operation must activate at least
+`useMemo`, `resolveHookArgs`, `resolveSlot`, `resolveCustomSlot`, `resolveHookPath`,
+and `withSlot` without adding probes to the component render bodies. The two slot
+resolvers count together: direct hooks use identity resolution until the first
+custom hook installs path-aware resolution. An operation must activate at least
 128 × 20 runtime callbacks; the nested operation must actually reach the composed
-slot path. Native identity probes and cleanup run only after the coverage snapshot.
+slot path, and the direct operation must not. `work-metrics.test.mjs` keeps the
+composed-slot probe on the helper that `resolveCustomSlot` calls. Native identity
+probes and cleanup run only after the coverage snapshot.
 
 The actual-binding diagnostics use separate fixture instances with instrumented
 store reads, selectors, equality functions, and subscription lifecycles. Their
@@ -98,3 +102,18 @@ it does not require another workspace package or dependency versions. Run baseli
 and candidate sequentially, with the same lockfile, compiler, browser, machine,
 warmup, and iteration count. A successful source inspection or syntax check is not
 a benchmark result.
+
+### Frozen runtime comparisons
+
+`OCTANE_HOOKS_ROOT=/absolute/path/to/baseline` selects that checkout's Octane source
+and compiler while retaining this fixture, binding packages, and installed
+dependencies. The default selects the current checkout. Each source root has a
+separate build directory. Timing payloads include the runtime source SHA-256 and
+all emitted JavaScript asset hashes, raw bytes, and gzip-9 bytes in
+`target.meta.artifact`. Rebuild whenever either source or fixture changes;
+`--no-build` intentionally reuses the recorded artifact.
+
+For an A–B–B–A comparison, build both revisions first, then run eight measured
+samples per operation in separate sequential browser processes, alternating the
+environment variable and assigning a separate `BENCH_JSON` path to each run.
+Keep all other build inputs identical and report repeated-baseline variation.

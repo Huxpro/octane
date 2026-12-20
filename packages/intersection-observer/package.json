@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/intersection-observer",
-  "version": "0.0.13",
+  "version": "0.0.59",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -31,12 +31,12 @@
   },
   "scripts": {
     "test": "pnpm upstream:materialize && vitest run --root ../.. --config vitest.config.js --project intersection-observer",
-    "typecheck": "tsrx-tsc --noEmit",
+    "typecheck": "octane-tsc -p tsconfig.json",
     "upstream:materialize": "node ../../scripts/react-port/materialize.mjs run --package-dir .",
     "upstream:verify": "node ../../scripts/react-port/materialize.mjs run --check --package-dir ."
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

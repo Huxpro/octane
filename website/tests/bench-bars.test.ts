@@ -133,23 +133,66 @@ describe('benchmark card bars', () => {
 	});
 
 	it('renders unmeasured frameworks as muted "—" rows, not bars', async () => {
-		// js-framework-reorder omits Ripple's failing-identity cells, so at least
-		// one operation has fewer measurements than the card has series.
-		const reorder = FRAMEWORK_CARDS.find((c) => c.id === 'js-framework-reorder')!;
-		const gapIndex = reorder.rows.findIndex((row) =>
-			reorder.series.some((series) => typeof row[series.key] !== 'number'),
+		// bundle-size contains both Vue target keys because the weather fixture
+		// uses `vue` while the other fixture bundles use `vue-vapor`. Each row
+		// therefore has one deliberately unmeasured Vue series.
+		const bundleSize = FRAMEWORK_CARDS.find((c) => c.id === 'bundle-size')!;
+		const gapIndex = bundleSize.rows.findIndex((row) =>
+			bundleSize.series.some((series) => typeof row[series.key] !== 'number'),
 		);
 		expect(gapIndex).toBeGreaterThanOrEqual(0);
-		const gapOp = reorder.rows[gapIndex].op as string;
-		const { container, barLabels, opButton } = await mountCard(reorder);
+		const gapOp = bundleSize.rows[gapIndex].op as string;
+		const { container, barLabels, opButton } = await mountCard(bundleSize);
 
 		fireEvent.click(opButton(gapOp));
 
 		await waitFor(() => expect(opButton(gapOp).getAttribute('aria-pressed')).toBe('true'));
-		expect(barLabels()).toHaveLength(numericSeries(reorder, gapIndex).length);
+		expect(barLabels()).toHaveLength(numericSeries(bundleSize, gapIndex).length);
 		const empty = container.querySelectorAll('.bench-row-empty');
-		expect(empty).toHaveLength(reorder.series.length - numericSeries(reorder, gapIndex).length);
+		expect(empty).toHaveLength(
+			bundleSize.series.length - numericSeries(bundleSize, gapIndex).length,
+		);
 		empty.forEach((row) => expect(row.querySelector('.bench-val')!.textContent!.trim()).toBe('—'));
+	});
+
+	it('extends a bundle-size bar to its whole-API ceiling only where tree-shaking leaves a gap', async () => {
+		const bundleSize = FRAMEWORK_CARDS.find((c) => c.id === 'bundle-size')!;
+		const { container, opButton } = await mountCard(bundleSize);
+		const bar = (key: string) =>
+			container.querySelector(`.bench-row:not(.bench-row-empty)[data-series="${key}"]`)!;
+
+		// React and Inferno ship their whole runtime in every fixture, so a
+		// separately built ceiling only differs by build noise (sometimes below the
+		// fixture, as in weather) and must never draw a range.
+		const ranged = new Set<string>();
+		for (const [index, row] of bundleSize.rows.entries()) {
+			fireEvent.click(opButton(row.op as string));
+			await waitFor(() =>
+				expect(opButton(row.op as string).getAttribute('aria-pressed')).toBe('true'),
+			);
+			for (const series of numericSeries(bundleSize, index)) {
+				const label = bar(series.key).querySelector('.bench-val')!.textContent!;
+				const range = bar(series.key).querySelector<HTMLElement>('.bench-fill-range');
+				if (range) {
+					ranged.add(series.key);
+					expect(parseFloat(range.style.width), `${row.op}/${series.key}`).toBeGreaterThan(0);
+					const [low, high] = label.split('–').map((part) => parseFloat(part));
+					expect(high, `${row.op}/${series.key}`).toBeGreaterThan(low);
+				} else {
+					expect(label, `${row.op}/${series.key}`).not.toContain('–');
+				}
+			}
+		}
+		expect(ranged.has('react')).toBe(false);
+		expect(ranged.has('inferno')).toBe(false);
+		for (const key of ['octane-tsrx', 'preact', 'solid', 'svelte']) {
+			expect(ranged.has(key), key).toBe(true);
+		}
+		// The exact ceilings stay readable without the hatching.
+		const tableRows = Array.from(container.querySelectorAll('tbody th'), (th) =>
+			th.textContent!.trim(),
+		);
+		expect(tableRows).toContain(bundleSize.rows[0].op + ', whole client API');
 	});
 
 	it('charts a single-series card as one bar per operation, with no picker', async () => {

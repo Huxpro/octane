@@ -10,8 +10,14 @@ import {
 import { getPublishablePackages, REPO_ROOT } from './workspace-packages.mjs';
 
 const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
+// npm can accept an upload several minutes before its version is readable.
+// Allow fifteen minutes of retries, while still failing for missing versions.
+const NPM_PROPAGATION_RETRY_DELAYS_MS = [5_000, 10_000, 15_000, ...Array(29).fill(30_000)];
 const RELEASE_TAGGER_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
 const RELEASE_TAGGER_NAME = 'github-actions[bot]';
+// Community bindings are versioned on nearly every octane patch, so announcing
+// each one buries octane's own notes and makes Releases notifications unusable.
+const GITHUB_RELEASE_PACKAGES = new Set(['octane']);
 
 function identity(pkg) {
 	return `${pkg.name}@${pkg.version}`;
@@ -19,6 +25,10 @@ function identity(pkg) {
 
 export function releaseTag(pkg) {
 	return identity(pkg);
+}
+
+function announcesGithubRelease(pkg) {
+	return GITHUB_RELEASE_PACKAGES.has(pkg.name);
 }
 
 export function changelogEntry(changelog, version) {
@@ -286,8 +296,11 @@ export async function reconcileGithubReleases(
 		}
 	}
 
-	const githubReleaseTags = await getReleaseTags(packages);
-	const missingReleasePackages = packages.filter((pkg) => !githubReleaseTags.has(releaseTag(pkg)));
+	const announcedPackages = packages.filter(announcesGithubRelease);
+	const githubReleaseTags = await getReleaseTags(announcedPackages);
+	const missingReleasePackages = announcedPackages.filter(
+		(pkg) => !githubReleaseTags.has(releaseTag(pkg)),
+	);
 	const createdReleases = [];
 	const skippedReleases = [];
 	for (const pkg of missingReleasePackages) {
@@ -300,7 +313,12 @@ export async function reconcileGithubReleases(
 		createdReleases.push(pkg);
 	}
 
-	return { createdReleases, missingTagPackages, skippedReleases };
+	return {
+		announcedPackages,
+		createdReleases,
+		missingTagPackages,
+		skippedReleases,
+	};
 }
 
 function renderReconciliationSummary(result) {
@@ -310,12 +328,38 @@ function renderReconciliationSummary(result) {
 		`- Tags created: ${result.missingTagPackages.length}`,
 		`- Releases created: ${result.createdReleases.length}`,
 		`- Releases skipped (no matching changelog entry): ${result.skippedReleases.length}`,
+		`- Packages announced as GitHub releases: ${result.announcedPackages.length}`,
 	].join('\n')}\n`;
+}
+
+export async function waitForNpmPublication(
+	packages,
+	{
+		inspectReleaseState = inspectNpmReleaseState,
+		log = console.log,
+		retryDelays = NPM_PROPAGATION_RETRY_DELAYS_MS,
+		sleep = (delay) => new Promise((resolve) => setTimeout(resolve, delay)),
+	} = {},
+) {
+	let state = await inspectReleaseState(packages);
+	for (const delay of retryDelays) {
+		const remaining = packages.length - state.published.length;
+		if (remaining === 0) return state;
+		log(
+			`npm registry has not exposed ${remaining} published package version(s); checking again in ${delay / 1_000}s`,
+		);
+		await sleep(delay);
+		state = await inspectReleaseState(packages);
+	}
+	return state;
 }
 
 async function runCli() {
 	const packages = getPublishablePackages();
-	const state = await inspectNpmReleaseState(packages);
+	// npm accepts a publish before every packument replica necessarily exposes
+	// the new version. Give that bounded propagation window time to settle so
+	// successful publishes still receive their matching GitHub tag and release.
+	const state = await waitForNpmPublication(packages);
 	const errors = releaseStateErrors(state);
 	if (errors.length > 0) {
 		for (const error of errors) console.error(`\n${error}`);

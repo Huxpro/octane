@@ -1,5 +1,27 @@
-import { Hydrate, Suspense, use, useId, useState } from 'octane';
+import { ErrorBoundary, Hydrate, Suspense, use, useId, useState } from 'octane';
 import { Suspense as RetrySiblingSuspense, type HydrateProps } from 'octane';
+
+type HydrationGate = { pending: boolean; promise: Promise<void> };
+function DelayedHydrationButton({ gate }: { gate: HydrationGate }) {
+	if (gate.pending) throw gate.promise;
+	const [count, setCount] = useState(0);
+	return (
+		<button data-delayed-hydration="" onClick={() => setCount(count + 1)}>
+			{count as number}
+		</button>
+	);
+}
+
+export function DelayedHydrationBoundary({ gate }: { gate: HydrationGate }) {
+	return (
+		<>
+			<span>Shell</span>
+			<Suspense fallback="Loading">
+				<DelayedHydrationButton gate={gate} />
+			</Suspense>
+		</>
+	);
+}
 
 // SSR Phase 4 — Suspense + data serialization. The server render() awaits
 // use(promise) and renders the resolved value (not the @pending fallback); the
@@ -25,11 +47,9 @@ function ReplayedStreamContent(props: ReplayedStreamProps & { parentSettled: boo
 	@try {
 		const value = use(props.promise);
 		const contentId = useId();
-		<button
-			id={contentId}
-			data-replayed-stream=""
-			onClick={() => props.onClick?.(value)}
-		>{(props.parentSettled && settled ? 'Accepted: ' : 'Discarded: ') + value as string}</button>
+		<button id={contentId} data-replayed-stream="" onClick={() => props.onClick?.(value)}>
+			{((props.parentSettled && settled ? 'Accepted: ' : 'Discarded: ') + value) as string}
+		</button>
 	} @pending {
 		<p>{'Waiting for replayed content'}</p>
 	}
@@ -57,10 +77,9 @@ export function DeferredAsyncLeaf(props) @{
 
 function DeferredStreamedButton(props) @{
 	const value = use(props.promise);
-	<button
-		id="deferred-stream-action"
-		onClick={() => props.onClick?.(value)}
-	>{value as string}</button>
+	<button id="deferred-stream-action" onClick={() => props.onClick?.(value)}>
+		{value as string}
+	</button>
 }
 
 export function DeferredStreamedSuspense(props) @{
@@ -74,7 +93,9 @@ export function DeferredStreamedSuspense(props) @{
 function HydrationRetrySibling(props: { promise: Promise<string> }) @{
 	const [show, setShow] = useState(true);
 	<aside>
-		<button id="remove-stream-sibling" onClick={() => setShow(false)}>{'Remove sibling'}</button>
+		<button id="remove-stream-sibling" onClick={() => setShow(false)}>
+			{'Remove sibling'}
+		</button>
 		@if (show) {
 			<RetrySiblingSuspense fallback={<span id="stream-sibling-pending">{'Loading sibling'}</span>}>
 				<AsyncLeaf promise={props.promise} />
@@ -83,11 +104,13 @@ function HydrationRetrySibling(props: { promise: Promise<string> }) @{
 	</aside>
 }
 
-export function DeferredStreamWithRetrySibling(props: Pick<HydrateProps, 'when' | 'onHydrated'> & {
-	promise: Promise<string>;
-	siblingPromise: Promise<string>;
-	onClick?: (value: string) => void;
-}) @{
+export function DeferredStreamWithRetrySibling(
+	props: Pick<HydrateProps, 'when' | 'onHydrated'> & {
+		promise: Promise<string>;
+		siblingPromise: Promise<string>;
+		onClick?: (value: string) => void;
+	},
+) @{
 	<main>
 		<DeferredStreamedSuspense
 			promise={props.promise}
@@ -101,19 +124,17 @@ export function DeferredStreamWithRetrySibling(props: Pick<HydrateProps, 'when' 
 
 function NestedDeferredStreamedButton(props) @{
 	const value = use(props.promise);
-	<button
-		id="nested-deferred-stream-action"
-		onClick={() => props.onClick?.(value)}
-	>{value as string}</button>
+	<button id="nested-deferred-stream-action" onClick={() => props.onClick?.(value)}>
+		{value as string}
+	</button>
 }
 
 export function NestedDeferredStreamedHydrates(props) @{
 	<Hydrate when={props.outerWhen} split={false} onHydrated={props.onOuterHydrated}>
 		<section id="outer-deferred-stream-shell">
-			<button
-				id="outer-deferred-stream-action"
-				onClick={props.onOuterClick}
-			>{'Activate outer'}</button>
+			<button id="outer-deferred-stream-action" onClick={props.onOuterClick}>
+				{'Activate outer'}
+			</button>
 			<Hydrate when={props.innerWhen} split={false} onHydrated={props.onInnerHydrated}>
 				<Suspense
 					fallback={<button id="nested-deferred-stream-action">{'Loading nested stream'}</button>}
@@ -139,7 +160,9 @@ export function DeferredStreamWithLiveSibling(props) @{
 			<Suspense fallback={<span id="streamed-first-value">{'Loading one node'}</span>}>
 				<TwoNodeStreamedValue promise={props.promise} />
 			</Suspense>
-			<button id="stream-live-sibling" onClick={props.onClick}>{'Live sibling'}</button>
+			<button id="stream-live-sibling" onClick={props.onClick}>
+				{'Live sibling'}
+			</button>
 		</section>
 	</Hydrate>
 }
@@ -150,11 +173,9 @@ export function DeferredStreamWithLiveSibling(props) @{
 // can prove the seeded value is undefined.
 export function AsyncUndef(props) @{
 	const value = use(props.promise);
-	<div id="undef">{(value === undefined
-		? 'is-undefined'
-		: value === null
-			? 'is-null'
-			: 'other') as string}</div>
+	<div id="undef">
+		{(value === undefined ? 'is-undefined' : value === null ? 'is-null' : 'other') as string}
+	</div>
 }
 
 // Mirrors the playground/octane-ssr App shape: a bare use() (async data
@@ -167,7 +188,9 @@ export function AsyncCounter(props) @{
 	const [n, setN] = useState(0);
 	<main id="ac">
 		<h1>{message as string}</h1>
-		<button id="ac-btn" onClick={() => setN(n + 1)}>{'count:' + n as string}</button>
+		<button id="ac-btn" onClick={() => setN(n + 1)}>
+			{('count:' + n) as string}
+		</button>
 	</main>
 }
 
@@ -186,12 +209,23 @@ export function Boundary(props) @{
 	</div>
 }
 
+// A boundary that is its component's only output, so a hydrating root claims
+// the @try as one of its own root-level slots.
+export function RootBoundary(props: { promise: Promise<string> }) @{
+	@try {
+		const value = use(props.promise);
+		<span class="root-ok">{value as string}</span>
+	} @pending {
+		<span class="root-loading">{'loading'}</span>
+	}
+}
+
 export function ThrownResourceBoundary(props: { read: () => string; promise: Promise<string> }) @{
 	<div>
 		@try {
 			const resource = props.read();
 			const seeded = use(props.promise);
-			<span class="resource-value">{resource + ':' + seeded as string}</span>
+			<span class="resource-value">{(resource + ':' + seeded) as string}</span>
 		} @pending {
 			<span class="resource-loading">loading resource</span>
 		} @catch (error: unknown, _reset: () => void) {
@@ -237,9 +271,8 @@ export function AsyncComponentBoundary(props) @{
 	</div>
 }
 
-// Rejection hydration fidelity probe. The catch arm observes both the original
-// reason type and custom fields, so streamed hydration cannot silently replace
-// a primitive/plain-object reason with a generic Error.
+// The catch arm observes both the reason's type and custom fields, so a client
+// render cannot silently replace a primitive or plain-object reason.
 export function ReasonBoundary(props) @{
 	<div id="reason-box">
 		@try {
@@ -250,35 +283,18 @@ export function ReasonBoundary(props) @{
 		} @catch (err) {
 			const kind = typeof err;
 			const isObject = err !== null && (kind === 'object' || kind === 'function');
-			const message =
-				isObject && typeof err.message === 'string' ? err.message : String(err);
-			const code =
-				isObject && typeof err.code === 'string' ? err.code : '';
+			const message = isObject && typeof err.message === 'string' ? err.message : String(err);
+			const code = isObject && typeof err.code === 'string' ? err.code : '';
 			props.onCatch?.(err);
-			<span class="reason-error" data-kind={kind} data-code={code}>{message + ':' +
-				code as string}</span>
+			<span class="reason-error" data-kind={kind} data-code={code}>
+				{(message + ':' + code) as string}
+			</span>
 		}
 	</div>
 }
 
-// A catch arm that never inspects the reason lets opaque/revoked objects prove
-// that rejection transport itself is exception-safe.
-export function OpaqueReasonBoundary(props) @{
-	<div id="opaque-reason-box">
-		@try {
-			use(props.promise);
-			<span class="opaque-reason-ok">{'ok'}</span>
-		} @pending {
-			<span class="opaque-reason-loading">{'loading'}</span>
-		} @catch (err) {
-			props.onCatch?.(err);
-			<span class="opaque-reason-error">{'caught'}</span>
-		}
-	</div>
-}
-
-// A fulfilled value deliberately shaped like the former in-band rejection
-// sentinel. Hydration must treat it as ordinary user data.
+// A fulfilled value deliberately shaped like the seed envelope. Hydration must
+// treat it as ordinary user data.
 export function SeedCollision(props) @{
 	const value = use(props.promise);
 	props.onValue?.(value);
@@ -286,11 +302,12 @@ export function SeedCollision(props) @{
 		id="seed-collision"
 		data-message={value.__octane_new_rejection__.message}
 		data-undefined={String(value.__octane_new_undefined__)}
-	>{value.label as string}</div>
+	>
+		{value.label as string}
+	</div>
 }
 
-// The inner boundary has no catch arm. A hydrated rejection must retain its
-// private adoption signal while bubbling, then unwrap only for the outer catch.
+// The pending-only inner boundary lets a rejection reach the outer catch.
 export function NestedRejectionBoundary(props) @{
 	<div id="nested-rejection">
 		@try {
@@ -308,9 +325,93 @@ export function NestedRejectionBoundary(props) @{
 	</div>
 }
 
-// The inner catch deliberately rethrows the raw reason. Hydration must retain
-// its private adoption token while unwinding so the outer catch can claim the
-// already-rendered server range without exposing the token to user code.
+// Wayfinder-shaped streamed rejection: the try arm calls a factory through
+// use(), so the compiler emits seedOrCreate. The client renders the boundary
+// and its one alert from its own request.
+async function loadFactoryForecast(scenario: string, attempt: number): Promise<string> {
+	await Promise.resolve();
+	if (scenario === 'weather-failure' && attempt === 0) {
+		throw new Error('The Kyoto forecast desk did not answer.');
+	}
+	return 'Clear mornings, cool after dusk.';
+}
+
+export function FactoryRejectionBoundary(props: { scenario: string }) @{
+	const [attempt, setAttempt] = useState(0);
+	<section class="weather-card">
+		@try {
+			const summary = use(loadFactoryForecast(props.scenario, attempt));
+			<h2 class="factory-ok">{summary}</h2>
+		} @pending {
+			<p class="factory-pending">Checking the local weather…</p>
+		} @catch (_error, reset) {
+			<div class="factory-error weather-error" role="alert">
+				<h2>The local weather desk did not answer.</h2>
+				<button
+					type="button"
+					onClick={function () {
+						setAttempt(function (current) {
+							return current + 1;
+						});
+						reset();
+					}}
+				>
+					Retry local forecast
+				</button>
+			</div>
+		}
+	</section>
+}
+
+// A @try without @pending passes suspension to an ancestor while handling errors.
+function CatchOnlyValue(props: { promise: Promise<string>; error?: Error }) @{
+	if (props.error !== undefined) throw props.error;
+	const value = use(props.promise);
+	<span class="catch-only-ok">{value as string}</span>
+}
+
+export function CatchOnlyInSuspense(props: { promise: Promise<string>; error?: Error }) @{
+	<div id="catch-only-box">
+		@try {
+			<section class="catch-only-section">
+				@try {
+					<CatchOnlyValue promise={props.promise} error={props.error} />
+				} @catch (_error) {
+					<span class="catch-only-error">{'caught'}</span>
+				}
+			</section>
+		} @pending {
+			<span class="catch-only-loading">{'loading'}</span>
+		}
+	</div>
+}
+
+// The same shape through the compiler-lowered JSX error boundary.
+export function ErrorBoundaryInSuspense(props: { promise: Promise<string>; error?: Error }) @{
+	<div id="catch-only-box">
+		@try {
+			<section class="catch-only-section">
+				<ErrorBoundary fallback={<span class="catch-only-error">{'caught'}</span>}>
+					<CatchOnlyValue promise={props.promise} error={props.error} />
+				</ErrorBoundary>
+			</section>
+		} @pending {
+			<span class="catch-only-loading">{'loading'}</span>
+		}
+	</div>
+}
+
+export function CatchOnlyOutsideSuspense(props: { promise: Promise<string> }) @{
+	<div id="catch-only-root">
+		@try {
+			<CatchOnlyValue promise={props.promise} />
+		} @catch (_error) {
+			<span class="catch-only-error">{'caught'}</span>
+		}
+	</div>
+}
+
+// The inner catch deliberately rethrows the raw reason to the outer catch.
 export function RethrowingNestedRejectionBoundary(props) @{
 	<div id="nested-rethrow-rejection">
 		@try {
@@ -328,7 +429,9 @@ export function RethrowingNestedRejectionBoundary(props) @{
 			<i>{'outer pending'}</i>
 		} @catch (err) {
 			props.onOuterCatch?.(err);
-			<span class="nested-rethrow-error" data-code={err.code}>{err.message as string}</span>
+			<span class="nested-rethrow-error" data-code={err.code}>
+				{err.message as string}
+			</span>
 		}
 	</div>
 }
@@ -377,15 +480,21 @@ export function IdBoundary(props) @{
 			const value = use(props.promise);
 			const contentId = useId();
 			props.onId?.('content', contentId);
-			<span class="id-ok" data-boundary-id={contentId}>{value as string}</span>
+			<span class="id-ok" data-boundary-id={contentId}>
+				{value as string}
+			</span>
 		} @pending {
 			const pendingId = useId();
 			props.onId?.('pending', pendingId);
-			<span class="id-loading" data-boundary-id={pendingId}>{'loading'}</span>
+			<span class="id-loading" data-boundary-id={pendingId}>
+				{'loading'}
+			</span>
 		} @catch (err) {
 			const catchId = useId();
 			props.onId?.('catch', catchId);
-			<span class="id-error" data-boundary-id={catchId}>{err.message as string}</span>
+			<span class="id-error" data-boundary-id={catchId}>
+				{err.message as string}
+			</span>
 		}
 	</div>
 }
@@ -395,19 +504,21 @@ export function IdBoundary(props) @{
 // hydration container's first children are style tags — hydrateRoot must skip
 // them when positioning the adoption cursor.
 export function StyledBoundary(props) @{
-	<div id="sbox" class="frame">
-		@try {
-			const value = use(props.promise);
-			<span class="ok">{value as string}</span>
-		} @pending {
-			<span class="loading">{'loading'}</span>
-		}
+	<>
 		<style>
 			.frame {
 				color: rgb(1, 2, 3);
 			}
 		</style>
-	</div>
+		<div id="sbox" class="frame">
+			@try {
+				const value = use(props.promise);
+				<span class="ok">{value as string}</span>
+			} @pending {
+				<span class="loading">{'loading'}</span>
+			}
+		</div>
+	</>
 }
 
 function LateStyledContent(props) @{
@@ -455,9 +566,13 @@ export function TransientObjectKeyBoundary(props) @{
 function StableKeyReorderItem(props) @{
 	@try {
 		const value = use(props.promise);
-		<span class="stable-key-ready" data-item={props.id}>{props.id + ':' + value}</span>
+		<span class="stable-key-ready" data-item={props.id}>
+			{props.id + ':' + value}
+		</span>
 	} @pending {
-		<i class="stable-key-loading" data-item={props.id}>{props.id + ':loading'}</i>
+		<i class="stable-key-loading" data-item={props.id}>
+			{props.id + ':loading'}
+		</i>
 	}
 }
 
@@ -477,7 +592,7 @@ export function Nested(props) @{
 			const first = use(props.outer);
 			@try {
 				const second = use(props.inner);
-				<span class="both">{first + ':' + second as string}</span>
+				<span class="both">{(first + ':' + second) as string}</span>
 			} @pending {
 				<span class="inner-loading">{'inner…'}</span>
 			}

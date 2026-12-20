@@ -2,40 +2,29 @@
 // client runtime and the server serializer — the differential/hydration suites
 // compare their outputs byte-for-byte — so they live in one module both import.
 
+import { normalizeClass } from './class-names.js';
+export { normalizeClass };
+
 /**
- * clsx-style class composition (strings, numbers, arrays, objects, nesting;
- * falsy drops out). Octane's `class`/`className` semantics at every apply site.
+ * Append a later class source onto an earlier one. Used when a synthesized
+ * scope hash must share the element with a spread's class instead of replacing
+ * it. Both sides go through `normalizeClass` so arrays / objects compose the
+ * same way they would as a lone `class` value.
  */
-export function normalizeClass(value: unknown): string {
-	if (typeof value === 'string') return value;
-	if (typeof value !== 'object') {
-		// number → its decimal form; `0` (and any other falsy primitive) drops out.
-		return typeof value === 'number' && value ? '' + value : '';
-	}
-	if (value === null) return '';
-	let str = '';
-	if (Array.isArray(value)) {
-		for (let i = 0; i < value.length; i++) {
-			const item = value[i];
-			if (item) {
-				const inner = normalizeClass(item);
-				if (inner) str = str ? str + ' ' + inner : inner;
-			}
-		}
-	} else {
-		for (const k in value as Record<string, unknown>) {
-			if ((value as Record<string, unknown>)[k]) str = str ? str + ' ' + k : k;
-		}
-	}
-	return str;
+export function mergeClass(left: unknown, right: unknown): string {
+	const a = normalizeClass(left);
+	const b = normalizeClass(right);
+	if (!a) return b;
+	if (!b) return a;
+	return a + ' ' + b;
 }
 
-import { hyphenateStyleName } from './dom-tables.js';
+import { hyphenateStyleName } from './style-values.js';
 
 /**
  * Normalize a style-object key to a CSS property name CSSOM accepts. Supports
  * BOTH kebab-case (`font-size`) and React-style camelCase (`fontSize`) keys —
- * the latter is converted to kebab by `hyphenateStyleName` (dom-tables.js —
+ * the latter is converted to kebab by `hyphenateStyleName` (style-values.js —
  * shared with the compiler's static-object bake so a baked style produces the
  * same CSS a dynamic one would).
  *
@@ -122,3 +111,12 @@ export function devWarnStyleCoercion(name: string, value: unknown): void {
 			'This value must be coerced to a string before using it here.',
 	);
 }
+
+/**
+ * The one stylesheet element-scoped `<ViewTransition>` needs. The client
+ * dedupes the injection by this id and the SSR serializer emits the same pair,
+ * so spelling either half twice ships the rule twice or drops it on one side.
+ */
+export const VIEW_TRANSITION_SCOPE_STYLE_ID = 'octane-view-transition-scope';
+export const VIEW_TRANSITION_SCOPE_CSS =
+	'[vt-scope="element"]{view-transition-scope:all!important}';

@@ -11,6 +11,9 @@
 // markup- and asset-level, so they hold against either preset's output. See the
 // setup file for the coverage that consolidating on `vercel` gave up.
 import { beforeAll, describe, it, expect, inject } from 'vitest';
+import { Window } from 'happy-dom';
+import { version } from 'octane';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { waitForReadyState } from './support/server-process.ts';
@@ -20,6 +23,11 @@ import {
 	OCTANE_CARDS,
 	TARGET_CARDS,
 } from '../src/content/benchmarks.ts';
+import { BINDING_CATEGORIES } from '../src/content/bindings.ts';
+import { docsMeta, type DocMeta } from '../src/content/docs-meta.ts';
+import ecosystemIndex from '../src/content/ecosystem-index.json';
+import type { EcosystemEntity } from '../src/lib/ecosystem-search-core.ts';
+import { ecosystemPackageGuideHref } from '../src/lib/ecosystem-presentation.ts';
 
 const origin = inject('productionOrigin');
 const outputDir = inject('productionOutputDir');
@@ -78,8 +86,23 @@ describe('built Start server', () => {
 		const { response, html } = await get('/');
 		expect(response.status).toBe(200);
 		expect(response.headers.get('content-type')).toMatch(/^text\/html\b/);
+		const websiteData = Array.from(
+			html.matchAll(/<script(?=[^>]*\btype="application\/ld\+json")[^>]*>([\s\S]*?)<\/script>/g),
+		)
+			.map((match) => JSON.parse(match[1]!))
+			.find((data) => data['@type'] === 'WebSite');
+		expect(websiteData).toEqual({
+			'@context': 'https://schema.org',
+			'@type': 'WebSite',
+			name: 'Octane',
+			alternateName: ['OctaneJS', 'octanejs.dev'],
+			url: 'https://octanejs.dev/',
+		});
 		expect(html).toContain('<main');
 		expect(classCount(html, 'home')).toBeGreaterThan(0);
+		// The hero version pill must carry octane's real version — a pipeline that
+		// drops the export renders 'vundefined' instead.
+		expect(html).toContain('v' + version);
 		// The complete explorer is deterministic server markup: no-JS, hydration,
 		// crawlers, and the interactive client all start from the same geometry.
 		expect(classCount(html, 'bx-fallback-table')).toBe(0);
@@ -130,6 +153,52 @@ describe('built Start server', () => {
 		}
 	});
 
+	async function getDocPreview(url: string, doc: DocMeta) {
+		const { response, html } = await get(url);
+		expect(response.status).toBe(200);
+		const window = new Window();
+		// Include tags hoisted before <html>, but exclude the body and hydration payload.
+		const document = new window.DOMParser().parseFromString(
+			html.split('</head>', 1)[0],
+			'text/html',
+		);
+		const contents = (selector: string) =>
+			Array.from(document.querySelectorAll(selector), (tag) => tag.getAttribute('content'));
+		const title = `Octane — ${doc.title}`;
+		expect(contents('meta[property="og:title"]')).toEqual([title]);
+		expect(contents('meta[property="og:description"]')).toEqual([doc.description]);
+		expect(document.title).toBe(title);
+		expect(contents('meta[name="description"]')).toEqual([doc.description]);
+		expect(contents('meta[name="twitter:card"]')).toEqual(['summary_large_image']);
+		expect(contents('meta[property="og:image:alt"]')).toEqual([`${title}. ${doc.description}`]);
+		// Open Graph associates dimensions and alt text with the preceding image URL.
+		expect(document.querySelector('meta[property^="og:image"]')?.getAttribute('property')).toBe(
+			'og:image',
+		);
+		expect(contents('meta[property="og:image:width"]')).toEqual(['1200']);
+		expect(contents('meta[property="og:image:height"]')).toEqual(['630']);
+		const images = contents('meta[property="og:image"]');
+		expect(images).toHaveLength(1);
+		const image = new URL(images[0]!);
+		expect(image.origin).toBe('https://octanejs.dev');
+		expect(image.pathname).not.toBe('/og-image.png');
+		const asset = await fetch(origin + image.pathname);
+		expect(asset.status).toBe(200);
+		expect(asset.headers.get('content-type')).toMatch(/^image\/png\b/);
+		const png = Buffer.from(await asset.arrayBuffer());
+		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
+		return createHash('sha256').update(png).digest('hex');
+	}
+
+	it('serves a distinct preview for every guide and shares the first one with /docs', async () => {
+		const images = [];
+		for (const doc of docsMeta) {
+			images.push(await getDocPreview(`/docs/${doc.slug}`, doc));
+		}
+		expect(new Set(images).size).toBe(docsMeta.length);
+		expect(await getDocPreview('/docs', docsMeta[0]!)).toBe(images[0]);
+	});
+
 	it('server-renders an MDX doc through the bundle (Shiki output included)', async () => {
 		const { response, html } = await get('/docs/quick-start');
 		expect(response.status).toBe(200);
@@ -137,6 +206,51 @@ describe('built Start server', () => {
 		expect(html).toContain('<h1>');
 		expect(classCount(html, 'prose')).toBeGreaterThan(0);
 		expect(classCount(html, 'shiki')).toBeGreaterThan(0);
+	});
+
+	it('server-renders the complete ecosystem directory without JavaScript', async () => {
+		const { response, html } = await get('/docs/bindings');
+		const entities = ecosystemIndex as EcosystemEntity[];
+		const bindingsByPackage = new Map(
+			entities
+				.filter((entity) => entity.kind === 'library-binding')
+				.map((entity) => [entity.packageName, entity]),
+		);
+		const orderedEntities = [
+			...entities.filter((entity) => entity.kind === 'framework-integration'),
+			...BINDING_CATEGORIES.flatMap((category) =>
+				[...category.packages]
+					.sort((left, right) => left.title.localeCompare(right.title))
+					.map(({ packageName }) => bindingsByPackage.get(packageName)!),
+			),
+		];
+		expect(response.status).toBe(200);
+		expect(classCount(html, 'ecosystem-entity')).toBe(entities.length);
+		expect(orderedEntities).toHaveLength(entities.length);
+
+		let previousPosition = -1;
+		for (const entity of orderedEntities) {
+			const position = html.indexOf(`id="${entity.id}"`);
+			expect(position, entity.id).toBeGreaterThan(previousPosition);
+			previousPosition = position;
+			expect(html, entity.packageName).toContain(
+				`href="${ecosystemPackageGuideHref(entity.packageName)}"`,
+			);
+		}
+	});
+
+	it('server-renders a filtered ecosystem result from its shareable URL', async () => {
+		const { response, html } = await get('/docs/bindings?q=TanStack%20Router&kind=binding');
+		expect(response.status).toBe(200);
+		expect(classCount(html, 'ecosystem-directory')).toBe(1);
+		expect(html).toContain('for “TanStack Router”');
+		expect(html).not.toContain('id="ecosystem-search"');
+		expect(html).toContain('id="binding-tanstack-router"');
+		expect(html).toContain('id="binding-tanstack-router-ssr-query"');
+		expect(html.indexOf('id="binding-tanstack-router"')).toBeLessThan(
+			html.indexOf('id="binding-tanstack-router-ssr-query"'),
+		);
+		expect(html).not.toContain('id="integration-tanstack-start"');
 	});
 
 	it('server-renders the Core APIs guide, TOC, and live-example shell', async () => {

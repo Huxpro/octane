@@ -22,9 +22,12 @@ Before editing, write down:
 
 - the consumer-observable contract and invariants;
 - affected execution modes (dev/prod, client/server, render/hydrate, error/abort);
-- hot paths and expected call frequency;
+- hot paths and expected call frequency: per render, node, item, event, signal
+  notification, or request, versus once per root or module;
 - a credible failing behavioral test for a bug, or a relevant benchmark baseline
-  for an optimization.
+  for an optimization;
+- what the plan adds and the smaller alternatives you weighed, per
+  `concise-code`.
 
 Assume framework-fundamental code is performance-sensitive until the call graph
 shows otherwise. Use the `performance-audit` skill alongside this skill whenever
@@ -58,9 +61,43 @@ Exact render counts, allocation identity, and codegen size are optimization
 claims, so they belong in the benchmark ratio system with semantic controls
 rather than in a correctness test.
 
+## Hot-path rules
+
+The full rules, with the runtime code that already follows each one, are in
+`performance-audit`'s references: [V8 shapes](../performance-audit/references/v8-shapes.md),
+[DOM work](../performance-audit/references/dom-work.md), and
+[scheduling](../performance-audit/references/scheduling.md). The ones core
+changes break most often:
+
+- **Block and Scope shape.** A new field on `BlockImpl`, `ScopeImpl`, or
+  `LiteBlockImpl` is a `declare` field, initialized unconditionally in the
+  constructor with `null`, `undefined`, or `0` when it is feature-only. Never
+  write an undeclared field, even through `(block as any)`. Before #990, 13 such
+  writes forked the Block map until that PR declared and initialized their
+  fields. Per-call-site state goes in `scope.slots`,
+  not on the instance.
+- **Records.** Build hot records in one literal or constructor with every key,
+  in one order, across every allocation site. No `delete`, conditional spreads,
+  or per-instance `Object.freeze`. Keep numeric fields integral and arrays
+  packed.
+- **Reachability.** Never name a heavy function from a compiled hot path.
+  Optional features stay behind their driver or capability, and hydration-only
+  reads behind `hydrating` guards that fold. Declare a driver above its readers
+  and test it by truthiness (`if (D)`, `D ? D.f() : x`), never `D !== null` or
+  `D?.f()`, or Vite's minifier keeps the code it guards (see the driver
+  declarations in `runtime/drivers.ts`).
+- **DOM.** The commit writes and does not read geometry. Measure in a batched
+  phase or after paint.
+- **Scheduling.** `scheduleRender` coalesces a synchronous burst into one
+  `queueMicrotask(flush)`. Do not add a render or commit per microtask hop,
+  value, item, or dispatch. Do not treat `await`, `queueMicrotask`, or
+  `requestAnimationFrame` as a yield, and do not add another ad-hoc task poster.
+  The microtask-batched contract in `docs/differences-from-react.md` §Scheduler
+  changes only through issue #1864's decisions, never in passing.
+
 ## Decide owner
 
-- Client behavior/hooks/events/refs/scheduler/context/Suspense/transitions/reconciler: `packages/octane/src/runtime.ts`
+- Client behavior/hooks/events/refs/scheduler/context/Suspense/transitions/reconciler: the concept module in `packages/octane/src/runtime/` (`runtime.ts` re-exports them)
 - SSR/server render: `packages/octane/src/runtime.server.ts`, `packages/octane/src/server/index.ts`
 - Compiler/AST/TSRX lowering/Vite/Volar: `packages/octane/src/compiler/*`
 - Public API: `packages/octane/src/index.ts`, `constants.ts`, README/types/tests
@@ -89,6 +126,17 @@ rather than in a correctness test.
 3. Add changeset unless docs/test-only.
 4. Consider ecosystem binding impacts and aliases in `vitest.config.js`.
 
+## Strong diagnostics
+
+A new or changed `OCTANE_STRONG_*` code, or a new hook that replaces a pattern
+Strong rejects, belongs in `packages/octane/src/compiler/strong-diagnostics.js`.
+Add its entry, and a recipe when it replaces a React idiom, then run
+`pnpm strong:diagnostics`. That regenerates the website reference, llms.txt,
+`docs/strong-compiler-checks.md`, and the MCP server's copy, and
+`strong-diagnostics-catalog.test.ts` fails on a code without an entry or a
+recipe the compiler does not accept. The message should name the replacement
+API; the compile error is the documentation an agent reads first.
+
 ## Validation
 
 - New/changed targeted tests.
@@ -96,7 +144,10 @@ rather than in a correctness test.
 - `pnpm typecheck` for API/compiler TS changes.
 - `pnpm test` for broad runtime/compiler changes when feasible.
 - The relevant benchmark suite before and after performance-sensitive changes,
-  using the same environment, warmup, iterations, and semantic controls.
+  using the same environment, warmup, iterations, and semantic controls. Run
+  only the owning suite locally; CI runs the wide ones.
+- The `perf-review` skill on the final diff (`node scripts/perf-review-scan.mjs`),
+  with every `must-fix` finding resolved and the report in the handoff.
 - `pnpm format:files <path...>` while iterating and
   `pnpm format:files:check <path...>` for a scoped check.
 
@@ -108,6 +159,11 @@ rather than in a correctness test.
 - Does it add React controlled-input behavior? If yes, likely intentional divergence violation.
 - Does keyed reconciliation preserve final DOM and survivor identity?
 - Are `tsrx` and `tsx/jsx` paths both considered?
+- Does it add a field, receiver map, or allocation to a per-render or per-node
+  path?
+- Can a burst of ready values, dispatches, or notifications now render or commit
+  once per microtask hop?
+- Does a hot or compiled path now reach code it did not reach before?
 
 ## Adversarial self-review
 
@@ -115,7 +171,8 @@ Inspect the complete diff after validation. Try applicable empty, large,
 repeated, nested, reordered, reentrant, error, abort, cleanup, and hydration
 cases. Trace each allocation and retained reference through release, inspect
 adjacent fast paths and every changed caller, compare with a simpler design, and
-remove complexity that does not justify its permanent cost. Resolve findings and
+remove complexity that does not justify its permanent cost, using the
+`concise-code` simplification pass. Resolve findings and
 repeat the review on the final diff.
 
 The handoff must report the contract, correctness evidence, measured baseline and

@@ -10,10 +10,7 @@
     "integrity": "sha256:3d7afd4e95d7ac4fdbbc105c1775556da892de229363736659957ed3c3de40de",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/transition-group/src"],
@@ -37,9 +34,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -91,12 +88,12 @@
         {
           "path": "packages/transition-group/tests/upstream-testing-library.cjs",
           "role": "support",
-          "sha256": "aa4a5b7b08816e9c030e893cd0dcd79802068b731feaf3c0892facb556e5311b"
+          "sha256": "55975f623567a49f991ceb76eb4c83d410c53358b1495d0fa851c09c4944201a"
         },
         {
           "path": "packages/transition-group/tests/upstream-timer-order.cjs",
           "role": "support",
-          "sha256": "46ecf9f92d621da79d74e1f90b66d3c9d6974d9dd67d46b326d67abd0170dc8d"
+          "sha256": "fedc0d4bd7c332b6821c48dde1c1193a1497837e7c8940091976b3d822ed9f7c"
         },
         {
           "path": "packages/transition-group/tests/upstream-jest.setup.cjs",
@@ -111,7 +108,7 @@
         {
           "path": "scripts/react-parity/react-transition-group-pristine-runtime.mjs",
           "role": "support",
-          "sha256": "85d7eed52a6a8490e28d9d7e65f5bcdc92e41efc56c075a5f0ddeb4c935b604b"
+          "sha256": "a7ceedb1d9d320a780d6a07cb70f76cbb72fc06dbdf6770a78513b493afca948"
         },
         {
           "path": "scripts/react-parity/react-transition-group-upstream-lib.mjs",
@@ -131,7 +128,7 @@
         {
           "path": "scripts/react-parity/react-transition-group-timer-order.test.mjs",
           "role": "support",
-          "sha256": "2738e38cdc61cd2156e31b295a4deb3b94f61f165fad47b178387aab39d004ae"
+          "sha256": "d0747233719cd64a5a7522da8b03c3a5885448a431bc68f6c6ea03754005e63c"
         },
         {
           "path": "scripts/react-parity/jest-full-runner.mjs",
@@ -141,12 +138,12 @@
         {
           "path": "packages/transition-group/audit/adapted-evidence.SHA256SUMS",
           "role": "support",
-          "sha256": "24fb18b6cc131bcdcbcccfa0533ba4482f26c0db3c570bf7363e5128f572628e"
+          "sha256": "15ebc3e15be642b668afd992a5c905ed7a30e5b298ddddc09a3eecd7fcfc99bf"
         },
         {
           "path": "packages/transition-group/audit/adapted-case-contracts.json",
           "role": "support",
-          "sha256": "aed00ae890e8be96c0800a598df2a0d212c32e917c1e44aad6565b715f5d3c16"
+          "sha256": "80dafd67c8cfd106bc8408d1cdfa98d7d320b28b7a36a51cee556c13a5f4a2df"
         },
         {
           "path": "packages/transition-group/audit/upstream.lock.json",
@@ -254,7 +251,7 @@
         {
           "path": "scripts/react-parity/react-transition-group-types-lib.mjs",
           "role": "support",
-          "sha256": "248f43159b6880580a52fdfcc7a9b089fb05588a7108e2de3cad9bbe2a800bb6"
+          "sha256": "fff4bd6e80b5f01cfea5f04cf5debfa994b0b8073c600297d5131bd03150f778"
         }
       ]
     },
@@ -302,7 +299,7 @@
         {
           "path": "scripts/react-parity/react-transition-group-types-lib.mjs",
           "role": "support",
-          "sha256": "248f43159b6880580a52fdfcc7a9b089fb05588a7108e2de3cad9bbe2a800bb6"
+          "sha256": "fff4bd6e80b5f01cfea5f04cf5debfa994b0b8073c600297d5131bd03150f778"
         }
       ]
     }

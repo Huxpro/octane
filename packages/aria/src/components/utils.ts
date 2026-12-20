@@ -50,7 +50,7 @@ interface ProviderProps<Contexts extends readonly Context<any>[]> {
 	children: ReactNode;
 }
 
-// No hooks (Provider nests plain Context.Provider descriptors), so no slot threading. The
+// No hooks (Provider nests plain Context descriptors), so no slot threading. The
 // descriptor `{ value, children }` shape stays stable per values entry (see aria memory
 // octane-provider-children-shape-flip).
 export function Provider<const Contexts extends readonly Context<any>[]>(
@@ -58,7 +58,7 @@ export function Provider<const Contexts extends readonly Context<any>[]>(
 ): any {
 	let { values, children } = props;
 	for (let [Context, value] of values) {
-		children = createElement((Context as any).Provider, { value, children });
+		children = createElement(Context, { value, children });
 	}
 
 	return children;
@@ -84,7 +84,7 @@ export interface DOMProps extends StyleProps, SharedDOMProps {
 
 export type ClassNameOrFunction<T> =
 	string | ((values: T & { defaultClassName: string | undefined }) => string);
-type StyleOrFunction<T> =
+export type StyleOrFunction<T> =
 	CSSProperties | ((values: T & { defaultStyle: CSSProperties }) => CSSProperties | undefined);
 
 export interface StyleRenderProps<T, E extends string = 'div'> extends DOMRenderProps<E, T> {
@@ -351,7 +351,7 @@ export interface RACValidation {
 	validationBehavior?: 'native' | 'aria';
 }
 
-export type DOMRenderFunction<E extends string, T> = (
+export type DOMRenderFunction<_E extends string, T> = (
 	props: ElementProps,
 	renderProps: T,
 ) => ReactElement;
@@ -373,7 +373,7 @@ export interface DOMRenderProps<E extends string, T> {
 }
 
 // Same as DOMRenderProps but specific for the case where the element could be a 'a' or 'div' element.
-export interface PossibleLinkDOMRenderProps<Fallback extends string, T> {
+export interface PossibleLinkDOMRenderProps<_Fallback extends string, T> {
 	/**
 	 * Overrides the default DOM element with a custom render function.
 	 * This allows rendering existing components with built-in styles and behaviors
@@ -438,7 +438,7 @@ const domComponentCache: Record<string, any> = {};
 export const dom = new Proxy(
 	{},
 	{
-		get(target, elementType) {
+		get(_target, elementType) {
 			if (typeof elementType !== 'string') {
 				return undefined;
 			}

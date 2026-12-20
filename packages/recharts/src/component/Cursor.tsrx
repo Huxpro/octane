@@ -1,14 +1,13 @@
 import type { ComponentType, OctaneElement, SVGProps } from '../util/OctaneTypes.ts';
-import * as React from 'octane';
 import { cloneElement, createElement, isValidElement } from 'octane';
 import { clsx } from 'clsx';
 import {
-	ChartOffsetInternal,
-	Coordinate,
+	type ChartOffsetInternal,
+	type Coordinate,
 	isPolarCoordinate,
-	LayoutType,
-	PolarCoordinate,
-	TooltipEventType,
+	type LayoutType,
+	type PolarCoordinate,
+	type TooltipEventType,
 } from '../util/types';
 import { Curve } from '../shape/Curve.tsrx';
 import { Cross } from '../shape/Cross.tsrx';
@@ -20,9 +19,9 @@ import { getCursorPoints } from '../util/cursor/getCursorPoints';
 import { useChartLayout, useOffsetInternal } from '../context/chartLayoutContext';
 import { useTooltipAxisBandSize } from '../context/useTooltipAxis';
 import { useChartName } from '../state/selectors/selectors';
-import { TooltipIndex, TooltipPayload } from '../state/tooltipSlice';
+import type { TooltipIndex, TooltipPayload } from '../state/tooltipSlice';
 import { svgPropertiesNoEventsFromUnknown } from '../util/svgPropertiesNoEvents';
-import { ZIndexable, ZIndexLayer } from '../zIndex/ZIndexLayer.tsrx';
+import { type ZIndexable, ZIndexLayer } from '../zIndex/ZIndexLayer.tsrx';
 import { DefaultZIndexes } from '../zIndex/DefaultZIndexes';
 
 /**
@@ -40,13 +39,12 @@ export interface CursorProps extends ZIndexable {
 	index: TooltipIndex | undefined;
 }
 
-export type CursorConnectedProps =
-	CursorProps & {
-		tooltipAxisBandSize: number;
-		layout: LayoutType;
-		offset: ChartOffsetInternal;
-		chartName: string;
-	};
+export type CursorConnectedProps = CursorProps & {
+	tooltipAxisBandSize: number;
+	layout: LayoutType;
+	offset: ChartOffsetInternal;
+	chartName: string;
+};
 
 function RenderCursor({
 	cursor,
@@ -80,7 +78,11 @@ export function CursorInternal(props: CursorConnectedProps) {
 	const activeCoordinate = coordinate;
 	const activePayload = payload;
 	const activeTooltipIndex = index;
-	if (!cursor || !activeCoordinate || chartName !== 'ScatterChart' && tooltipEventType !== 'axis') {
+	if (
+		!cursor ||
+		!activeCoordinate ||
+		(chartName !== 'ScatterChart' && tooltipEventType !== 'axis')
+	) {
 		return null;
 	}
 	let restProps, cursorComp: ComponentType<any>, preferredZIndex: number;
@@ -125,9 +127,11 @@ export function CursorInternal(props: CursorConnectedProps) {
 		className: clsx('recharts-tooltip-cursor', extraClassName),
 	};
 
-	return <ZIndexLayer zIndex={props.zIndex ?? preferredZIndex}>
-		<RenderCursor cursor={cursor} cursorComp={cursorComp} cursorProps={cursorProps} />
-	</ZIndexLayer>;
+	return (
+		<ZIndexLayer zIndex={props.zIndex ?? preferredZIndex}>
+			<RenderCursor cursor={cursor} cursorComp={cursorComp} cursorProps={cursorProps} />
+		</ZIndexLayer>
+	);
 }
 
 /*
@@ -148,11 +152,13 @@ export function Cursor(props: CursorProps) {
 		return null;
 	}
 
-	return <CursorInternal
-		{...props}
-		offset={offset}
-		layout={layout}
-		tooltipAxisBandSize={tooltipAxisBandSize}
-		chartName={chartName}
-	/>;
+	return (
+		<CursorInternal
+			{...props}
+			offset={offset}
+			layout={layout}
+			tooltipAxisBandSize={tooltipAxisBandSize}
+			chartName={chartName}
+		/>
+	);
 }

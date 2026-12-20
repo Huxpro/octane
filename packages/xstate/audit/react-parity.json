@@ -11,10 +11,7 @@
     "integrity": "sha256:a5da9d58498c9febdba6b5b5c58f9cc1d056caa2a79d6bac449f022b5600a514",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/xstate/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -113,7 +110,7 @@
       "environment": "workspace-node",
       "project": "xstate",
       "evidenceOrigin": "upstream-suite",
-      "notes": "Runs the one-for-one adapted useActor, useActorRef, useSelector, and createActorContext suites on Octane: 75 cases whose names match the pristine lane's identities exactly. Permitted transformations: @testing-library/react to @octanejs/testing-library; `import * as React from 'react'` to 'octane' (namespace-imported base hooks are slotted directly by the compiler); the '../src/index.ts' import root to '@octanejs/xstate'; './utils.tsx' to the adapted './utils.ts' mode helper; explicit describe/it/expect/vi/afterEach imports because the project runs globals:false; the class ErrorBoundary to a @try/@catch component; an explicit `null` dependency array on four deps-less effects, which is Octane's documented spelling of React's run-after-every-render; .tsx to .tsrx. Upstream's `suiteKey === 'strict' ? \u2026 : \u2026` expressions are left byte-identical and simply evaluate to the non-strict expectations. Octane-only conformance cases share this Vitest project but sit outside adaptedRoots.tests and are not counted as parity evidence.",
+      "notes": "Runs the one-for-one adapted useActor, useActorRef, useSelector, and createActorContext suites on Octane: 75 cases whose names match the pristine lane's identities exactly. Permitted transformations: @testing-library/react to @octanejs/testing-library; `import * as React from 'react'` to 'octane' (namespace-imported base hooks are slotted directly by the compiler); the '../src/index.ts' import root to '@octanejs/xstate'; './utils.tsx' to the adapted './utils.ts' mode helper; explicit describe/it/expect/vi/afterEach imports because the project runs globals:false; the class ErrorBoundary to a @try/@catch component; an explicit `null` dependency array on four deps-less effects, which is Octane's documented spelling of React's run-after-every-render; .tsx to .tsrx. Upstream's `suiteKey === 'strict' ? … : …` expressions are left byte-identical and simply evaluate to the non-strict expectations. Octane-only conformance cases share this Vitest project but sit outside adaptedRoots.tests and are not counted as parity evidence.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/xstate/audit/adapted-runtime.json"
@@ -147,22 +144,22 @@
         {
           "path": "packages/xstate/tests/_fixtures/upstream/createActorContext.tsrx",
           "role": "support",
-          "sha256": "86946399368d36ab6d6d7f21f9e50b193295fa513364a365c2e39532fa04e25f"
+          "sha256": "bd4c96b31d9a62c375dcd9c9855731738c4d5b931e0b5dabe143cf2cb6b902c4"
         },
         {
           "path": "packages/xstate/tests/_fixtures/upstream/useActor.tsrx",
           "role": "support",
-          "sha256": "ff661a0846bcaa34604ed580d55dbecb2d2d184305710f739f8c585e54a4885b"
+          "sha256": "805e6914d50fdada737fd565fc0f3a0f07f391a2dcbf719b0c7ccb7c14c9dbb3"
         },
         {
           "path": "packages/xstate/tests/_fixtures/upstream/useActorRef.tsrx",
           "role": "support",
-          "sha256": "adfe6b33b78bffc678750ed949093122bd1ca7ae337d33f20529011602e2aac8"
+          "sha256": "87e8d5d659dda638fe9409654eb0c0516c6e86f5dcafdda31d73695363571ee1"
         },
         {
           "path": "packages/xstate/tests/_fixtures/upstream/useSelector.tsrx",
           "role": "support",
-          "sha256": "bc3387fa7fb643645b357dae50dbf448bf2787055f14cf6231fed96afbdacd0c"
+          "sha256": "3b0b34a3339f8123813ec9a3b30b4a7a6941e5b739b002284cfc870597a02083"
         },
         {
           "path": "packages/xstate/tests/_fixtures/upstream/utils.ts",
@@ -331,7 +328,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

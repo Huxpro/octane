@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, mount, nextPaint } from './_helpers';
+import { act, mount, nextPaint, flushEffects } from './_helpers';
 import { flushSync, startTransition } from '../src/index.js';
+import { loadCompiledFixtureSource } from './_server-fixture';
 import {
 	LazyInit,
 	TwoStates,
@@ -21,7 +22,9 @@ import {
 	EffectDeps,
 	CustomEffectDeps,
 	EffectAlways,
+	EffectArguments,
 	LayoutVsEffect,
+	TemplateHooks,
 } from './_fixtures/hooks.tsrx';
 
 describe('useState', () => {
@@ -45,7 +48,7 @@ describe('useState', () => {
 		r.unmount();
 	});
 
-	it('rebases functional Action updates while retaining later replacement values', async () => {
+	it('replays functional Action updates and replacements in dispatch order', async () => {
 		let setValue!: (next: number | ((previous: number) => number)) => void;
 		let getValue!: () => number;
 		let releaseFirst!: () => void;
@@ -74,18 +77,18 @@ describe('useState', () => {
 			expect(getValue()).toBe(11);
 			flushSync(() => setValue(5));
 			expect(r.find('span').textContent).toBe('5');
-			expect(getValue()).toBe(15);
+			expect(getValue()).toBe(5);
 
 			await act(() => releaseFirst());
 			expect(r.find('span').textContent).toBe('5');
 			expect(getValue()).toBe(42);
 			flushSync(() => setValue(9));
 			expect(r.find('span').textContent).toBe('9');
-			expect(getValue()).toBe(42);
+			expect(getValue()).toBe(9);
 
 			await act(() => releaseFinal());
-			expect(r.find('span').textContent).toBe('42');
-			expect(getValue()).toBe(42);
+			expect(r.find('span').textContent).toBe('9');
+			expect(getValue()).toBe(9);
 		} finally {
 			releaseFirst();
 			releaseFinal();
@@ -122,10 +125,10 @@ describe('useState', () => {
 			expect(getValue()).toBe(staged);
 			flushSync(() => setValue(() => urgent));
 			expect(r.find('span').textContent).toBe('urgent');
-			expect(getValue()).toBe(staged);
+			expect(getValue()).toBe(urgent);
 			await act(() => release());
-			expect(r.find('span').textContent).toBe('staged');
-			expect(getValue()).toBe(staged);
+			expect(r.find('span').textContent).toBe('urgent');
+			expect(getValue()).toBe(urgent);
 		} finally {
 			release();
 			await act(() => {});
@@ -162,18 +165,20 @@ describe('useMemo', () => {
 	});
 
 	it('infers dependencies for a local custom memo hook', () => {
-		const compute = vi.fn((value: string) => value.toUpperCase());
+		const computeSpy = vi.fn((value: string) => value.toUpperCase());
+		// An arrow callback cannot see `props` as its receiver, so it tracks only itself.
+		const compute = (value: string) => computeSpy(value);
 		const r = mount(CustomMemoDeps, { compute, value: 'a', noise: 0 });
 		expect(r.find('.value').textContent).toBe('A');
-		expect(compute).toHaveBeenCalledTimes(1);
+		expect(computeSpy).toHaveBeenCalledTimes(1);
 
 		r.update(CustomMemoDeps, { compute, value: 'a', noise: 1 });
 		expect(r.find('.value').textContent).toBe('A');
-		expect(compute).toHaveBeenCalledTimes(1);
+		expect(computeSpy).toHaveBeenCalledTimes(1);
 
 		r.update(CustomMemoDeps, { compute, value: 'b', noise: 2 });
 		expect(r.find('.value').textContent).toBe('B');
-		expect(compute).toHaveBeenCalledTimes(2);
+		expect(computeSpy).toHaveBeenCalledTimes(2);
 		r.unmount();
 	});
 
@@ -212,6 +217,104 @@ describe('useMemo', () => {
 		expect(r.find('span').textContent).toBe('selected');
 		r.unmount();
 	});
+
+	it('keeps the state of hooks called inside template expressions', () => {
+		const computed: string[] = [];
+		const compute = (site: string, label: string) => {
+			computed.push(site);
+			return `${site}:${label}`;
+		};
+		const sites = ['activity', 'arm', 'attribute', 'children', 'for', 'if', 'map', 'other']
+			.concat(['prop', 'switch', 'ternary', 'text', 'x', 'y'])
+			.sort();
+		const rendered = (r: ReturnType<typeof mount>) => [
+			r.find('p').getAttribute('title'),
+			r.find('p').textContent,
+			r.find('i').textContent,
+			r.find('b').getAttribute('title'),
+			r.find('section').textContent,
+			r.find('ol li').textContent,
+			...r.findAll('ul li').map((li) => li.getAttribute('title')),
+		];
+		const expected = (label: string) =>
+			['attribute', 'text', 'prop', 'arm', 'children', 'map', 'x', 'y'].map((site) =>
+				site === 'prop' ? `prop:${label}|other:${label}` : `${site}:${label}`,
+			);
+		const r = mount(TemplateHooks, { label: 'a', tick: 0, compute });
+		expect(computed.splice(0).sort()).toEqual(sites);
+		expect(rendered(r)).toEqual(expected('a'));
+		expect(r.findAll('s, q, em')).toHaveLength(3);
+
+		// An unrelated update re-renders every site without recomputing any of them.
+		r.update(TemplateHooks, { label: 'a', tick: 1, compute });
+		expect(r.find('div').getAttribute('data-tick')).toBe('1');
+		expect(computed).toEqual([]);
+
+		r.update(TemplateHooks, { label: 'b', tick: 2, compute });
+		expect(computed.splice(0).sort()).toEqual(sites);
+		expect(rendered(r)).toEqual(expected('b'));
+		r.unmount();
+	});
+
+	// Each `@{}` block compiles as a body of its own, so a remounted block computes
+	// afresh instead of reading a memo cell or state slot of its parent.
+	it.each([false, true])(
+		'keeps the hooks of a block nested in a template expression in that block (strong=%s)',
+		(strong) => {
+			const { App } = loadCompiledFixtureSource(
+				`import { useState, useMemo } from 'octane';
+				function Panel(props) @{ <div>{props.body}</div> }
+				function Counter(props) @{ <button class={props.site} onClick={props.next}>{props.value as number}</button> }
+				export function App(props) @{
+					<main>
+						<Panel
+							key={useMemo(() => props.compute('key') + props.version)}
+							body={props.open ? @{
+								const [n, setN] = useState(0);
+								<Counter site={useMemo(() => props.compute('prop', n))} value={n} next={() => setN(n + 1)} />
+							} : null}
+						/>
+						<p>
+							{props.open ? @{
+								const [n, setN] = useState(0);
+								<Counter site={useMemo(() => props.compute('text', n))} value={n} next={() => setN(n + 1)} />
+							} : null}
+						</p>
+					</main>
+				}`,
+				{
+					id: '/src/NestedBlockHooks.tsrx',
+					mode: 'client',
+					compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
+				},
+			);
+			const computed: string[] = [];
+			const compute = (site: string) => (computed.push(site), site);
+			const counts = (r: ReturnType<typeof mount>) =>
+				r.findAll('button').map((button) => button.className + button.textContent);
+			const r = mount(App, { open: true, version: 1, tick: 0, compute });
+			expect(computed.splice(0).sort()).toEqual(['key', 'prop', 'text']);
+
+			r.update(App, { open: true, version: 1, tick: 1, compute });
+			expect(computed).toEqual([]);
+
+			r.update(App, { open: false, version: 1, tick: 2, compute });
+			expect(counts(r)).toEqual([]);
+			r.update(App, { open: true, version: 1, tick: 3, compute });
+			expect(computed.splice(0).sort()).toEqual(['prop', 'text']);
+
+			r.click('.prop');
+			r.click('.text');
+			expect(counts(r)).toEqual(['prop1', 'text1']);
+			computed.length = 0;
+
+			// A new key remounts the panel and its block, and leaves the text block alone.
+			r.update(App, { open: true, version: 2, tick: 4, compute });
+			expect(computed.splice(0).sort()).toEqual(['key', 'prop']);
+			expect(counts(r)).toEqual(['prop0', 'text1']);
+			r.unmount();
+		},
+	);
 });
 
 describe('useCallback', () => {
@@ -328,36 +431,38 @@ describe('useEffect', () => {
 	});
 
 	it('re-fires when deps change', async () => {
-		const cb = vi.fn();
+		const cbSpy = vi.fn();
+		const cb = (value: unknown) => cbSpy(value);
 		const r = mount(EffectDeps, { cb, n: 1 });
 		await nextPaint();
-		expect(cb).toHaveBeenLastCalledWith(1);
-		expect(cb).toHaveBeenCalledTimes(1);
+		expect(cbSpy).toHaveBeenLastCalledWith(1);
+		expect(cbSpy).toHaveBeenCalledTimes(1);
 		r.update(EffectDeps, { cb, n: 1 });
 		await nextPaint();
-		expect(cb).toHaveBeenCalledTimes(1); // unchanged deps
+		expect(cbSpy).toHaveBeenCalledTimes(1); // unchanged deps
 		r.update(EffectDeps, { cb, n: 2 });
 		await nextPaint();
-		expect(cb).toHaveBeenCalledTimes(2);
-		expect(cb).toHaveBeenLastCalledWith(2);
+		expect(cbSpy).toHaveBeenCalledTimes(2);
+		expect(cbSpy).toHaveBeenLastCalledWith(2);
 		r.unmount();
 	});
 
 	it('infers dependencies for a local custom effect hook', async () => {
-		const cb = vi.fn();
+		const cbSpy = vi.fn();
+		const cb = (value: unknown) => cbSpy(value);
 		const r = mount(CustomEffectDeps, { cb, value: 'a', noise: 0 });
 		await nextPaint();
-		expect(cb).toHaveBeenLastCalledWith('a');
-		expect(cb).toHaveBeenCalledTimes(1);
+		expect(cbSpy).toHaveBeenLastCalledWith('a');
+		expect(cbSpy).toHaveBeenCalledTimes(1);
 
 		r.update(CustomEffectDeps, { cb, value: 'a', noise: 1 });
 		await nextPaint();
-		expect(cb).toHaveBeenCalledTimes(1);
+		expect(cbSpy).toHaveBeenCalledTimes(1);
 
 		r.update(CustomEffectDeps, { cb, value: 'b', noise: 2 });
 		await nextPaint();
-		expect(cb).toHaveBeenLastCalledWith('b');
-		expect(cb).toHaveBeenCalledTimes(2);
+		expect(cbSpy).toHaveBeenLastCalledWith('b');
+		expect(cbSpy).toHaveBeenCalledTimes(2);
 		r.unmount();
 	});
 
@@ -382,5 +487,79 @@ describe('three-phase effect pipeline', () => {
 		await nextPaint();
 		expect(order).toEqual(['i', 'l', 'e']);
 		r.unmount();
+	});
+
+	describe.each<{ label: string; deps: unknown[] | null | undefined }>([
+		{ label: 'undefined dependencies', deps: undefined },
+		{ label: 'null dependencies', deps: null },
+		{ label: 'empty dependencies', deps: [] },
+		{ label: 'one dependency', deps: [1] },
+		{ label: 'two dependencies', deps: [1, 'two'] },
+		{ label: 'three dependencies', deps: [1, 'two', null] },
+		{ label: 'four dependencies', deps: [1, 'two', null, undefined] },
+	])('$label', ({ deps }) => {
+		it('passes positional values with a null receiver and retains each setup’s cleanup', () => {
+			const phases = ['insertion', 'layout', 'passive'] as const;
+			type Phase = (typeof phases)[number];
+			const logs: Record<Phase, unknown[]> = { insertion: [], layout: [], passive: [] };
+			const propsFor = (dependencies: unknown[] | null | undefined, version: number) => {
+				const callbackFor = (phase: Phase) =>
+					function (this: unknown, ...args: unknown[]) {
+						logs[phase].push(['setup', version, this, args]);
+						return () => {
+							logs[phase].push(['cleanup', version, args]);
+						};
+					};
+				return {
+					deps: dependencies,
+					label: String(version),
+					insertion: callbackFor('insertion'),
+					layout: callbackFor('layout'),
+					passive: callbackFor('passive'),
+				};
+			};
+			const firstArgs = deps ?? [];
+			const r = mount(EffectArguments, propsFor(deps, 1));
+			flushEffects();
+			for (const phase of phases) {
+				expect(logs[phase]).toEqual([['setup', 1, null, firstArgs]]);
+			}
+
+			const nextDeps = deps?.map((_, index) => `updated-${index}`) ?? deps;
+			const nextArgs = nextDeps ?? [];
+			const repeats = deps == null || deps.length > 0;
+			r.update(EffectArguments, propsFor(nextDeps, 2));
+			flushEffects();
+			expect(r.find('span').textContent).toBe('2');
+			for (const phase of phases) {
+				expect(logs[phase]).toEqual(
+					repeats
+						? [
+								['setup', 1, null, firstArgs],
+								['cleanup', 1, firstArgs],
+								['setup', 2, null, nextArgs],
+							]
+						: [['setup', 1, null, firstArgs]],
+				);
+			}
+
+			r.unmount();
+			flushEffects();
+			for (const phase of phases) {
+				expect(logs[phase]).toEqual(
+					repeats
+						? [
+								['setup', 1, null, firstArgs],
+								['cleanup', 1, firstArgs],
+								['setup', 2, null, nextArgs],
+								['cleanup', 2, nextArgs],
+							]
+						: [
+								['setup', 1, null, firstArgs],
+								['cleanup', 1, firstArgs],
+							],
+				);
+			}
+		});
 	});
 });

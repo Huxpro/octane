@@ -8,21 +8,15 @@ import { isShadowRoot, isHTMLElement } from '@floating-ui/utils/dom';
 import { floor } from '@floating-ui/utils';
 import { tabbable, type FocusableElement } from 'tabbable';
 import { useCallback, useLayoutEffect, useRef } from 'octane';
-import type { Octane } from 'octane/jsx-runtime';
 import type { Dimensions } from '@floating-ui/dom';
 
 import { subSlot } from '../internal';
-import type { Delay, FloatingNodeType, MutableRefObject, ReferenceType } from '../types';
+import type { Delay, MutableRefObject } from '../types';
 
-/**
- * The OBJECT form of octane's `style` prop — the port's analog of
- * `React.CSSProperties` (octane's `style` additionally accepts a plain string;
- * helpers that merge/inspect style objects require this form).
- */
-export type CSSProperties = Exclude<
-	Octane.HTMLAttributes<HTMLElement>['style'],
-	string | undefined
->;
+export type { CSSProperties } from 'octane';
+
+export { getDeepestNode, getNodeAncestors, getNodeChildren } from './nodes';
+export { deepEqual, getDPR, roundByDPR } from './position';
 
 /** Which list items are disabled (mirrors upstream's unexported `DisabledIndices`). */
 export type DisabledIndices = Array<number> | ((index: number) => boolean);
@@ -155,54 +149,6 @@ export function getFloatingFocusElement(
 				floatingElement;
 }
 
-export function getNodeChildren<RT extends ReferenceType = ReferenceType>(
-	nodes: Array<FloatingNodeType<RT>>,
-	id: string | undefined,
-	onlyOpenChildren = true,
-): Array<FloatingNodeType<RT>> {
-	const directChildren = nodes.filter(
-		(node) => node.parentId === id && (!onlyOpenChildren || node.context?.open),
-	);
-	return directChildren.flatMap((child) => [
-		child,
-		...getNodeChildren(nodes, child.id, onlyOpenChildren),
-	]);
-}
-export function getDeepestNode<RT extends ReferenceType = ReferenceType>(
-	nodes: Array<FloatingNodeType<RT>>,
-	id: string | undefined,
-): FloatingNodeType<RT> | undefined {
-	let deepestNodeId: string | undefined;
-	let maxDepth = -1;
-	function findDeepest(nodeId: string | undefined, depth: number) {
-		if (depth > maxDepth) {
-			deepestNodeId = nodeId;
-			maxDepth = depth;
-		}
-		const children = getNodeChildren(nodes, nodeId);
-		children.forEach((child) => {
-			findDeepest(child.id, depth + 1);
-		});
-	}
-	findDeepest(id, 0);
-	return nodes.find((node) => node.id === deepestNodeId);
-}
-export function getNodeAncestors<RT extends ReferenceType = ReferenceType>(
-	nodes: Array<FloatingNodeType<RT>>,
-	id: string | undefined,
-): Array<FloatingNodeType<RT>> {
-	let allAncestors: Array<FloatingNodeType<RT>> = [];
-	let currentParentId = nodes.find((node) => node.id === id)?.parentId;
-	while (currentParentId) {
-		const currentNode = nodes.find((node) => node.id === currentParentId);
-		currentParentId = currentNode?.parentId;
-		if (currentNode) {
-			allAncestors = allAncestors.concat(currentNode);
-		}
-	}
-	return allAncestors;
-}
-
 export function stopEvent(event: Event): void {
 	event.preventDefault();
 	event.stopPropagation();
@@ -277,69 +223,6 @@ export function execWithArgsOrReturn<Value, SidePlacement>(
 	return typeof valueOrFn === 'function'
 		? (valueOrFn as (args: SidePlacement) => Value)(args)
 		: valueOrFn;
-}
-
-// Fork of `fast-deep-equal` (from @floating-ui/react-dom) — compares functions by
-// source. Used by the positioning core.
-export function deepEqual(a: any, b: any): boolean {
-	if (a === b) {
-		return true;
-	}
-	if (typeof a !== typeof b) {
-		return false;
-	}
-	if (typeof a === 'function' && a.toString() === b.toString()) {
-		return true;
-	}
-	let length: number;
-	let i: number;
-	let keys: string[];
-	if (a && b && typeof a === 'object') {
-		if (Array.isArray(a)) {
-			length = a.length;
-			if (length !== b.length) return false;
-			for (i = length; i-- !== 0;) {
-				if (!deepEqual(a[i], b[i])) {
-					return false;
-				}
-			}
-			return true;
-		}
-		keys = Object.keys(a);
-		length = keys.length;
-		if (length !== Object.keys(b).length) {
-			return false;
-		}
-		for (i = length; i-- !== 0;) {
-			if (!{}.hasOwnProperty.call(b, keys[i])) {
-				return false;
-			}
-		}
-		for (i = length; i-- !== 0;) {
-			const key = keys[i];
-			if (key === '_owner' && a.$$typeof) {
-				continue;
-			}
-			if (!deepEqual(a[key], b[key])) {
-				return false;
-			}
-		}
-		return true;
-	}
-	return a !== a && b !== b;
-}
-
-export function getDPR(element: Element): number {
-	if (typeof window === 'undefined') {
-		return 1;
-	}
-	const win = element.ownerDocument.defaultView || window;
-	return win.devicePixelRatio || 1;
-}
-
-export function roundByDPR(element: Element, value: number): number {
-	const dpr = getDPR(element);
-	return Math.round(value * dpr) / dpr;
 }
 
 export const isClient = typeof document !== 'undefined';
@@ -422,7 +305,7 @@ export function findNonDisabledListIndex(
 	_temp?: {
 		startingIndex?: number;
 		decrement?: boolean;
-		disabledIndices?: DisabledIndices;
+		disabledIndices?: DisabledIndices | undefined;
 		amount?: number;
 	},
 ): number {

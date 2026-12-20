@@ -1,8 +1,13 @@
 {
   "name": "@octanejs/tanstack-devtools",
-  "version": "0.0.41",
+  "version": "0.0.89",
   "license": "MIT",
   "type": "module",
+  "octane": {
+    "strong": [
+      "src"
+    ]
+  },
   "engines": {
     "node": ">=22.22.2"
   },
@@ -37,11 +42,11 @@
     "@tanstack/devtools": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",
-    "@tanstack/react-devtools": "0.10.7",
+    "@tanstack/react-devtools": "0.10.12",
     "@testing-library/jest-dom": "catalog:default",
     "@tsrx/react": "catalog:default",
     "@types/react": "catalog:tanstack-devtools-react-oracle",

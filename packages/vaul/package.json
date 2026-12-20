@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/vaul",
-  "version": "0.0.13",
+  "version": "0.0.63",
   "description": "Octane binding for Vaul drawers",
   "type": "module",
   "engines": {
@@ -36,15 +36,14 @@
   "scripts": {
     "test": "pnpm upstream:check && vitest run --root ../.. --project vaul --project vaul-differential --project vaul-ssr --project vaul-browser --project vaul-browser-conformance",
     "parity:inventory": "node ../../scripts/react-parity/vaul-runtime-inventory.mjs",
-    "upstream:check": "node ../../scripts/react-parity/verify-provenance.mjs",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json"
+    "upstream:check": "node ../../scripts/react-parity/verify-provenance.mjs"
   },
   "dependencies": {
     "@octanejs/radix": "workspace:*",
     "@types/react": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@types/react-dom": "catalog:default",

@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-router",
-  "version": "0.1.46",
+  "version": "0.3.28",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,7 +11,36 @@
       "manual": [
         "src"
       ]
-    }
+    },
+    "strong": [
+      "src/ClientOnly.tsrx",
+      "src/ErrorComponent.tsrx",
+      "src/ScriptOnce.tsrx",
+      "src/Transitioner.tsrx",
+      "src/assetComponent.tsrx",
+      "src/assetKeys.ts",
+      "src/compiled/Document.tsrx",
+      "src/compiled/HydrationRangeOwner.tsrx",
+      "src/compiled/Link.tsrx",
+      "src/compiled/Matches.tsrx",
+      "src/compiled/bindings.ts",
+      "src/compiled/route.tsrx",
+      "src/compiled/serverDocument.client.ts",
+      "src/compiled/serverDocument.tsrx",
+      "src/context.ts",
+      "src/headContentBinding.ts",
+      "src/historyState.ts",
+      "src/hookBindings.ts",
+      "src/internal.ts",
+      "src/linkBinding.ts",
+      "src/linkComponent.tsrx",
+      "src/routeHookBindings.ts",
+      "src/router.ts",
+      "src/routerStateBinding.ts",
+      "src/scriptComponent.tsrx",
+      "src/scriptContentBinding.ts",
+      "src/useStore.ts"
+    ]
   },
   "description": "TanStack Router bindings for the octane renderer — reuses @tanstack/router-core and swaps the React binding for octane's hooks.",
   "author": {
@@ -36,7 +65,9 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./core": "./src/core.ts",
     "./history": "./src/history.ts",
+    "./compiled": "./src/compiled.ts",
     "./ssr/server": {
       "types": "./src/ssr/server.ts",
       "default": "./src/ssr/server.ts"
@@ -61,7 +92,7 @@
     "isbot": "^5.1.22"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^"
   },
   "devDependencies": {
     "@tanstack/react-router": "catalog:default",
@@ -71,5 +102,11 @@
     "react": "catalog:default",
     "react-dom": "catalog:default",
     "vitest": "catalog:default"
+  },
+  "imports": {
+    "#server-document": {
+      "browser": "./src/compiled/serverDocument.client.ts",
+      "default": "./src/compiled/serverDocument.tsrx"
+    }
   }
 }

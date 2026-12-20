@@ -55,7 +55,7 @@ function Keyed() {
 	);
 }
 
-function KeyedWithStaleTail() {
+function KeyedWithDuplicate() {
 	const [items, setItems] = useState(['a', 'b', 'c']);
 	const [on, setOn] = useState(false);
 	return createElement(
@@ -65,11 +65,13 @@ function KeyedWithStaleTail() {
 			'button',
 			{
 				'data-testid': 'replace',
-				onClick: () => (setItems(['a', 'x', 'c']), setOn(true)),
+				onClick: () => (setItems(['c', 'x', 'a']), setOn(true)),
 			},
 			'replace',
 		),
-		items.map((v) => createElement('li', { key: v, 'data-testid': `li-${v}` }, v)),
+		items.map((v) =>
+			createElement('li', { key: v === 'b' ? 'a' : v, 'data-testid': `li-${v}` }, v),
+		),
 		on && createElement(Inner, null),
 	);
 }
@@ -85,6 +87,44 @@ function NestedFlip() {
 			{ 'data-testid': 'wrap' },
 			createElement('input', { 'data-testid': 'keep' }),
 			on && createElement(Inner, null),
+		),
+	);
+}
+
+// HTML tag names are ASCII case-insensitive: an uppercase descriptor tag
+// builds the same lowercase element, so the upgrade adopts it too.
+function UppercaseFlip() {
+	const [on, setOn] = useState(false);
+	return createElement(
+		'FORM',
+		null,
+		createElement('Input', { 'data-testid': 'keep' }),
+		createElement(
+			'BUTTON',
+			{ type: 'button', 'data-testid': 'btn', onClick: () => setOn(!on) },
+			'flip',
+		),
+		on && createElement(Inner, null),
+	);
+}
+
+function UppercaseItemFlip() {
+	const [on, setOn] = useState(false);
+	return createElement(
+		'ul',
+		null,
+		createElement(
+			'button',
+			{ type: 'button', 'data-testid': 'btn', onClick: () => setOn(true) },
+			'flip',
+		),
+		['a', 'b'].map((v) =>
+			createElement(
+				'LI',
+				{ key: v, 'data-testid': `li-${v}` },
+				createElement('input', { 'data-testid': `keep-${v}` }),
+				on && createElement(Inner, null),
+			),
 		),
 	);
 }
@@ -117,18 +157,25 @@ describe('de-opt pure-host → component upgrade', () => {
 		r.unmount();
 	});
 
-	it('keeps an adopted prefix while removing incompatible stale list nodes', () => {
-		const r = mount(KeyedWithStaleTail);
-		const liA = r.find('[data-testid="li-a"]');
-		const staleB = r.find('[data-testid="li-b"]');
-		const staleC = r.find('[data-testid="li-c"]');
-		r.click('[data-testid="replace"]');
-		expect(r.find('[data-testid="li-a"]')).toBe(liA);
-		expect(r.find('[data-testid="li-c"]')).not.toBe(staleC);
-		expect(r.findAll('li').map((li) => li.textContent)).toEqual(['a', 'x', 'c']);
-		expect(staleB.isConnected).toBe(false);
-		expect(staleC.isConnected).toBe(false);
-		r.unmount();
+	it('keeps the first duplicate-key row and reorders adopted rows during an upgrade', () => {
+		const r = mount(KeyedWithDuplicate);
+		try {
+			const liA = r.find('[data-testid="li-a"]');
+			const staleB = r.find('[data-testid="li-b"]');
+			const retainedC = r.find('[data-testid="li-c"]');
+			let clicks = 0;
+			retainedC.addEventListener('click', () => clicks++);
+			r.click('[data-testid="replace"]');
+			expect(r.find('[data-testid="li-a"]')).toBe(liA);
+			expect(r.find('[data-testid="li-c"]')).toBe(retainedC);
+			r.click('[data-testid="li-c"]');
+			expect(clicks).toBe(1);
+			expect(r.findAll('li').map((li) => li.textContent)).toEqual(['c', 'x', 'a']);
+			expect(staleB.isConnected).toBe(false);
+			expect(retainedC.isConnected).toBe(true);
+		} finally {
+			r.unmount();
+		}
 	});
 
 	it('re-adopts a retained keyed prefix when a later component suspends', async () => {
@@ -163,16 +210,51 @@ describe('de-opt pure-host → component upgrade', () => {
 		try {
 			const retainedA = r.find('[data-testid="li-a"]');
 			const staleB = r.find('[data-testid="li-b"]');
-			const staleC = r.find('[data-testid="li-c"]');
+			const retainedC = r.find('[data-testid="li-c"]');
 			r.click('[data-testid="replace-lazily"]');
 			expect(r.find('[data-testid="pending"]').textContent).toBe('pending');
 
 			await act(() => loaded.resolve({ default: Inner }));
 			expect(r.find('[data-testid="li-a"]')).toBe(retainedA);
+			expect(r.find('[data-testid="li-c"]')).toBe(retainedC);
 			expect(r.findAll('li').map((li) => li.textContent)).toEqual(['a', 'x', 'c']);
 			expect(staleB.isConnected).toBe(false);
-			expect(staleC.isConnected).toBe(false);
+			expect(retainedC.isConnected).toBe(true);
 			expect(r.find('[data-testid="inner"]')).toBeTruthy();
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('adopts an uppercase-tag host tree and keeps its input state', () => {
+		const r = mount(UppercaseFlip);
+		try {
+			const form = r.find('form');
+			const keep = r.find('[data-testid="keep"]') as HTMLInputElement;
+			const btn = r.find('[data-testid="btn"]');
+			keep.value = 'typed';
+			r.click('[data-testid="btn"]');
+			expect(r.find('[data-testid="inner"]')).toBeTruthy();
+			expect(r.find('form')).toBe(form);
+			expect(r.find('[data-testid="keep"]')).toBe(keep);
+			expect(r.find('[data-testid="btn"]')).toBe(btn);
+			expect(keep.value).toBe('typed');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('adopts uppercase-tag list items that gain a component child', () => {
+		const r = mount(UppercaseItemFlip);
+		try {
+			const liA = r.find('[data-testid="li-a"]');
+			const keepB = r.find('[data-testid="keep-b"]') as HTMLInputElement;
+			keepB.value = 'typed';
+			r.click('[data-testid="btn"]');
+			expect(r.findAll('[data-testid="inner"]')).toHaveLength(2);
+			expect(r.find('[data-testid="li-a"]')).toBe(liA);
+			expect(r.find('[data-testid="keep-b"]')).toBe(keepB);
+			expect(keepB.value).toBe('typed');
 		} finally {
 			r.unmount();
 		}

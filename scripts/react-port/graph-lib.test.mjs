@@ -1,4 +1,15 @@
 import assert from 'node:assert/strict';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, test } from 'node:test';
 import {
 	buildCapabilityInventory,
@@ -54,7 +65,156 @@ function fixtureInventory() {
 	});
 }
 
+function repositoryFixture(t) {
+	const temporary = mkdtempSync(path.join(tmpdir(), 'capability-confinement-'));
+	t.after(() => rmSync(temporary, { recursive: true, force: true }));
+	const root = path.join(temporary, 'checkout');
+	const write = (relativePath, content) => {
+		const file = path.join(root, relativePath);
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(file, content);
+	};
+	write('packages/octane/src/index.ts', 'export const fixture = true;');
+	write('docs/differences-from-react.md', 'Fixture runtime differences');
+	write(
+		'packages/octane-mcp-server/src/bridge.js',
+		`export const KNOWN_BINDINGS = {};
+export const KNOWN_NATIVE_BINDINGS = new Set([]);
+export const KNOWN_VANILLA_CORES = {};
+export const REACT_API_MAP = {};`,
+	);
+	for (const name of ['fixture', 'healthy']) {
+		write(
+			`packages/${name}/package.json`,
+			JSON.stringify({ name: `@octanejs/${name}`, scripts: { test: 'node --test' } }),
+		);
+		write(`packages/${name}/status.json`, JSON.stringify({ verified: 'partial' }));
+	}
+	return { root, temporary, write };
+}
+
 describe('repository capability inventory', () => {
+	test('isolates unsafe status metadata without disclosing outside file contents', (t) => {
+		const { root, temporary } = repositoryFixture(t);
+		const outside = path.join(temporary, 'canary.json');
+		writeFileSync(outside, JSON.stringify({ marker: 'HARMLESS_OUTSIDE_CANARY' }));
+		const statusPath = path.join(root, 'packages/fixture/status.json');
+		rmSync(statusPath);
+		symlinkSync(outside, statusPath);
+		const inventory = readRepositoryCapabilityInventory(root);
+		const binding = inventory.bindings['@octanejs/fixture'];
+		assert.equal(binding.status, null);
+		assert.equal(binding.metadataErrors[0].code, 'invalid-status');
+		assert.match(binding.metadataErrors[0].message, /status\.json.*(?:escape|outside)/i);
+		assert.doesNotMatch(JSON.stringify(inventory), /HARMLESS_OUTSIDE_CANARY/);
+		assert.deepEqual(inventory.bindings['@octanejs/healthy'].status, { verified: 'partial' });
+	});
+
+	test('malformed status diagnostics contain the path without JSON content excerpts', (t) => {
+		const { root, write } = repositoryFixture(t);
+		write('packages/fixture/status.json', 'HARMLESS_STATUS_CANARY');
+		const inventory = readRepositoryCapabilityInventory(root);
+		const binding = inventory.bindings['@octanejs/fixture'];
+		assert.equal(binding.status, null);
+		assert.equal(binding.metadataErrors[0].code, 'invalid-status');
+		assert.match(binding.metadataErrors[0].message, /packages\/fixture\/status\.json/);
+		assert.doesNotMatch(JSON.stringify(inventory), /HARMLESS|STATUS_CANARY/);
+		assert.equal(inventory.bindings['@octanejs/healthy'].metadataErrors, undefined);
+	});
+
+	for (const relativePath of [
+		'packages/octane-mcp-server/src/bridge.js',
+		'packages/octane-mcp-server/src',
+		'packages/octane/src/index.ts',
+		'docs/differences-from-react.md',
+		'docs',
+		'packages',
+	]) {
+		test(`rejects outward links at ${relativePath} before inventory parsing or hashing`, (t) => {
+			const { root, temporary } = repositoryFixture(t);
+			const target = path.join(root, relativePath);
+			const outside = path.join(temporary, 'outside');
+			// Moving the valid fixture preserves the content: only its confinement changes.
+			renameSync(target, outside);
+			symlinkSync(outside, target);
+			assert.throws(() => readRepositoryCapabilityInventory(root), /(?:escape|outside)/i);
+		});
+	}
+
+	test('counts only confined regular files as observable test evidence', (t) => {
+		const { root, temporary, write } = repositoryFixture(t);
+		const outside = path.join(temporary, 'outside');
+		mkdirSync(outside);
+		writeFileSync(path.join(outside, 'fixture.test.js'), 'throw new Error("must not run");');
+		symlinkSync(outside, path.join(root, 'packages/fixture/tests'), 'dir');
+		symlinkSync(
+			path.join(outside, 'fixture.test.js'),
+			path.join(root, 'packages/fixture/outside.test.js'),
+		);
+		assert.equal(
+			readRepositoryCapabilityInventory(root).bindings['@octanejs/fixture'].tested,
+			false,
+		);
+		write('packages/fixture/inside.test.js', 'throw new Error("must not run");');
+		assert.equal(
+			readRepositoryCapabilityInventory(root).bindings['@octanejs/fixture'].tested,
+			true,
+		);
+	});
+
+	test('reads audited registrations without executing source and retains broken metadata entries', (t) => {
+		const root = mkdtempSync(path.join(tmpdir(), 'capability-inventory-'));
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		const write = (relativePath, content) => {
+			const file = path.join(root, relativePath);
+			mkdirSync(path.dirname(file), { recursive: true });
+			writeFileSync(file, content);
+		};
+		write('packages/octane/src/index.ts', 'export const fixture = true;');
+		write('docs/differences-from-react.md', 'Fixture runtime differences');
+		const marker = path.join(root, 'source-executed');
+		const bridge = `
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, 'must not run');
+export const KNOWN_BINDINGS = { 'react-fixture': '@octanejs/fixture' };
+export const KNOWN_NATIVE_BINDINGS = new Set(['@octanejs/missing']);
+export const KNOWN_VANILLA_CORES = { 'react-fixture': 'fixture-core', unsupported: null };
+export const REACT_API_MAP = { useFixture: { status: 'same', note: 'audited source' } };
+`;
+		write('packages/octane-mcp-server/src/bridge.js', bridge);
+		for (const name of ['fixture', 'missing', 'malformed']) {
+			write(`packages/${name}/package.json`, JSON.stringify({ name: `@octanejs/${name}` }));
+		}
+		write('packages/fixture/status.json', JSON.stringify({ verified: 'partial' }));
+		write('packages/malformed/status.json', '{');
+		const inventory = readRepositoryCapabilityInventory(root);
+		assert.deepEqual(Object.keys(inventory.bindings), [
+			'@octanejs/fixture',
+			'@octanejs/malformed',
+			'@octanejs/missing',
+		]);
+		assert.deepEqual(inventory.sourceBindings, { 'react-fixture': '@octanejs/fixture' });
+		assert.deepEqual(inventory.nativeBindings, ['@octanejs/missing']);
+		assert.deepEqual(inventory.vanillaCores, {
+			'react-fixture': 'fixture-core',
+			unsupported: null,
+		});
+		assert.equal(inventory.reactApis.useFixture.note, 'audited source');
+		assert.equal(inventory.bindings['@octanejs/fixture'].metadataErrors, undefined);
+		assert.equal(inventory.bindings['@octanejs/missing'].metadataErrors[0].code, 'missing-status');
+		assert.equal(
+			inventory.bindings['@octanejs/malformed'].metadataErrors[0].code,
+			'invalid-status',
+		);
+		assert.equal(existsSync(marker), false);
+		write(
+			'packages/octane-mcp-server/src/bridge.js',
+			bridge.replace("'fixture-core'", 'getCore()'),
+		);
+		assert.throws(() => readRepositoryCapabilityInventory(root), /static.*KNOWN_VANILLA_CORES/i);
+		assert.equal(existsSync(marker), false);
+	});
+
 	test('reads live bindings, vanilla cores, React API facts, and stable fingerprints', () => {
 		const inventory = readRepositoryCapabilityInventory();
 		assert.equal(inventory.schemaVersion, 1);
@@ -268,6 +428,40 @@ describe('union prerequisite graph', () => {
 		assert.equal(graph.nodes['pkg:react-widget'].action, 'adopt-binding');
 	});
 
+	test('honors explicit provenance-matched adoption for a known source binding', () => {
+		const inventory = fixtureInventory();
+		Object.assign(inventory.bindings['@octanejs/partial'].status.upstream, {
+			commit: 'a'.repeat(40),
+			license: 'MIT',
+		});
+		const graph = planPortGraph({
+			targets: [licensedTarget('react-partial', '1.0.0')],
+			inventory,
+			adoptedBindings: ['react-partial'],
+		});
+		assert.equal(graph.nodes['pkg:react-partial'].action, 'adopt-binding');
+		assert.equal(graph.nodes['pkg:react-partial'].state, 'ready');
+	});
+
+	test('does not treat a scope audit date as complete verification when provenance is explicitly unverified', () => {
+		const inventory = fixtureInventory();
+		const status = inventory.bindings['@octanejs/covered'].status;
+		Object.assign(status.upstream, { commit: 'a'.repeat(40), license: 'MIT' });
+		status.provenance = { verification: 'recorded-unverified' };
+		const options = {
+			targets: [licensedTarget('react-covered', '2.4.0')],
+			inventory,
+			adoptedBindings: ['react-covered'],
+		};
+		const partial = planPortGraph(options).nodes['pkg:react-covered'];
+		assert.equal(partial.action, 'adopt-binding');
+		assert.equal(partial.state, 'ready');
+		status.provenance.verification = 'verified';
+		const complete = planPortGraph(options).nodes['pkg:react-covered'];
+		assert.equal(complete.action, 'reuse-binding');
+		assert.equal(complete.state, 'verified');
+	});
+
 	test('does not adopt a binding whose recorded provenance does not match', () => {
 		const inventory = fixtureInventory();
 		inventory.bindings['@octanejs/widget'] = {
@@ -377,6 +571,49 @@ describe('union prerequisite graph', () => {
 		assert.equal(graph.nodes['pkg:react-covered'].action, 'extend-binding');
 		assert.equal(graph.nodes['pkg:react-covered'].state, 'blocked');
 		assert.match(graph.nodes['pkg:react-covered'].blockers.join('\n'), /required subpath/i);
+	});
+
+	test('prefers demonstrated vanilla imports even when an Octane wrapper exists', () => {
+		for (const specifier of ['react-covered', 'react-covered/advanced']) {
+			const target = licensedTarget('consumer', '1.0.0', { 'react-covered': '^2.0.0' });
+			target.sourceAnalysis = {
+				verdict: 'bridgeable',
+				filesScanned: 1,
+				truncated: false,
+				hazards: [],
+				apis: [],
+				imports: [specifier],
+			};
+			const graph = planPortGraph({
+				targets: [target],
+				inventory: fixtureInventory(),
+				dependencyClassifications: { 'react-covered': 'framework-neutral' },
+			});
+			assert.equal(graph.nodes['pkg:react-covered'].action, 'reuse-package');
+			assert.equal(graph.nodes['pkg:react-covered'].state, 'verified');
+			assert.equal(graph.nodes['pkg:consumer'].state, 'ready');
+		}
+	});
+
+	test('current React implementation evidence prevents direct vanilla reuse', () => {
+		for (const verdict of ['bridgeable', 'bridgeable-with-rewrites']) {
+			const prerequisite = licensedTarget('react-covered', '2.4.0');
+			prerequisite.requested = false;
+			prerequisite.sourceAnalysis = {
+				verdict,
+				filesScanned: 1,
+				truncated: false,
+				hazards: [],
+				apis: [{ name: 'useState', status: 'same' }],
+				imports: ['react'],
+			};
+			const graph = planPortGraph({
+				targets: [licensedTarget('consumer', '1.0.0', { 'react-covered': '^2.0.0' }), prerequisite],
+				inventory: fixtureInventory(),
+				dependencyClassifications: { 'react-covered': 'framework-neutral' },
+			});
+			assert.equal(graph.nodes['pkg:react-covered'].action, 'reuse-binding');
+		}
 	});
 
 	test('deduplicates a shared prerequisite and isolates an unrelated blocked branch', () => {
@@ -571,6 +808,7 @@ describe('union prerequisite graph', () => {
 				licensedTarget('react-widget', '1.0.0'),
 				licensedTarget('@acme/react-tools', '1.0.0'),
 				licensedTarget('preact-widget', '1.0.0'),
+				licensedTarget('react-is', '19.2.7'),
 			],
 			inventory: fixtureInventory(),
 		});
@@ -580,6 +818,8 @@ describe('union prerequisite graph', () => {
 		assert.equal(graph.nodes['pkg:@acme/react-tools'].binding, '@octanejs/acme-tools');
 		assert.equal(graph.nodes['pkg:@acme/react-tools'].bindingDirectory, 'packages/acme-tools');
 		assert.equal(graph.nodes['pkg:preact-widget'].binding, '@octanejs/preact-widget');
+		assert.equal(graph.nodes['pkg:react-is'].binding, '@octanejs/octane-is');
+		assert.equal(graph.nodes['pkg:react-is'].bindingDirectory, 'packages/octane-is');
 	});
 
 	test('blocks derived binding names that collide with another target or workspace package', () => {

@@ -6,7 +6,6 @@
 // instance of this chain must survive its first post-hydration update without
 // remounting (state, effects, and DOM identity preserved).
 import {
-	HYDRATION_RANGE_BOUNDARY,
 	createContext,
 	createElement,
 	Suspense,
@@ -14,6 +13,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from 'octane';
+import { HYDRATION_RANGE_BOUNDARY } from 'octane/internal/client';
 import type { OctaneNode } from 'octane';
 
 export interface ResetStore {
@@ -21,12 +21,10 @@ export interface ResetStore {
 	get: () => number;
 }
 
-const matchContext = createContext<string | undefined>(undefined);
+const MatchContext = createContext<string | undefined>(undefined);
 
 function SafeFragment(props: any) @{
-	<>
-		{props.children}
-	</>
+	<>{props.children}</>
 }
 
 function CatchBoundary(props: {
@@ -35,26 +33,17 @@ function CatchBoundary(props: {
 	onCatch?: (error: Error) => void;
 }) @{
 	@try {
-		<>
-			{props.children}
-		</>
+		<>{props.children}</>
 	} @catch (error: unknown) {
 		<div class="match-error">{String(error)}</div>
 	}
 }
 
-function CatchNotFound(props: {
-	fallback: (error: Error) => OctaneNode;
-	children: OctaneNode;
-}) @{
+function CatchNotFound(props: { fallback: (error: Error) => OctaneNode; children: OctaneNode }) @{
 	@try {
-		<>
-			{props.children}
-		</>
+		<>{props.children}</>
 	} @catch (error: unknown) {
-		<>
-			{props.fallback(error as Error)}
-		</>
+		<>{props.fallback(error as Error)}</>
 	}
 }
 
@@ -64,7 +53,9 @@ function MatchInner(props: { log: string[] }) @{
 		props.log.push('mount:inner');
 		return () => props.log.push('unmount:inner');
 	}, []);
-	<button class="inner-button" onClick={() => setCount(count + 1)}>{'inner:' + count}</button>
+	<button class="inner-button" onClick={() => setCount(count + 1)}>
+		{'inner:' + count}
+	</button>
 }
 
 export function MatchShape(props: {
@@ -87,7 +78,7 @@ export function MatchShape(props: {
 	const ShellComponent = SafeFragment;
 
 	<ShellComponent>
-		<matchContext.Provider value="match-id">
+		<MatchContext value="match-id">
 			<SuspenseWrap fallback={null}>
 				<CatchWrap getResetKey={() => resetKey} onCatch={() => undefined}>
 					<NotFoundWrap
@@ -103,7 +94,7 @@ export function MatchShape(props: {
 					</NotFoundWrap>
 				</CatchWrap>
 			</SuspenseWrap>
-		</matchContext.Provider>
+		</MatchContext>
 	</ShellComponent>
 }
 
@@ -165,7 +156,7 @@ function StartMatch(props: StartShapeProps) @{
 	const ShellComponent = RootShell;
 
 	<ShellComponent isServer={props.isServer}>
-		<matchContext.Provider value="match-id">
+		<MatchContext value="match-id">
 			<SuspenseWrap fallback={null}>
 				<CatchWrap getResetKey={() => resetKey} onCatch={() => undefined}>
 					<NotFoundWrap
@@ -181,7 +172,7 @@ function StartMatch(props: StartShapeProps) @{
 					</NotFoundWrap>
 				</CatchWrap>
 			</SuspenseWrap>
-		</matchContext.Provider>
+		</MatchContext>
 	</ShellComponent>
 }
 
@@ -195,13 +186,13 @@ function StartMatchesInner(props: StartShapeProps) @{
 	);
 	const CatchWrap = CatchBoundary;
 
-	<matchContext.Provider value="root-match-id">
+	<MatchContext value="root-match-id">
 		<CatchWrap getResetKey={() => resetKey} onCatch={() => undefined}>
 			@if (true) {
 				<StartMatch {...props} />
 			}
 		</CatchWrap>
-	</matchContext.Provider>
+	</MatchContext>
 }
 
 // Matches analog: InnerWrap passthrough + the always-present root Suspense.

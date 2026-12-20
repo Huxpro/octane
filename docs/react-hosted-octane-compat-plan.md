@@ -1,5 +1,12 @@
 # React-hosted Octane compatibility plan
 
+Scope note (2026-08-28): this document preserves the design and phase history for
+React hosting Octane through `OctaneCompat`. `octane/react` also exports
+`ReactCompat` for React components inside Octane. For current usage in both
+directions, see the [React compatibility guide](https://octanejs.dev/docs/react-compat)
+and the [ReactCompat contract](./react-compat.md). The historical goals and
+evidence below remain specific to `OctaneCompat`.
+
 Status: **Phases 0–4 landed (client + SSR/hydration)** (2026-07-17). Phase 0's committed evidence lives
 in `packages/octane/tests/react-hosted/`, `packages/octane/typetests/`
 (react-hosted-jsx.test-d.tsx), and `benchmarks/react-hosted-islands/`; measured
@@ -195,10 +202,11 @@ Development validation should reject a host-element child, Fragment, multiple
 children, or an unbranded ordinary React component before Octane attempts to invoke
 it.
 
-The host element is a real ownership boundary. The prototype may use a
-`<div data-octane-compat>`; its final tag and layout behavior remain an explicit
-decision because a `div`, custom element, and `display: contents` each have layout
-or accessibility tradeoffs. This decision must not change the component call site.
+The host element is a real ownership boundary. It is a
+`<div data-octane-compat>` styled `display: contents`, like the ReactCompat host,
+so it adds no layout box and the island's root element takes part in the
+parent's flex or grid layout (#2305). A different tag or layout would still have
+layout or accessibility tradeoffs, and must not change the component call site.
 
 ## 4. Architecture and invariants
 
@@ -245,7 +253,7 @@ interface RendererRegionOwnerBridge {
 	readContext<T>(context: Context<T>): T;
 	routeError(error: unknown): boolean;
 	routeSuspense(thenable: PromiseLike<unknown>): boolean;
-	registerDispose(dispose: () => void): () => void;
+	registerDispose(dispose: () => void, root: Block): () => void;
 }
 ```
 
@@ -313,32 +321,22 @@ Lifecycle rules:
    render must not mutate a running Octane tree.
 6. Preserve the Octane root when React temporarily hides a suspended primary tree
    and tears down layout effects.
-7. Dispose on a real unmount. React StrictMode's development setup/cleanup probe
-   requires idempotent setup and a cancelable deferred final-dispose check rather
-   than blindly destroying the root in every layout cleanup. The same deferred
-   check is the hide/probe/unmount discriminator: React's deletion removes the
-   host from the document within the same commit, while StrictMode probes and
-   Suspense hiding leave it connected (hidden content keeps its DOM under
-   `display: none`). A post-commit connectivity check on the host — canceled by
-   a new attachment generation — separates all three without a private signal.
-   **Phase 0 proved this against React 19.2 with one hard constraint on the
-   check's TRIGGER**: hiding Suspense content destroys layout effects AND
-   detaches refs, but leaves PASSIVE effects connected; deleting an
-   already-hidden tree then fires only the passive cleanup. The check must
-   therefore be scheduled from BOTH the host ref detach (prompt visible
-   deletion + hide detection) and the wrapper's passive cleanup
-   (deletion-while-hidden) — a layout-cleanup-only or ref-only trigger leaks
-   the hosted root when React deletes a hidden island
-   (`tests/react-hosted/lifecycle-discriminator.test.ts`). The external
-   DOM-removal reconciliation also holds: with the host externally removed,
-   React gives no signal, a later commit republishes into the detached host
-   without faulting, and Octane's safe-cleanup guarantee covers the eventual
-   teardown.
+7. Dispose on a real unmount. React insertion effects stay registered through
+   Suspense and Activity hides and the StrictMode development probe. Their
+   cleanup schedules disposal after the React commit. A new insertion-effect
+   setup cancels the pending disposal. Ref detach preserves the root and host
+   for retries, and the reveal's layout effect republishes the island.
+   These signals also work in React containers outside the document.
+   Insertion cleanup marks the registered roots inactive immediately so an
+   in-progress passive drain skips their remaining effects. Deferred teardown
+   can still run the cleanup returned by the effect that deleted its host.
+   The Phase 0 spike instead used a connectivity check after ref detach and
+   passive cleanup (`tests/react-hosted/lifecycle-discriminator.test.ts`).
 8. Keep the bridge active until Octane teardown finishes. During actual React
    deletion, an Octane cleanup error cannot be surfaced by scheduling state on the
    deleting controller; `routeError()` should decline it so the throw re-enters
    the disposal frame synchronously. **Phase 0 refinement:** because rule 7's
-   discriminator defers disposal past React's commit, that frame is a
+   cleanup defers disposal past React's commit, that frame is a
    post-commit microtask, NOT React's commit-error path — the fault can no
    longer reach React's own error handling. The decline behavior is proven
    (the fault is not swallowed and the dead wrapper is never scheduled), but a
@@ -545,10 +543,13 @@ provider value even when the change landed mid-episode
 publish is also needed (so a new value can stop the suspension itself) remains
 open question 16.
 
-Every relay/retry callback carries the controller generation and pending-episode
-token. A settlement from a superseded attempt or unmounted island must become a
-no-op. If the current root was disposed after an initial routed suspension, retry
-creates and rebinds a fresh hosted root before acknowledging readiness.
+Each retry checks the current pending episode and insertion-effect lifetime.
+Insertion cleanup closes the lifetime synchronously, before deferred disposal,
+so a queued settlement cannot restart a deleted island. A layout effect can
+delete the island during the retry itself, so check the lifetime again before
+draining passive effects. If the current root was disposed after an initial
+routed suspension, retry creates and rebinds a fresh hosted root before
+acknowledging readiness.
 
 The post-commit resolution rule comes from Ripple's former compat implementation:
 it resolved React's wakeable in a post-block-flush callback, after Ripple had
@@ -1416,10 +1417,33 @@ not `O(islands × global event types)`.
     claimed by React (`tests/react-hosted/child-validation.test.ts`); nested
     React-authored children remain rejected.
 13. Exact Offscreen hide/reveal behavior for Octane effects, refs, events, and
-    measurements. *Phase 0 evidence:* the hosted root, DOM, state, and events
-    survive hide/reveal untouched, but Octane's own effects/refs are NOT
-    disconnected while hidden — whether an explicit disconnect/reconnect
-    (Activity reuse) is required is still open.
+    measurements. *Answered for Activity (#2692):* the hosted root renders the
+    island inside Octane's own `<Activity>`. React runs the wrapper's passive
+    cleanup on an Activity hide but not on a Suspense hide; a microtask check
+    that the StrictMode probe's layout re-setup cancels and deletion's insertion
+    cleanup retires then hides the hosted Activity. Its layout and passive
+    effects, refs, and `useSyncExternalStore` subscriptions disconnect while
+    state and DOM survive, and the reveal's layout commit reconnects them.
+    *Answered for Suspense (#2973):* the wrapper's layout cleanup requests a
+    private Suspense-hidden Activity mode, which disconnects layout effects and
+    refs but keeps connected passive effects and store subscriptions, as React
+    does. A passive cleanup upgrades the request to a full Activity hide. A
+    hide caused by the island's own relay is skipped, because its retry commits
+    Octane before React reveals (§7).
+    *Answered for hidden context updates (#2738):* React suppresses the
+    wrapper's layout publish while hidden but still commits insertion effects,
+    so a wrapper insertion effect applies changed props and context to a settled
+    hidden island and flushes it with the hosted Activity still hidden. Only
+    Octane insertion effects run; notifications raised by that flush are
+    deferred to a microtask because React forbids insertion-effect updates.
+    A child identity change while hidden replaces the island the same way. When
+    a change is committed together with the hide, the hide microtask first
+    disconnects the current child and then applies the change, so a replaced
+    child's layout cleanup runs before its insertion cleanup, as in React.
+    Behind a Suspense fallback, React discards an update that suspends again,
+    so no wrapper insertion effect commits; the island keeps its previous value
+    until the boundary reveals, including for an update batched with the
+    suspension.
 14. Translation or rejection policy for Octane head resources in hosted SSR,
     including CSP.
 15. ~~Whether React retains a newly discovered context dependency in an

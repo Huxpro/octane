@@ -2,13 +2,24 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import {
+	is,
+	isReparsed,
+	parseSourceFile,
+	ScriptKind,
+	SyntaxKind,
+} from '../octane-tsc/native-syntax.mjs';
 import {
 	APPROVED_LICENSE_IDENTIFIERS,
 	fingerprint,
 	isRecognizableMitText,
 } from './preflight-lib.mjs';
 import { hasObservablePackageTests } from './package-tests-lib.mjs';
+import { octanePeerRangeFor } from '../workspace-packages.mjs';
+import {
+	assertBindingSurfacePolicy,
+	requiresUpstreamEvidence,
+} from '../binding-surface-policy.mjs';
 
 const EVIDENCE_STATUSES = new Set(['required', 'passed', 'failed', 'blocked', 'inapplicable']);
 const CROSSWALK_CLASSIFICATIONS = new Set([
@@ -133,8 +144,26 @@ function normalizeCategories(categories) {
 	return normalizedCategories;
 }
 
-function gateDefinitions(categories) {
-	return [...COMMON_GATES, ...categories.flatMap((category) => CATEGORY_GATES[category])];
+function gateDefinitions(categories, surfacePolicy) {
+	let definitions = [
+		...COMMON_GATES,
+		...categories.flatMap((category) => CATEGORY_GATES[category]),
+	];
+	if (surfacePolicy) {
+		if (
+			!/^[a-f0-9]{64}$/.test(surfacePolicy.fingerprint) ||
+			typeof surfacePolicy.requiresCopiedEvidence !== 'boolean' ||
+			typeof surfacePolicy.requiresLifecycleEvidence !== 'boolean'
+		)
+			throw new Error('Invalid evidence surface policy');
+		if (!surfacePolicy.requiresCopiedEvidence)
+			definitions = definitions.filter(
+				([id]) =>
+					!['upstream-crosswalk', 'upstream-types-pristine', 'upstream-types-adapted'].includes(id),
+			);
+		if (surfacePolicy.requiresLifecycleEvidence) definitions.push(...CATEGORY_GATES['hooks-store']);
+	}
+	return [...new Map(definitions.map((definition) => [definition[0], definition])).values()];
 }
 
 export function isCurrentEvidenceMatrix(matrix) {
@@ -149,7 +178,7 @@ export function isCurrentEvidenceMatrix(matrix) {
 	}
 	let definitions;
 	try {
-		definitions = gateDefinitions(normalizeCategories(matrix.categories));
+		definitions = gateDefinitions(normalizeCategories(matrix.categories), matrix.surfacePolicy);
 	} catch {
 		return false;
 	}
@@ -197,12 +226,22 @@ export function isCompleteEvidenceMatrix(matrix) {
 	);
 }
 
-export function createEvidenceMatrix({ categories, preflightArtifact }) {
+export function createEvidenceMatrix({ categories, preflightArtifact, surfacePolicy }) {
 	if (typeof preflightArtifact !== 'string' || !preflightArtifact) {
 		throw new Error('The preflight manifest/report artifact is required');
 	}
 	const normalizedCategories = normalizeCategories(categories);
-	const definitions = gateDefinitions(normalizedCategories);
+	if (surfacePolicy && !surfacePolicy.valid)
+		throw new Error('Invalid binding surface policy cannot relax evidence');
+	const selectedPolicy =
+		surfacePolicy?.mode === 'declared'
+			? {
+					fingerprint: surfacePolicy.fingerprint,
+					requiresCopiedEvidence: surfacePolicy.requiresCopiedEvidence,
+					requiresLifecycleEvidence: surfacePolicy.requiresLifecycleEvidence,
+				}
+			: undefined;
+	const definitions = gateDefinitions(normalizedCategories, selectedPolicy);
 	const gates = Object.fromEntries(definitions.map(gateRecord));
 	gates['identity-license'] = {
 		...gates['identity-license'],
@@ -213,8 +252,23 @@ export function createEvidenceMatrix({ categories, preflightArtifact }) {
 	return {
 		schemaVersion: EVIDENCE_MATRIX_SCHEMA_VERSION,
 		categories: normalizedCategories,
+		...(selectedPolicy ? { surfacePolicy: selectedPolicy } : {}),
 		gates,
 	};
+}
+
+/** Explicit migration retains immutable identity and invalidates affected verification passes. */
+export function migrateEvidenceMatrix(matrix, surfacePolicy) {
+	assertCurrentEvidenceMatrix(matrix);
+	if (!surfacePolicy.valid || surfacePolicy.mode !== 'declared')
+		throw new Error('Migration requires a valid declared binding surface policy');
+	const migrated = createEvidenceMatrix({
+		categories: matrix.categories,
+		preflightArtifact: matrix.gates['identity-license'].artifact ?? 'preflight-required',
+		surfacePolicy,
+	});
+	migrated.gates['identity-license'] = structuredClone(matrix.gates['identity-license']);
+	return migrated;
 }
 
 export function recordEvidence(matrix, gateId, evidence) {
@@ -243,7 +297,10 @@ export function recordEvidence(matrix, gateId, evidence) {
 		if (!gate.allowInapplicable) throw new Error(`Evidence gate ${gateId} cannot be inapplicable`);
 		if (!evidence.reason) throw new Error(`Inapplicable evidence gate ${gateId} requires a reason`);
 	}
-	matrix.gates[gateId] = { ...gate, ...structuredClone(evidence), id: gateId };
+	// A new terminal result supersedes the old blocker. Keep its reason only
+	// when the new evidence supplies one, so reports cannot request a resolved repair.
+	const { reason: previousReason, repair: previousRepair, ...definition } = gate;
+	matrix.gates[gateId] = { ...definition, ...structuredClone(evidence), id: gateId };
 	return matrix.gates[gateId];
 }
 
@@ -467,6 +524,7 @@ export function inspectBindingPackage(
 		identity,
 		expectedLicenseHashes = [],
 		expectedNoticeHashes = [],
+		sourceLedger,
 	},
 ) {
 	const issues = [];
@@ -477,19 +535,28 @@ export function inspectBindingPackage(
 	}
 	const manifest = readJson(path.join(packageDirectory, 'package.json'), issues, 'package.json');
 	const status = readJson(path.join(packageDirectory, 'status.json'), issues, 'status.json');
+	let copiedEvidence = true;
+	try {
+		copiedEvidence = requiresUpstreamEvidence(
+			assertBindingSurfacePolicy(packageDirectory, { sourceLedger }),
+			identity.packageName,
+		);
+	} catch (error) {
+		issues.push(error.message);
+	}
 	const licenseArtifacts = attributionArtifacts(packageDirectory, LICENSE_ARTIFACT_PATTERN);
 	const noticeArtifacts = attributionArtifacts(packageDirectory, NOTICE_ARTIFACT_PATTERN);
-	if (expectedLicenseHashes.length === 0) {
+	if (copiedEvidence && expectedLicenseHashes.length === 0) {
 		issues.push('Preflight license evidence has no content hashes');
 	}
-	for (const expectedHash of new Set(expectedLicenseHashes)) {
+	for (const expectedHash of new Set(copiedEvidence ? expectedLicenseHashes : [])) {
 		if (!licenseArtifacts.some((artifact) => artifact.sha256 === expectedHash)) {
 			issues.push(
 				`No packaged LICENSE artifact retains exact upstream bytes for hash ${expectedHash}`,
 			);
 		}
 	}
-	for (const expectedHash of new Set(expectedNoticeHashes)) {
+	for (const expectedHash of new Set(copiedEvidence ? expectedNoticeHashes : [])) {
 		if (!noticeArtifacts.some((artifact) => artifact.sha256 === expectedHash)) {
 			issues.push(
 				`No packaged NOTICE artifact retains exact upstream bytes for hash ${expectedHash}`,
@@ -521,8 +588,15 @@ export function inspectBindingPackage(
 				}
 			}
 		}
-		if (manifest.peerDependencies?.octane !== 'workspace:*')
-			issues.push('octane peer must be workspace:*');
+		// Inspect the target workspace's release, not the checkout running this audit.
+		const coreManifestPath = path.resolve(packageDirectory, '../octane/package.json');
+		const coreManifest = existsSync(coreManifestPath)
+			? readJson(coreManifestPath, issues, 'octane/package.json')
+			: undefined;
+		const expectedOctanePeerRange = octanePeerRangeFor(manifest.name, coreManifest?.version);
+		if (manifest.peerDependencies?.octane !== expectedOctanePeerRange) {
+			issues.push(`octane peer must be ${expectedOctanePeerRange}`);
+		}
 		if (manifest.devDependencies?.octane !== 'workspace:*')
 			issues.push('octane dev dependency must be workspace:*');
 		if (typeof manifest.scripts?.test !== 'string')
@@ -554,7 +628,7 @@ export function inspectBindingPackage(
 			issues.push('status.json upstream identity does not match preflight');
 		}
 		if (!/^\d{4}-\d{2}-\d{2}$/.test(status.verified ?? '')) {
-			issues.push('status.json verified must be a YYYY-MM-DD completion date');
+			issues.push('status.json verified must be a YYYY-MM-DD scope audit date');
 		}
 		if (!status.surface) issues.push('status.json must describe the verified surface');
 	}
@@ -655,56 +729,63 @@ function normalizeReimplementationProof(proof) {
 const SHIPPED_SOURCE_EXTENSIONS = ['.ts', '.tsx', '.tsrx', '.js', '.jsx', '.mjs', '.cjs'];
 
 function staticModuleSpecifiers(filePath) {
-	const source = ts.createSourceFile(
+	const source = parseSourceFile(
 		filePath,
 		readFileSync(filePath, 'utf8'),
-		ts.ScriptTarget.Latest,
-		false,
-		/\.(?:tsx|tsrx|jsx)$/.test(filePath) ? ts.ScriptKind.TSX : undefined,
+		/\.(?:tsx|tsrx|jsx)$/.test(filePath) ? ScriptKind.TSX : undefined,
 	);
 	const specifiers = [];
 	function visit(node) {
+		// JSDoc that TypeScript 7 reparses into a JavaScript file (`@import`) is
+		// comment text, never a runtime import.
+		if (isReparsed(node)) return;
 		if (
-			ts.isImportDeclaration(node) &&
+			is.isImportDeclaration(node) &&
 			node.moduleSpecifier &&
-			ts.isStringLiteralLike(node.moduleSpecifier) &&
-			!node.importClause?.isTypeOnly
+			is.isStringLiteralLikeNode(node.moduleSpecifier)
 		) {
-			specifiers.push(node.moduleSpecifier.text);
+			specifiers.push({
+				specifier: node.moduleSpecifier.text,
+				typeOnly: node.importClause?.phaseModifier === SyntaxKind.TypeKeyword,
+			});
 		} else if (
-			ts.isExportDeclaration(node) &&
+			is.isExportDeclaration(node) &&
 			node.moduleSpecifier &&
-			ts.isStringLiteralLike(node.moduleSpecifier) &&
-			!node.isTypeOnly
+			is.isStringLiteralLikeNode(node.moduleSpecifier)
 		) {
-			specifiers.push(node.moduleSpecifier.text);
+			specifiers.push({ specifier: node.moduleSpecifier.text, typeOnly: node.isTypeOnly });
 		} else if (
-			ts.isImportEqualsDeclaration(node) &&
-			ts.isExternalModuleReference(node.moduleReference) &&
+			is.isImportEqualsDeclaration(node) &&
+			is.isExternalModuleReference(node.moduleReference) &&
 			node.moduleReference.expression &&
-			ts.isStringLiteralLike(node.moduleReference.expression) &&
-			!node.isTypeOnly
+			is.isStringLiteralLikeNode(node.moduleReference.expression)
 		) {
-			specifiers.push(node.moduleReference.expression.text);
+			specifiers.push({
+				specifier: node.moduleReference.expression.text,
+				typeOnly: node.isTypeOnly,
+			});
 		} else if (
-			ts.isCallExpression(node) &&
+			is.isCallExpression(node) &&
 			node.arguments.length === 1 &&
-			ts.isStringLiteralLike(node.arguments[0]) &&
-			(node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-				(ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+			is.isStringLiteralLikeNode(node.arguments[0]) &&
+			(node.expression.kind === SyntaxKind.ImportKeyword ||
+				(is.isIdentifier(node.expression) && node.expression.text === 'require'))
 		) {
-			specifiers.push(node.arguments[0].text);
+			specifiers.push({ specifier: node.arguments[0].text, typeOnly: false });
 		}
-		ts.forEachChild(node, visit);
+		node.forEachChild(visit);
 	}
 	visit(source);
 	return specifiers;
 }
 
-function resolveRelativeSource(fromFile, specifier) {
+function resolveRelativeSource(fromFile, specifier, typeOnly) {
 	const base = path.resolve(path.dirname(fromFile), specifier);
+	const sources = base.endsWith('.js')
+		? [base.slice(0, -3) + '.ts', base.slice(0, -3) + '.tsx']
+		: [];
 	const candidates = [
-		base,
+		...(typeOnly ? [...sources, base] : [base, ...sources]),
 		...SHIPPED_SOURCE_EXTENSIONS.map((extension) => `${base}${extension}`),
 		...SHIPPED_SOURCE_EXTENSIONS.map((extension) => path.join(base, `index${extension}`)),
 	];
@@ -713,8 +794,7 @@ function resolveRelativeSource(fromFile, specifier) {
 	);
 }
 
-function deriveShippedClosure(packageDirectory, sourceLedger) {
-	const issues = [];
+export function inspectShippedSources(packageDirectory) {
 	const resolvedPackageDirectory = realpathSync(packageDirectory);
 	const manifest = JSON.parse(
 		readFileSync(path.join(resolvedPackageDirectory, 'package.json'), 'utf8'),
@@ -726,32 +806,58 @@ function deriveShippedClosure(packageDirectory, sourceLedger) {
 	]);
 	const queue = collectExportTargets(manifest.exports ?? manifest.main ?? manifest.module ?? [])
 		.filter((target) => typeof target === 'string' && !/\.d\.[cm]?ts$/.test(target))
-		.map((target) => path.resolve(resolvedPackageDirectory, target));
-	const reachableFiles = new Set();
+		.map((target) => ({ filePath: path.resolve(resolvedPackageDirectory, target), runtime: true }));
+	const reachableFiles = new Map();
 	while (queue.length > 0) {
-		const filePath = queue.shift();
+		const { filePath, runtime } = queue.shift();
 		if (!existsSync(filePath) || !statSync(filePath).isFile()) continue;
 		const resolvedFile = realpathSync(filePath);
 		const relativeFile = path.relative(resolvedPackageDirectory, resolvedFile);
 		if (
 			relativeFile === '..' ||
 			relativeFile.startsWith(`..${path.sep}`) ||
-			path.isAbsolute(relativeFile) ||
-			reachableFiles.has(resolvedFile)
+			path.isAbsolute(relativeFile)
 		) {
 			continue;
 		}
-		reachableFiles.add(resolvedFile);
-		for (const specifier of staticModuleSpecifiers(resolvedFile)) {
-			if (specifier.startsWith('.') || specifier.startsWith('/')) {
-				const dependencyFile = resolveRelativeSource(resolvedFile, specifier);
-				if (dependencyFile) queue.push(dependencyFile);
-			} else {
+		const previous = reachableFiles.get(resolvedFile);
+		if (previous === true || previous === runtime) continue;
+		reachableFiles.set(resolvedFile, runtime);
+		for (const { specifier, typeOnly } of staticModuleSpecifiers(resolvedFile)) {
+			// Type-only files ship and need hashes, but their imports do not execute.
+			const executes = runtime && !typeOnly;
+			if (specifier.startsWith('#') && manifest.imports?.[specifier] !== undefined) {
+				// Package imports resolve from the package root. Audit all export
+				// conditions, including browser stubs and server prehydration scripts.
+				for (const target of collectExportTargets(manifest.imports[specifier])) {
+					if (target.startsWith('./')) {
+						queue.push({
+							filePath: path.resolve(resolvedPackageDirectory, target),
+							runtime: executes,
+						});
+					} else if (executes) runtimeDependencies.add(packageRoot(target));
+				}
+			} else if (specifier.startsWith('.') || specifier.startsWith('/')) {
+				const dependencyFile = resolveRelativeSource(resolvedFile, specifier, typeOnly);
+				if (dependencyFile) queue.push({ filePath: dependencyFile, runtime: executes });
+			} else if (executes) {
 				runtimeDependencies.add(packageRoot(specifier));
 			}
 		}
 	}
 
+	return {
+		runtimeDependencies: [...new Set([...runtimeDependencies].map(packageRoot))].sort(),
+		files: [...reachableFiles.keys()]
+			.map((file) => path.relative(resolvedPackageDirectory, file).split(path.sep).join('/'))
+			.sort(),
+	};
+}
+
+function deriveShippedClosure(packageDirectory, sourceLedger) {
+	const issues = [];
+	const resolvedPackageDirectory = realpathSync(packageDirectory);
+	const shipped = inspectShippedSources(resolvedPackageDirectory);
 	const ledger = Array.isArray(sourceLedger) ? sourceLedger : [];
 	const ledgerByPath = new Map();
 	for (const entry of ledger) {
@@ -770,11 +876,8 @@ function deriveShippedClosure(packageDirectory, sourceLedger) {
 		ledgerByPath.set(entry.path, entry);
 	}
 	const adaptedByPackage = new Map();
-	for (const filePath of [...reachableFiles].sort()) {
-		const relativePath = path
-			.relative(resolvedPackageDirectory, filePath)
-			.split(path.sep)
-			.join('/');
+	for (const relativePath of shipped.files) {
+		const filePath = path.join(resolvedPackageDirectory, relativePath);
 		const entry = ledgerByPath.get(relativePath);
 		if (!entry) {
 			issues.push(`Reachable shipped source ${relativePath} is missing from the source ledger.`);
@@ -795,7 +898,7 @@ function deriveShippedClosure(packageDirectory, sourceLedger) {
 	}
 	return {
 		issues,
-		runtimeDependencies: [...new Set([...runtimeDependencies].map(packageRoot))].sort(),
+		runtimeDependencies: shipped.runtimeDependencies,
 		adaptedSources: [...adaptedByPackage]
 			.map(([packageName, paths]) => ({ packageName, paths: paths.sort() }))
 			.sort((left, right) => left.packageName.localeCompare(right.packageName)),
@@ -879,6 +982,11 @@ export function auditShippedClosure({
 		try {
 			derivedClosure = deriveShippedClosure(packageDirectory, sourceLedger);
 			issues.push(...derivedClosure.issues);
+			const policy = assertBindingSurfacePolicy(packageDirectory, { sourceLedger });
+			if (policy.mode === 'declared')
+				for (const surface of policy.surfaces) {
+					if (surface.ownership !== 'copied') plannedDependencies.add(surface.dependency.package);
+				}
 		} catch (error) {
 			issues.push(
 				`Could not derive shipped closure: ${error instanceof Error ? error.message : String(error)}`,

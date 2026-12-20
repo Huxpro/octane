@@ -1,3 +1,5 @@
+import { type OctaneNode } from 'octane';
+
 export function NullishFormCascades(props) @{
 	<section id="nullish-form-cascades">
 		<input id="nullish-input" value="a" {...props.input} readOnly />
@@ -45,6 +47,12 @@ export function MutableFormSpreads(props) @{
 	</section>
 }
 
+export function SpreadTextareaChild(props: { rest: Record<string, unknown>; child: OctaneNode }) @{
+	<textarea id="spread-textarea-child" {...props.rest}>
+		{props.child}
+	</textarea>
+}
+
 export function FormSpreadEvaluationOrder(props) @{
 	<input
 		id="form-spread-evaluation"
@@ -61,7 +69,9 @@ export function HostApplicationOrder(props) @{
 }
 
 export function AliasApplicationOrder(props) @{
-	<label htmlFor={props.firstFor} id={props.id} for={props.finalFor}>label</label>
+	<label htmlFor={props.firstFor} id={props.id} for={props.finalFor}>
+		label
+	</label>
 }
 
 export function MutableHostCollision(props) @{
@@ -81,7 +91,9 @@ export function MutableHostCollision(props) @{
 export function DuplicateHostSources(props) @{
 	<section id="duplicate-host-sources">
 		<div id="duplicate-title" title={props.first} title={props.second} />
-		<label id="duplicate-alias" htmlFor={props.first} for={props.second}>label</label>
+		<label id="duplicate-alias" htmlFor={props.first} for={props.second}>
+			label
+		</label>
 		<input id="duplicate-value" value={props.first} value={props.second} readOnly />
 		<div
 			id="duplicate-danger"
@@ -96,7 +108,9 @@ export function PropChildrenSources(props) @{
 	<section id="prop-children-sources">
 		<div id="direct-prop-child" children={props.direct} />
 		<div id="spread-prop-child" {...props.first} {...props.second} />
-		<div id="nested-child-wins" {...props.nested}>nested</div>
+		<div id="nested-child-wins" {...props.nested}>
+			nested
+		</div>
 	</section>
 }
 
@@ -106,4 +120,18 @@ export function DangerToSpreadChild(props) @{
 
 export function DynamicVoidChild(props) @{
 	<input id="dynamic-void-child">{props.child}</input>
+}
+
+export function RepeatedAliasSources(props) @{
+	<label {...props.first} {...props.second} htmlFor={props.finalFor}>
+		label
+	</label>
+}
+
+export function StableSpreadSources(props) @{
+	<button {...props.source}>button</button>
+}
+
+export function CustomSpreadSources(props) @{
+	<octane-spread-resolution {...props.source} />
 }

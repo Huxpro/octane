@@ -1,12 +1,18 @@
-import { describe, it, expect } from 'vitest';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { compile } from 'octane/compiler';
 import * as ServerRT from 'octane/server';
-import { mount, act } from './_helpers';
-import { hydrateRoot, flushSync } from '../src/index.js';
+import { mount, act, type MountResult } from './_helpers';
+import { createElement, hydrateRoot, flushSync, type ComponentBody } from '../src/index.js';
 import {
 	App,
+	EscapedGuardedMemoApp,
+	GuardedAliasedMemoApp,
+	GuardedExportedMemoApp,
+	GuardedMemoApp,
+	GuardedOwnerMemoApp,
 	Mixed,
 	MixedFragment,
 	MixedInline,
@@ -17,9 +23,23 @@ import {
 	NestedOutputless,
 	Outputless,
 	OutputlessTerminal,
+	OptionalTransition,
+	ReturnedContent,
+	ReturnedOutputWithSibling,
+	UndefinedBranch,
+	type OptionalReturnProps,
+	GuardedInlineChild,
+	SetupTemplateCalls,
+	ValueReturnInlineChild,
 } from './_fixtures/non-jsx-return.tsrx';
+import {
+	OptionalTransition as TSXOptionalTransition,
+	ReturnGuard,
+	UndefinedBranch as TSXUndefinedBranch,
+} from './_fixtures/jsx-return-branches.js';
 
 const FIXTURE = join(process.cwd(), 'packages/octane/tests/_fixtures/non-jsx-return.tsrx');
+const TSX_FIXTURE = join(process.cwd(), 'packages/octane/tests/_fixtures/jsx-return-branches.tsx');
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => {
@@ -27,16 +47,41 @@ function deferred<T>() {
 	});
 	return { promise, resolve };
 }
-function serverModule(): Record<string, any> {
-	let { code } = compile(readFileSync(FIXTURE, 'utf8'), 'non-jsx-return.tsrx', { mode: 'server' });
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(ServerRT, {});
+function serverModule(fixture = FIXTURE): Record<string, any> {
+	return loadCompiledFixtureSource(readFileSync(fixture, 'utf8'), {
+		id: basename(fixture),
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
+
+it('preserves a directly rendered inline template across an early null return', () => {
+	const props = { shown: true };
+	const container = document.createElement('div');
+	container.innerHTML = ServerRT.renderToString(serverModule()['GuardedInlineChild'], props).html;
+	document.body.appendChild(container);
+	const button = container.querySelector('button')!;
+	expect(button.textContent).toBe('1');
+	const errors: unknown[] = [];
+	const root = hydrateRoot(container, GuardedInlineChild, props, {
+		onRecoverableError: (error) => errors.push(error),
+	});
+	try {
+		flushSync(() => {});
+		flushSync(() => root.render(GuardedInlineChild, props));
+		expect(container.querySelector('button')).toBe(button);
+		flushSync(() => button.click());
+		expect(button.textContent).toBe('2');
+		flushSync(() => root.render(GuardedInlineChild, { shown: false }));
+		expect(container.querySelector('button')).toBeNull();
+		flushSync(() => root.render(GuardedInlineChild, props));
+		expect(container.querySelector('button')?.textContent).toBe('2');
+		expect(errors).toEqual([]);
+	} finally {
+		root.unmount();
+		container.remove();
+	}
+});
 
 // A function used as a component (`<Foo/>`) may return a non-JSX value — a
 // primitive coerced to text, via an early return or the trailing return. The
@@ -143,6 +188,41 @@ describe('generic component return reconciliation', () => {
 		expect(r.findAll('.mixed-inline')).toHaveLength(1);
 		expect(r.find('.mixed-inline').textContent).toBe('againdetail');
 		r.unmount();
+	});
+
+	it('preserves a null return when the memoized component is called directly', () => {
+		const r = mount(EscapedGuardedMemoApp);
+		try {
+			expect(r.find('span').textContent).toBe('null');
+			expect(r.find('output').textContent).toBe('shown');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it.each([
+		['GuardedMemoApp', GuardedMemoApp],
+		['GuardedOwnerMemoApp', GuardedOwnerMemoApp],
+		['GuardedAliasedMemoApp', GuardedAliasedMemoApp],
+		['GuardedExportedMemoApp', GuardedExportedMemoApp],
+	] as const)('keeps %s across an early null return', (_name, CounterApp) => {
+		const r = mount(CounterApp, { shown: false });
+		try {
+			expect(r.container.querySelector('button')).toBeNull();
+			r.update(CounterApp, { shown: true });
+			const button = r.find('button');
+			expect(button.textContent).toBe('1');
+			r.click('button');
+			expect(button.textContent).toBe('2');
+			r.update(CounterApp, { shown: true });
+			expect(r.find('button')).toBe(button);
+			r.update(CounterApp, { shown: false });
+			expect(r.container.querySelector('button')).toBeNull();
+			r.update(CounterApp, { shown: true });
+			expect(r.find('button').textContent).toBe('2');
+		} finally {
+			r.unmount();
+		}
 	});
 
 	it('holds an early returned value while its trailing template suspends in a transition', async () => {
@@ -275,6 +355,379 @@ describe('generic component return reconciliation', () => {
 	});
 });
 
+const undefinedReturns = [
+	{
+		name: 'TSRX undefined ternary',
+		body: UndefinedBranch,
+		fixture: FIXTURE,
+		export: 'UndefinedBranch',
+	},
+	{
+		name: 'TSX undefined ternary',
+		body: TSXUndefinedBranch,
+		fixture: TSX_FIXTURE,
+		export: 'UndefinedBranch',
+	},
+	{
+		name: 'TSX optional ViewTransition',
+		body: TSXOptionalTransition,
+		fixture: TSX_FIXTURE,
+		export: 'OptionalTransition',
+	},
+];
+const clientUndefinedReturns = [
+	...undefinedReturns,
+	{ name: 'TSRX optional ViewTransition', body: OptionalTransition },
+];
+
+function optionalProps(
+	shown: boolean,
+	label: string,
+	log: OptionalReturnProps['log'],
+	onRef: OptionalReturnProps['onRef'],
+	empty?: OptionalReturnProps['empty'],
+): OptionalReturnProps {
+	return { shown, item: shown ? { title: label } : undefined, label, log, onRef, empty };
+}
+
+// A `() => @{ … }` whose body can return is a function that returns its output,
+// wherever it is written. Declared in setup, a host may call it while rendering
+// or from an event handler, as it may call the same function written inline as
+// the prop. Rendered directly as a child, it switches between its returned
+// values and its template.
+describe('a template function that can return', () => {
+	function expectCalls(r: MountResult) {
+		expect(r.find('p b').textContent).toBe('x');
+		r.click('button');
+		expect(r.find('output b').textContent).toBe('x');
+	}
+
+	it('is callable from setup at render time and from an event handler', () => {
+		const r = mount(SetupTemplateCalls, { text: 'x' });
+		try {
+			expectCalls(r);
+			r.update(SetupTemplateCalls, { text: '' });
+			expect(r.find('p').textContent).toBe('');
+			r.click('button');
+			expect(r.find('output').textContent).toBe('');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('is callable from setup in a Strong module', () => {
+		const strong = loadCompiledFixtureSource<{ App: ComponentBody }>(
+			`'use strong';
+import { useState, type OctaneNode } from 'octane';
+function RenderTimeHost(props: { render: (text: string) => OctaneNode }) @{
+	<p>{props.render('x')}</p>
+}
+function EventHost(props: { render: (text: string) => OctaneNode }) @{
+	const [called, setCalled] = useState<OctaneNode>(null);
+	<>
+		<button onClick={() => setCalled(props.render('x'))}>{'call'}</button>
+		<output>{called}</output>
+	</>
+}
+export function App() @{
+	const render = (value: string) => @{
+		if (!value) return null;
+		<b>{value as string}</b>
+	};
+	<main>
+		<RenderTimeHost render={render} />
+		<EventHost render={render} />
+	</main>
+}`,
+			{ id: 'strong-setup-template-calls.tsrx', mode: 'client' },
+		);
+		const r = mount(strong.App);
+		try {
+			expectCalls(r);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('server-renders the call and hydrates it', async () => {
+		const { html } = await ServerRT.renderToString(serverModule()['SetupTemplateCalls'], {
+			text: 'x',
+		});
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = html;
+		expect(container.querySelector('p b')?.textContent).toBe('x');
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			SetupTemplateCalls,
+			{ text: 'x' },
+			{
+				onRecoverableError: (error) => errors.push(error),
+			},
+		);
+		try {
+			flushSync(() => {});
+			expect(container.querySelector('p b')?.textContent).toBe('x');
+			flushSync(() => container.querySelector('button')!.click());
+			expect(container.querySelector('output b')?.textContent).toBe('x');
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+			container.remove();
+		}
+	});
+
+	it('switches a direct child between its returned values and its template', () => {
+		const r = mount(ValueReturnInlineChild, { mode: 'template' });
+		try {
+			r.click('button');
+			expect(r.find('main').textContent).toBe('2');
+			r.update(ValueReturnInlineChild, { mode: 'text' });
+			expect(r.find('main').textContent).toBe('plain');
+			r.update(ValueReturnInlineChild, { mode: 'none' });
+			expect(r.find('main').textContent).toBe('');
+			r.update(ValueReturnInlineChild, { mode: 'template' });
+			expect(r.find('main').textContent).toBe('2');
+		} finally {
+			r.unmount();
+		}
+	});
+});
+
+describe('undefined component output', () => {
+	it('preserves its committed child when a later sibling suspends before empty output commits', async () => {
+		const log: string[] = [];
+		const record = (entry: string) => log.push(entry);
+		const onRef = vi.fn<(node: HTMLButtonElement | null) => void>();
+		const props = (shown: boolean, label: string, read = () => 'ready') => ({
+			...optionalProps(shown, label, record, onRef),
+			read,
+		});
+		const gate = deferred<void>();
+		const r = mount(ReturnedOutputWithSibling as any, props(true, 'accepted'));
+		try {
+			await act(() => {});
+			const button = r.find('.returned-content');
+			await act(() => r.click('.returned-content'));
+			expect(button.textContent).toBe('accepted:1:1');
+
+			await act(() =>
+				r.update(
+					ReturnedOutputWithSibling as any,
+					props(false, 'discarded', () => {
+						throw gate.promise;
+					}),
+				),
+			);
+			expect(r.find('.returned-content')).toBe(button);
+			expect(r.find('.returned-sibling').textContent).toBe('ready');
+			expect(button.textContent).toBe('accepted:1:1');
+			expect(onRef).toHaveBeenLastCalledWith(button);
+			expect(log).toEqual(['mount']);
+			await act(() => r.click('.returned-content'));
+			expect(button.textContent).toBe('accepted:2:2');
+
+			await act(() =>
+				r.update(
+					ReturnedOutputWithSibling as any,
+					props(false, 'hidden', () => 'latest'),
+				),
+			);
+			expect(r.findAll('.returned-content')).toEqual([]);
+			expect(button.isConnected).toBe(false);
+			expect(r.find('.returned-sibling').textContent).toBe('latest');
+			expect(onRef).toHaveBeenLastCalledWith(null);
+			expect(log).toEqual(['mount', 'cleanup']);
+			await act(() => gate.resolve());
+			expect(r.findAll('.returned-content')).toEqual([]);
+			expect(r.find('.returned-sibling').textContent).toBe('latest');
+			expect(log).toEqual(['mount', 'cleanup']);
+
+			await act(() => r.update(ReturnedOutputWithSibling as any, props(true, 'again')));
+			expect(r.find('.returned-content').textContent).toBe('again:2:0');
+			await act(() => r.click('.returned-content'));
+			expect(r.find('.returned-content').textContent).toBe('again:3:1');
+		} finally {
+			gate.resolve();
+			r.unmount();
+		}
+		expect(log).toEqual(['mount', 'cleanup', 'mount', 'cleanup']);
+	});
+
+	it('clears an ordinary createElement component returning undefined', async () => {
+		const log: string[] = [];
+		const record = (entry: string) => log.push(entry);
+		const onRef = vi.fn<(node: HTMLButtonElement | null) => void>();
+		const onIncrement = vi.fn();
+		const props = (shown: boolean, label: string) => optionalProps(shown, label, record, onRef);
+		const body = (props: OptionalReturnProps) =>
+			props.shown
+				? createElement(ReturnedContent, {
+						label: props.label,
+						count: 0,
+						onIncrement,
+						log: props.log,
+						onRef: props.onRef,
+					})
+				: undefined;
+		const r = mount(body as any, props(false, 'hidden'));
+		try {
+			await act(() => {});
+			expect(r.container.textContent).toBe('');
+			expect(log).toEqual([]);
+			for (const label of ['one', 'two']) {
+				await act(() => r.update(body as any, props(true, label)));
+				const button = r.find('.returned-content');
+				expect(button.textContent).toBe(`${label}:0:0`);
+				await act(() => r.click('.returned-content'));
+				expect(button.textContent).toBe(`${label}:0:1`);
+				await act(() => r.update(body as any, props(false, 'hidden')));
+				expect(r.container.textContent).toBe('');
+				expect(button.isConnected).toBe(false);
+				expect(onRef).toHaveBeenLastCalledWith(null);
+			}
+			expect(onIncrement).toHaveBeenCalledTimes(2);
+			expect(log).toEqual(['mount', 'cleanup', 'mount', 'cleanup']);
+		} finally {
+			r.unmount();
+		}
+		expect(log).toEqual(['mount', 'cleanup', 'mount', 'cleanup']);
+	});
+
+	it.each([
+		...clientUndefinedReturns,
+		{ name: 'TSX bare return', body: ReturnGuard, empty: 'bare' as const },
+		{ name: 'TSX fallthrough', body: ReturnGuard, empty: 'fallthrough' as const },
+	])('clears and remounts $name without retaining its child', async (testCase) => {
+		const log: string[] = [];
+		const record = (entry: string) => log.push(entry);
+		const onRef = vi.fn<(node: HTMLButtonElement | null) => void>();
+		const empty = 'empty' in testCase ? testCase.empty : undefined;
+		const props = (shown: boolean, label: string) =>
+			optionalProps(shown, label, record, onRef, empty);
+		const body = testCase.body as any;
+		const r = mount(body, props(false, 'hidden'));
+		try {
+			await act(() => {});
+			expect(r.container.textContent).toBe('');
+			expect(log).toEqual([]);
+
+			let parentCount = 0;
+			for (const label of ['one', 'two', 'three']) {
+				await act(() => r.update(body, props(true, label)));
+				const button = r.find('.returned-content') as HTMLButtonElement;
+				expect(button.textContent).toBe(`${label}:${parentCount}:0`);
+				expect(onRef).toHaveBeenLastCalledWith(button);
+
+				await act(() => r.click('.returned-content'));
+				parentCount++;
+				expect(button.textContent).toBe(`${label}:${parentCount}:1`);
+
+				await act(() => r.update(body, props(false, 'hidden')));
+				expect(r.container.textContent).toBe('');
+				expect(r.findAll('.returned-content')).toEqual([]);
+				expect(button.isConnected).toBe(false);
+				expect(onRef).toHaveBeenLastCalledWith(null);
+				expect(log).toEqual(Array.from({ length: parentCount }, () => ['mount', 'cleanup']).flat());
+
+				// Rendering empty again does not unmount an already removed child twice.
+				await act(() => r.update(body, props(false, 'still hidden')));
+				expect(log).toEqual(Array.from({ length: parentCount }, () => ['mount', 'cleanup']).flat());
+			}
+		} finally {
+			r.unmount();
+		}
+		expect(log).toEqual(['mount', 'cleanup', 'mount', 'cleanup', 'mount', 'cleanup']);
+	});
+
+	it.each(
+		undefinedReturns.flatMap((testCase) =>
+			[false, true].map((initialShown) => ({ ...testCase, initialShown })),
+		),
+	)(
+		'adopts, clears and remounts server-rendered $name (initial shown=$initialShown)',
+		async (testCase) => {
+			const log: string[] = [];
+			const record = (entry: string) => log.push(entry);
+			const onRef = vi.fn<(node: HTMLButtonElement | null) => void>();
+			const props = (shown: boolean, label: string) => optionalProps(shown, label, record, onRef);
+			const server = serverModule(testCase.fixture);
+			const { html } = await ServerRT.renderToString(
+				server[testCase.export],
+				props(testCase.initialShown, 'hydrated'),
+			);
+			const container = document.createElement('div');
+			container.innerHTML = html;
+			document.body.appendChild(container);
+			const serverButton = container.querySelector<HTMLButtonElement>('.returned-content');
+			const diagnostics: unknown[][] = [];
+			const error = vi
+				.spyOn(console, 'error')
+				.mockImplementation((...args) => diagnostics.push(args));
+			const warning = vi
+				.spyOn(console, 'warn')
+				.mockImplementation((...args) => diagnostics.push(args));
+			let root: ReturnType<typeof hydrateRoot> | undefined;
+			try {
+				if (testCase.initialShown) expect(serverButton?.textContent).toBe('hydrated:0:0');
+				else expect(container.textContent).toBe('');
+				await act(() => {
+					root = hydrateRoot(
+						container,
+						testCase.body as any,
+						props(testCase.initialShown, 'hydrated'),
+						{
+							onRecoverableError: (error) => diagnostics.push(['recoverable', error]),
+						},
+					);
+				});
+				expect(diagnostics).toEqual([]);
+				if (testCase.initialShown) {
+					expect(container.querySelector('.returned-content')).toBe(serverButton);
+				} else {
+					expect(container.querySelector('.returned-content')).toBeNull();
+					expect(log).toEqual([]);
+					expect(onRef).not.toHaveBeenCalled();
+					await act(() =>
+						flushSync(() => root!.render(testCase.body as any, props(true, 'hydrated'))),
+					);
+				}
+				const button = container.querySelector<HTMLButtonElement>('.returned-content')!;
+				expect(button.textContent).toBe('hydrated:0:0');
+				expect(onRef).toHaveBeenLastCalledWith(button);
+				await act(() => button.click());
+				expect(button.textContent).toBe('hydrated:1:1');
+
+				await act(() =>
+					flushSync(() => root!.render(testCase.body as any, props(false, 'hidden'))),
+				);
+				expect(container.textContent).toBe('');
+				expect(button.isConnected).toBe(false);
+				expect(onRef).toHaveBeenLastCalledWith(null);
+				expect(log).toEqual(['mount', 'cleanup']);
+
+				await act(() => flushSync(() => root!.render(testCase.body as any, props(true, 'again'))));
+				const remounted = container.querySelector<HTMLButtonElement>('.returned-content')!;
+				expect(remounted.textContent).toBe('again:1:0');
+				await act(() => remounted.click());
+				expect(remounted.textContent).toBe('again:2:1');
+			} finally {
+				try {
+					root?.unmount();
+				} finally {
+					container.remove();
+					error.mockRestore();
+					warning.mockRestore();
+				}
+			}
+			expect(log).toEqual(['mount', 'cleanup', 'mount', 'cleanup']);
+			expect(onRef).toHaveBeenLastCalledWith(null);
+			expect(diagnostics).toEqual([]);
+		},
+	);
+});
+
 describe('compiled `@{}` value-return classification', () => {
 	const source = `
 import { createElement, useState } from 'octane';
@@ -290,7 +743,9 @@ export function Parent(p) @{
 
 	it('keeps renderable value returns on the generic component path', () => {
 		const code = compile(source, 'value-return.tsrx', { hmr: false }).code;
-		expect(code).not.toContain('componentSlotLite');
+		expect(code).not.toMatch(
+			/_\$componentSlotLite\([^;]*, Early(String|Descriptor|Array|Undefined),/,
+		);
 		expect(code).not.toContain('EarlyString.$$singleRoot');
 		expect(code).not.toContain('EarlyDescriptor.$$singleRoot');
 		expect(code).not.toContain('EarlyArray.$$singleRoot');
@@ -298,15 +753,19 @@ export function Parent(p) @{
 		// generic return-reconciliation helper; it does not change that helper ABI.
 		expect(code).toContain('return undefined ?? null;');
 		// A bare return is an empty template branch in production, so EarlyVoid
-		// joins the direct-render path without retaining return reconciliation.
-		expect(code.match(/_\$componentSlot\(/g)).toHaveLength(4);
-		expect(code.match(/_\$componentSlotVoid\(/g)).toHaveLength(2);
+		// takes the lite path, as during HMR, without retaining return
+		// reconciliation. Module functions cannot resolve to a host string, so
+		// they skip the generic entry's dynamic-tag capability.
+		expect(code).not.toMatch(/_\$componentSlot\(/);
+		expect(code.match(/_\$componentSlotFunction\(/g)).toHaveLength(4);
+		expect(code.match(/_\$componentSlotVoid\(/g)).toHaveLength(1);
+		expect(code).toMatch(/_\$componentSlotLite\([^;]*, EarlyVoid,/);
 	});
 
 	it('uses the generic component path during HMR', () => {
 		const code = compile(source, 'value-return.tsrx', { hmr: true }).code;
 		expect(code).not.toContain('componentSlotVoid');
-		expect(code.match(/_\$componentSlot\(/g)).toHaveLength(5);
+		expect(code.match(/_\$componentSlotFunction\(/g)).toHaveLength(5);
 		expect(code.match(/_\$componentSlotLite\(/g)).toHaveLength(1);
 	});
 });
@@ -409,6 +868,34 @@ describe('non-JSX return on the server (props-first ABI)', () => {
 		expect(container.querySelector('.mixed-inline')?.textContent).toBe('again');
 		root.unmount();
 		container.remove();
+	});
+
+	it.each([
+		['GuardedMemoApp', GuardedMemoApp],
+		['GuardedOwnerMemoApp', GuardedOwnerMemoApp],
+		['GuardedAliasedMemoApp', GuardedAliasedMemoApp],
+		['GuardedExportedMemoApp', GuardedExportedMemoApp],
+	] as const)('adopts %s before switching to an early null return', async (name, App) => {
+		const server = serverModule();
+		const { html } = await ServerRT.renderToString(server[name], { shown: true });
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = html;
+		const button = container.querySelector('button');
+		const root = hydrateRoot(container, App, { shown: true });
+		try {
+			flushSync(() => {});
+			expect(button?.textContent).toBe('1');
+			expect(container.querySelector('button')).toBe(button);
+			flushSync(() => button?.click());
+			flushSync(() => root.render(App, { shown: false }));
+			expect(container.querySelector('button')).toBeNull();
+			flushSync(() => root.render(App, { shown: true }));
+			expect(container.querySelector('button')?.textContent).toBe('2');
+		} finally {
+			root.unmount();
+			container.remove();
+		}
 	});
 
 	it('renders and hydrates a `@{}` body that has no output node', async () => {

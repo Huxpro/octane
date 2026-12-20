@@ -11,16 +11,9 @@
     "integrity": "sha256:180539218d55a844173d2f87a01cd92779238157b08e0e89be7108a998e8fa80",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "absent",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "absent", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/gsap/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/gsap/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/gsap/tests/differential"],
       "include": ["\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -170,12 +163,12 @@
         {
           "path": "packages/gsap/tests/_fixtures/differential/lifecycle-diff.tsrx",
           "role": "support",
-          "sha256": "83101709f18a0da24d7ac600ccdf05161389176c4181e75d8bd3333ceb832824"
+          "sha256": "48209f3b25e363a4186501ff7f27ed8bbb82b316bda4c9e2b4fb076e6dd679b5"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

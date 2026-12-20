@@ -25,26 +25,43 @@
  *   element with `suppressHydrationWarning`; the client's stable opaque
  *   sentinel keeps React from ever touching the descendants (§9.3).
  */
+export { ReactCompat, ReactCompatDocument, ReactCompatInline } from './react-compat-server.js';
+export { createReactCompatHost } from './react-compat-host.js';
+export { bridgeReactContext } from './react-compat-shared.js';
+export type {
+	ReactCompatProps,
+	ReactCompatComponentProps,
+	ReactCompatClassComponentProps,
+	ReactHostedComponent,
+	ReactContextBridge,
+} from './react-compat-shared.js';
+
 import * as React from 'react';
-import { createElement as createOctaneServerElement } from '../server/index.js';
+import { reactResourceHints } from './resource-hints.js';
+import { Activity, createElement as createOctaneServerElement } from '../server/index.js';
+import { runWithSignalOwner } from '../signals/owner-context.js';
+import type { SignalOwner } from '../signals/types.js';
 import {
 	createHostedServerSession,
 	renderHostedAttempt,
 	type HostedServerSession,
 } from '../runtime.server.js';
 import {
+	OCTANE_COMPAT_HOST_STYLE,
 	resolveHostedIsland,
-	type OctaneCompatComponentProps,
-	type OctaneCompatProps,
+	type OctaneCompatComponentProps as HostedComponentProps,
+	type OctaneCompatProps as HostedElementProps,
 } from './shared.js';
 
-export type {
-	OctaneCompatComponentProps,
-	OctaneCompatProps,
-	OctaneHostedComponent,
-	OctaneReactComponent,
-	OctaneRenderedNode,
-} from './shared.js';
+export type { OctaneHostedComponent, OctaneReactComponent, OctaneRenderedNode } from './shared.js';
+
+interface ServerSignalOwnerOption {
+	/** Borrow this caller-owned scope for every server attempt and Fizz replay. */
+	serverSignalOwner?: SignalOwner | undefined;
+}
+
+export interface OctaneCompatProps extends HostedElementProps, ServerSignalOwnerOption {}
+export type OctaneCompatComponentProps<P> = HostedComponentProps<P> & ServerSignalOwnerOption;
 
 /**
  * Server envelope: marker-parity twin of the client root envelope — the
@@ -61,7 +78,13 @@ function hostedServerEnvelope(props: {
 		props.bodyKey === null
 			? props.bodyProps
 			: { ...(props.bodyProps as object), key: props.bodyKey };
-	return createOctaneServerElement(props.body as never, config as never);
+	return createOctaneServerElement(
+		Activity as never,
+		{
+			mode: 'visible',
+			children: createOctaneServerElement(props.body as never, config as never),
+		} as never,
+	);
 }
 
 /**
@@ -75,78 +98,103 @@ function hostedServerEnvelope(props: {
 const SESSIONS = new WeakMap<object, HostedServerSession>();
 
 function sessionFor(key: object): HostedServerSession {
-	let session = SESSIONS.get(key);
-	if (session === undefined) {
-		session = createHostedServerSession();
-		SESSIONS.set(key, session);
+	let cachedSession = SESSIONS.get(key);
+	if (cachedSession === undefined) {
+		cachedSession = createHostedServerSession(reactResourceHints);
+		SESSIONS.set(key, cachedSession);
 	}
-	return session;
+	return cachedSession;
 }
 
-export function OctaneCompat<P>(props: OctaneCompatComponentProps<P>): React.ReactNode;
-export function OctaneCompat(props: OctaneCompatProps): React.ReactNode;
-export function OctaneCompat(
-	props: OctaneCompatProps | OctaneCompatComponentProps<unknown>,
-): React.ReactNode {
-	const child = resolveHostedIsland(props);
-	// The island-stable identifier prefix; the client wrapper derives the same
-	// value at the same tree position, so Octane ids hydrate byte-identically.
-	const identifierPrefix = React.useId();
-	const session = sessionFor(props);
+function createOctaneCompat(host: 'div' | 'span') {
+	function OctaneCompat<P>(props: OctaneCompatComponentProps<P>): React.ReactNode;
+	function OctaneCompat(props: OctaneCompatProps): React.ReactNode;
+	function OctaneCompat(
+		props: OctaneCompatProps | OctaneCompatComponentProps<unknown>,
+	): React.ReactNode {
+		if ('clientSignalOwner' in props && props.clientSignalOwner !== undefined)
+			throw new TypeError(
+				'clientSignalOwner is only supported by octane/react in the browser. Pass serverSignalOwner to the server host or install a request owner environment.',
+			);
+		const child = resolveHostedIsland(props);
+		// The island-stable identifier prefix; the client wrapper derives the same
+		// value at the same tree position, so Octane ids hydrate byte-identically.
+		const identifierPrefix = React.useId();
+		const owner = props.serverSignalOwner;
+		// Session creation can capture the ambient owner before the first attempt.
+		const session =
+			owner === undefined ? sessionFor(props) : runWithSignalOwner(owner, () => sessionFor(props));
 
-	// Replay committed strata IN ORDER: identity-stable and status-stamped, so
-	// settled ones unwrap synchronously and use()-call positions stay aligned
-	// across Fizz replays (§9.1 — order determinism is hard correctness).
-	for (const stratum of session.strata) React.use(stratum as PromiseLike<void>);
+		// Replay committed strata IN ORDER: identity-stable and status-stamped, so
+		// settled ones unwrap synchronously and use()-call positions stay aligned
+		// across Fizz replays (§9.1 — order determinism is hard correctness).
+		for (const stratum of session.strata) React.use(stratum as PromiseLike<void>);
 
-	const attempt = renderHostedAttempt(
-		session,
-		hostedServerEnvelope as never,
-		{ body: child.type, bodyProps: child.props, bodyKey: child.key },
-		{
+		const body = { body: child.type, bodyProps: child.props, bodyKey: child.key };
+		const options = {
 			identifierPrefix,
 			// §6.4: the hosted context reader IS React's — nearest provider,
 			// defaults, and Fizz semantics come along for free.
-			readForeignContext: (context) => React.use(context as React.Context<unknown>),
-		},
-	);
-	if (attempt.status === 'suspended') {
-		// Delegate the wait to Fizz; the replay re-enters with the session.
-		React.use(attempt.stratum as Promise<void>);
-	}
-	if (attempt.status !== 'complete') {
-		// Unreachable: use(pending) throws. Narrow for TypeScript.
-		throw new Error('octane/react/server: hosted attempt did not complete.');
-	}
-	if (attempt.head.length > 0) {
-		// §9.2 v1 policy: hoisted head output cannot land under a body host.
-		throw new Error(
-			'<OctaneCompat> islands cannot hoist <title>/<meta>/<link> to the document head ' +
-				'during React SSR yet; render head resources from the React tree instead.',
-		);
-	}
+			readForeignContext: (context: object) => React.use(context as React.Context<unknown>),
+		};
+		const attempt =
+			owner === undefined
+				? renderHostedAttempt(session, hostedServerEnvelope as never, body, options)
+				: runWithSignalOwner(owner, () =>
+						renderHostedAttempt(session, hostedServerEnvelope as never, body, options),
+					);
+		if (attempt.status === 'suspended') {
+			// Delegate the wait to Fizz; the replay re-enters with the session.
+			React.use(attempt.stratum as Promise<void>);
+		}
+		if (attempt.status !== 'complete') {
+			// Unreachable: use(pending) throws. Narrow for TypeScript.
+			throw new Error('octane/react/server: hosted attempt did not complete.');
+		}
+		if (attempt.head.length > 0) {
+			// §9.2 v1 policy: hoisted head output cannot land under a body host.
+			throw new Error(
+				'<OctaneCompat> islands cannot hoist <title>/<meta>/<link> to the document head ' +
+					'during React SSR yet; render head resources from the React tree instead.',
+			);
+		}
 
-	const children: React.ReactNode[] = [];
-	for (const [hash, css] of attempt.cssEntries) {
-		// React 19 style resources: Fizz hoists and dedupes by href across
-		// islands. React serializes the href as `data-href="octane-<hash>"`
-		// (and drops any other attribute), which octane hydration's style
-		// detection recognizes — no re-injection client-side.
+		const children: React.ReactNode[] = [];
+		for (const [hash, sheet] of attempt.cssEntries) {
+			// React 19 style resources: Fizz hoists and dedupes by href across
+			// islands. React serializes the href as `data-href="octane-<hash>"`
+			// (and drops any other attribute), which octane hydration's style
+			// detection recognizes — no re-injection client-side.
+			children.push(
+				React.createElement(
+					'style',
+					{
+						key: `css-${hash}`,
+						href: `octane-${hash}`,
+						precedence: 'octane',
+						nonce: sheet.nonce,
+					},
+					sheet.css,
+				),
+			);
+		}
 		children.push(
-			React.createElement(
-				'style',
-				{ key: `css-${hash}`, href: `octane-${hash}`, precedence: 'octane' },
-				css,
-			),
+			React.createElement(host, {
+				key: 'host',
+				'data-octane-compat': '',
+				className: props.hostClassName,
+				style: props.hostStyle ?? OCTANE_COMPAT_HOST_STYLE,
+				role: props.hostRole,
+				'aria-label': props.hostAriaLabel,
+				suppressHydrationWarning: true,
+				dangerouslySetInnerHTML: { __html: attempt.html },
+			}),
 		);
+		return React.createElement(React.Fragment, null, ...children);
 	}
-	children.push(
-		React.createElement('div', {
-			key: 'host',
-			'data-octane-compat': '',
-			suppressHydrationWarning: true,
-			dangerouslySetInnerHTML: { __html: attempt.html },
-		}),
-	);
-	return React.createElement(React.Fragment, null, ...children);
+	return OctaneCompat;
 }
+
+export const OctaneCompat = /* @__PURE__ */ createOctaneCompat('div');
+/** Host phrasing Octane content inside a span. */
+export const OctaneCompatInline = /* @__PURE__ */ createOctaneCompat('span');

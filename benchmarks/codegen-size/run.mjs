@@ -23,7 +23,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureCssModules } from './css-modules.mjs';
+import { measureForRootKeys } from './for-root-key.mjs';
 import { measureRspackCssModules } from './rspack-css-modules.mjs';
+import { measureRspackVoidRoots } from './rspack-void-roots.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '../..');
@@ -158,6 +160,9 @@ const textTypesControlSource = fs.readFileSync(
 );
 const textTypeProject = createTextTypeProject({
 	tsconfig: path.join(__dirname, 'text-types.tsconfig.json'),
+	// Another TypeScript to analyze with, such as the repository's TypeScript 7
+	// (`typescript-native`); unset, octane's classic `typescript` peer.
+	typescript: process.env.OCTANE_TEXT_TYPES_TYPESCRIPT || undefined,
 });
 let textTypes;
 try {
@@ -255,9 +260,15 @@ try {
 // CSS control and candidate use identical source/provider bytes and verify both
 // the emitted stylesheet and public SSR output before reporting their sizes.
 const cssModules = await measureCssModules();
+// Equivalent row-key syntax must retain native row templates, independently
+// of the aggregate's mix of optimized and fallback fixtures.
+const forRootKeys = await measureForRootKeys();
 // The real adapter must keep producing the proven input. A low-level compiler
 // sentinel alone would stay green if graph proof collection became a no-op.
 const rspackCssModules = await measureRspackCssModules();
+// The same adapter's imported void-root proofs, with the runtime bundled: their
+// saving is the generic root renderer the minifier can then drop.
+const rspackVoidRoots = await measureRspackVoidRoots();
 
 const payload = {
 	suite: 'codegen-size',
@@ -285,7 +296,9 @@ const payload = {
 		{ name: 'text-types-explicit', ops: textTypes.explicit, meta: textTypes.meta },
 		{ name: 'text-types-inferred', ops: textTypes.inferred, meta: textTypes.meta },
 		...cssModules.targets,
+		...forRootKeys.targets,
 		...rspackCssModules.targets,
+		...rspackVoidRoots.targets,
 	],
 };
 
@@ -303,6 +316,11 @@ console.log(
 console.log(
 	`TypeScript text sentinel  inferred ${textTypes.inferred.raw.median}/${textTypes.inferred.minified.median}/${textTypes.inferred.gzip.median}  explicit ${textTypes.explicit.raw.median}/${textTypes.explicit.minified.median}/${textTypes.explicit.gzip.median}  syntax ${textTypes.syntax.raw.median}/${textTypes.syntax.minified.median}/${textTypes.syntax.gzip.median}`,
 );
+for (const [name, measured] of Object.entries(forRootKeys.summary)) {
+	console.log(
+		`for root key ${name} sentinel  raw ${measured.raw}  min ${measured.minified}  gz ${measured.gzip}`,
+	);
+}
 for (const mode of ['client', 'server']) {
 	const control = cssModules.summary.modes[`${mode}-control`];
 	const proven = cssModules.summary.modes[`${mode}-proven`];
@@ -318,6 +336,13 @@ for (const lane of ['named', 'default']) {
 			`Rspack CSS-module ${lane} ${mode} sentinel  min ${control.minified} -> ${proven.minified}  gz ${control.gzip} -> ${proven.gzip}  br ${control.brotli} -> ${proven.brotli}`,
 		);
 	}
+}
+
+for (const [name, { variants }] of Object.entries(rspackVoidRoots.summary.scenarios)) {
+	const { control, proven } = variants;
+	console.log(
+		`Rspack void-root ${name} sentinel  min ${control.minified} -> ${proven.minified}  gz ${control.gzip} -> ${proven.gzip}  br ${control.brotli} -> ${proven.brotli}`,
+	);
 }
 
 if (process.env.BENCH_JSON) {

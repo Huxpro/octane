@@ -6,63 +6,63 @@
       "name": "octane-tsrx",
       "ops": {
         "nav_deep": {
-          "score": 1.4124999642372131,
-          "median": 1.4000000953674316,
-          "min": 1.299999713897705,
-          "mean": 1.4299999713897704,
-          "p95": 1.5,
-          "sd": 0.057124099234320894,
-          "rme": 1.8695520751919623,
-          "scoreRme": 3.7937446572032547,
-          "warmupRatio": 1.008849549306588,
+          "score": 2.339285714260768,
+          "median": 2.4571428571694662,
+          "min": 2.142857142890404,
+          "mean": 2.4071428571395312,
+          "p95": 2.614285714292367,
+          "sd": 0.1314628918854124,
+          "rme": 2.5559687920563614,
+          "scoreRme": 4.499410288447198,
+          "warmupRatio": 1.0534351145221599,
           "samples": 20
         },
         "nav_teardown": {
-          "score": 0.612500011920929,
-          "median": 0.5999999046325684,
-          "min": 0.5,
-          "mean": 0.6099999666213989,
-          "p95": 0.7000002861022949,
-          "sd": 0.07181847556054893,
-          "rme": 5.510114222380374,
-          "scoreRme": 11.392479204883184,
-          "warmupRatio": 0.959183615875563,
+          "score": 0.9085000000102447,
+          "median": 0.9120000000018627,
+          "min": 0.7680000000167638,
+          "mean": 0.9222000000025146,
+          "p95": 1.0640000000223517,
+          "sd": 0.0851052598982544,
+          "rme": 4.319022981591657,
+          "scoreRme": 8.605593242856767,
+          "warmupRatio": 1.0396257567181137,
           "samples": 20
         },
         "nav_mount": {
-          "score": 1.2499999403953552,
-          "median": 1.1999998092651367,
-          "min": 1.0999999046325684,
-          "mean": 1.2149999618530274,
-          "p95": 1.4000000953674316,
-          "sd": 0.08127278367602538,
-          "rme": 3.1305677086543637,
-          "scoreRme": 5.056587157660212,
-          "warmupRatio": 0.9499999976158141,
+          "score": 1.617857142875437,
+          "median": 1.685714285654415,
+          "min": 1.4857142857342427,
+          "mean": 1.6921428571455184,
+          "p95": 2.142857142857143,
+          "sd": 0.16344012525272153,
+          "rme": 4.5203898584666256,
+          "scoreRme": 5.863599172522708,
+          "warmupRatio": 1.0949227372913786,
           "samples": 20
         },
         "nav_nested": {
-          "score": 0.11249995231628418,
-          "median": 0.09999990463256836,
-          "min": 0,
-          "mean": 0.11499998569488526,
-          "p95": 0.20000028610229492,
-          "sd": 0.0670819903156356,
-          "rme": 27.29998345084515,
-          "scoreRme": 62.02569452706518,
-          "warmupRatio": 1.0000010596385784,
+          "score": 0.13702531645584357,
+          "median": 0.13924050633500837,
+          "min": 0.1025316455649047,
+          "mean": 0.14354430379867672,
+          "p95": 0.20253164557846193,
+          "sd": 0.029350198455887537,
+          "rme": 9.569281036142247,
+          "scoreRme": 15.698957903919275,
+          "warmupRatio": 1.1732101616814512,
           "samples": 20
         },
         "nav_deep_6x": {
-          "score": 9.76250010728836,
-          "median": 9.699999809265137,
-          "min": 9,
-          "mean": 9.615000009536743,
-          "p95": 10.400000095367432,
-          "sd": 0.42707698556465545,
-          "rme": 2.078792351169454,
-          "scoreRme": 3.717554782565576,
-          "warmupRatio": 0.9756722019441609,
+          "score": 15.070833333350794,
+          "median": 15.766666666604578,
+          "min": 7.766666666759799,
+          "mean": 15.668333333334889,
+          "p95": 19.90000000006209,
+          "sd": 2.7526590015545236,
+          "rme": 8.222120601307143,
+          "scoreRme": 20.69293298322252,
+          "warmupRatio": 1.092065247440723,
           "samples": 20
         },
         "nodes_deep": {
@@ -132,6 +132,13 @@
               "div.outlet-inner": 1
             }
           }
+        },
+        "legsPerSample": {
+          "nav_deep": 7,
+          "nav_teardown": 25,
+          "nav_mount": 7,
+          "nav_nested": 79,
+          "nav_deep_6x": 3
         }
       }
     },
@@ -139,63 +146,63 @@
       "name": "octane-jsx",
       "ops": {
         "nav_deep": {
-          "score": 1.6875000596046448,
-          "median": 1.6999998092651367,
-          "min": 1.5999999046325684,
-          "mean": 1.6800000667572021,
-          "p95": 1.8000001907348633,
-          "sd": 0.06958524316481707,
-          "rme": 1.9384833750660782,
-          "scoreRme": 3.175500644510877,
-          "warmupRatio": 0.977777764434187,
+          "score": 3.4974999999860303,
+          "median": 3.599999999953434,
+          "min": 3.1199999999720602,
+          "mean": 3.511999999992549,
+          "p95": 3.9800000000745057,
+          "sd": 0.24446719725376553,
+          "rme": 3.257769228053803,
+          "scoreRme": 7.523033958906122,
+          "warmupRatio": 1.015725518232028,
           "samples": 20
         },
         "nav_teardown": {
-          "score": 0.7375001311302185,
-          "median": 0.7000002861022949,
-          "min": 0.5999999046325684,
-          "mean": 0.7150000333786011,
-          "p95": 0.8000001907348633,
-          "sd": 0.058714302983027385,
-          "rme": 3.843191967527335,
-          "scoreRme": 5.867810499793269,
-          "warmupRatio": 0.9322031432614961,
+          "score": 1.0824999999967986,
+          "median": 1.144999999983702,
+          "min": 0.9699999999837019,
+          "mean": 1.1177499999949945,
+          "p95": 1.3650000000023284,
+          "sd": 0.09773049677462894,
+          "rme": 4.092038002364446,
+          "scoreRme": 6.667091000380326,
+          "warmupRatio": 1.0473441108543746,
           "samples": 20
         },
         "nav_mount": {
-          "score": 1.3500001430511475,
-          "median": 1.3999996185302734,
-          "min": 1.299999713897705,
-          "mean": 1.390000009536743,
-          "p95": 1.5999999046325684,
-          "sd": 0.11192097635269159,
-          "rme": 3.7683472634273443,
-          "scoreRme": 3.3106853017453948,
-          "warmupRatio": 1.0925923620232092,
+          "score": 2.6825000000186265,
+          "median": 2.800000000046566,
+          "min": 2.3399999999441206,
+          "mean": 2.7700000000046563,
+          "p95": 3.1800000000279396,
+          "sd": 0.23561788869351616,
+          "rme": 3.9809133210759606,
+          "scoreRme": 8.21283682407113,
+          "warmupRatio": 1.077353215273297,
           "samples": 20
         },
         "nav_nested": {
-          "score": 0.1750001311302185,
-          "median": 0.19999980926513672,
-          "min": 0.09999990463256836,
-          "mean": 0.1900000810623169,
-          "p95": 0.40000009536743164,
-          "sd": 0.07181848953858172,
-          "rme": 17.690361641552503,
-          "scoreRme": 33.785714285871066,
-          "warmupRatio": 1.0714281091888154,
+          "score": 0.20787037036508857,
+          "median": 0.21666666665718098,
+          "min": 0.15925925926098394,
+          "mean": 0.2184259259262708,
+          "p95": 0.30740740741344375,
+          "sd": 0.040027763633647885,
+          "rme": 8.576525272526645,
+          "scoreRme": 12.677429770162385,
+          "warmupRatio": 1.160356347498831,
           "samples": 20
         },
         "nav_deep_6x": {
-          "score": 10.637500047683716,
-          "median": 10.699999809265137,
-          "min": 9.599999904632568,
-          "mean": 10.599999976158141,
-          "p95": 11.299999713897705,
-          "sd": 0.4052290209788345,
-          "rme": 1.7891588728955639,
-          "scoreRme": 1.828411978051828,
-          "warmupRatio": 1.0129259570626015,
+          "score": 21.27916666669383,
+          "median": 25.600000000093132,
+          "min": 14.366666666775322,
+          "mean": 25.10666666668064,
+          "p95": 36.333333333333336,
+          "sd": 5.334556877177695,
+          "rme": 9.944055140390253,
+          "scoreRme": 13.433654997085876,
+          "warmupRatio": 1.2731544938311907,
           "samples": 20
         },
         "nodes_deep": {
@@ -241,10 +248,10 @@
           },
           "nested": {
             "root": "#main",
-            "total": 103,
+            "total": 105,
             "elements": 70,
             "text": 33,
-            "comments": 0,
+            "comments": 2,
             "emptyText": 0,
             "whitespaceText": 0,
             "hydrationMarkersPhysical": 0,
@@ -253,9 +260,21 @@
             "hydrationMarkerMaxMultiplicity": 0,
             "leadingHydrationStartsPhysical": 0,
             "leadingHydrationStartsLogical": 0,
-            "commentsByData": {},
-            "commentParents": {}
+            "commentsByData": {
+              "/comp": 1,
+              "comp": 1
+            },
+            "commentParents": {
+              "div.outlet": 2
+            }
           }
+        },
+        "legsPerSample": {
+          "nav_deep": 5,
+          "nav_teardown": 20,
+          "nav_mount": 5,
+          "nav_nested": 54,
+          "nav_deep_6x": 3
         }
       }
     },
@@ -263,63 +282,63 @@
       "name": "react",
       "ops": {
         "nav_deep": {
-          "score": 1.5874999165534973,
-          "median": 1.5999999046325684,
-          "min": 1.5,
-          "mean": 1.5999999284744262,
-          "p95": 1.700000286102295,
-          "sd": 0.056195139763006705,
-          "rme": 1.6437396185701434,
-          "scoreRme": 3.375529678540751,
-          "warmupRatio": 1.015748054851595,
+          "score": 2.999999999975747,
+          "median": 2.883333333341094,
+          "min": 2.583333333294528,
+          "mean": 2.9841666666480404,
+          "p95": 3.849999999976717,
+          "sd": 0.3452888865916925,
+          "rme": 5.41519070942842,
+          "scoreRme": 8.16757732307993,
+          "warmupRatio": 1.0298611111197602,
           "samples": 20
         },
         "nav_teardown": {
-          "score": 0.800000011920929,
-          "median": 0.8000001907348633,
-          "min": 0.6999998092651367,
-          "mean": 0.8000000238418579,
-          "p95": 0.9000000953674316,
-          "sd": 0.05619513976339002,
-          "rme": 3.2874789922264283,
-          "scoreRme": 7.900912230063617,
-          "warmupRatio": 1.0000001490116097,
+          "score": 1.2786764705892626,
+          "median": 1.3352941176580155,
+          "min": 1.1000000000246526,
+          "mean": 1.3102941176497982,
+          "p95": 1.682352941154557,
+          "sd": 0.13108786522087001,
+          "rme": 4.682178109301926,
+          "scoreRme": 6.712872597950286,
+          "warmupRatio": 1.0005750431314475,
           "samples": 20
         },
         "nav_mount": {
-          "score": 1.2750000953674316,
-          "median": 1.299999713897705,
-          "min": 1.1999998092651367,
-          "mean": 1.3,
-          "p95": 1.5,
-          "sd": 0.08583945490205318,
-          "rme": 3.090279986631547,
-          "scoreRme": 4.637246973815458,
-          "warmupRatio": 1.058823422164661,
+          "score": 1.780555555551675,
+          "median": 1.8222222222636144,
+          "min": 1.6333333333540294,
+          "mean": 1.830555555549088,
+          "p95": 2.1555555555193373,
+          "sd": 0.1332784974904323,
+          "rme": 3.407465008832547,
+          "scoreRme": 5.002802624315575,
+          "warmupRatio": 1.0452418096692164,
           "samples": 20
         },
         "nav_nested": {
-          "score": 0.1375001072883606,
-          "median": 0.19999980926513672,
-          "min": 0.09999990463256836,
-          "mean": 0.18499999046325682,
-          "p95": 0.3000001907348633,
-          "sd": 0.07451594633702925,
-          "rme": 18.85088507589534,
-          "scoreRme": 31.472762800337435,
-          "warmupRatio": 1.5454531661745856,
+          "score": 0.16829896906748434,
+          "median": 0.17731958761398403,
+          "min": 0.11443298968448083,
+          "mean": 0.17283505154185513,
+          "p95": 0.25051546392040613,
+          "sd": 0.03675183343824082,
+          "rme": 9.951794893361967,
+          "scoreRme": 17.28004932183503,
+          "warmupRatio": 1.1026033690911663,
           "samples": 20
         },
         "nav_deep_6x": {
-          "score": 10.550000011920929,
-          "median": 10.699999809265137,
-          "min": 9.900000095367432,
-          "mean": 10.754999995231628,
-          "p95": 11.799999713897705,
-          "sd": 0.5124501794440575,
-          "rme": 2.2299517464237426,
-          "scoreRme": 2.54185537244847,
-          "warmupRatio": 1.052132691193381,
+          "score": 20.891666666662783,
+          "median": 21.3666666666201,
+          "min": 11.899999999984479,
+          "mean": 21.14833333333566,
+          "p95": 34.76666666660458,
+          "sd": 5.174899778659725,
+          "rme": 11.451965389583675,
+          "scoreRme": 29.26877685979218,
+          "warmupRatio": 1.0392899880334208,
           "samples": 20
         },
         "nodes_deep": {
@@ -380,6 +399,13 @@
             "commentsByData": {},
             "commentParents": {}
           }
+        },
+        "legsPerSample": {
+          "nav_deep": 6,
+          "nav_teardown": 17,
+          "nav_mount": 9,
+          "nav_nested": 97,
+          "nav_deep_6x": 3
         }
       }
     },
@@ -387,63 +413,63 @@
       "name": "solid",
       "ops": {
         "nav_deep": {
-          "score": 1.9750000834465027,
-          "median": 2,
-          "min": 1.8999996185302734,
-          "mean": 1.9700000286102295,
-          "p95": 2.1000003814697266,
-          "sd": 0.06569468228604473,
-          "rme": 1.5606956311991391,
-          "scoreRme": 2.9936730027973595,
-          "warmupRatio": 0.993670832020145,
+          "score": 3.1145833333575865,
+          "median": 3.1333333333798996,
+          "min": 2.8500000000543273,
+          "mean": 3.1475000000073736,
+          "p95": 3.8333333333333335,
+          "sd": 0.25747735946763467,
+          "rme": 3.8284901876580077,
+          "scoreRme": 10.083193302077806,
+          "warmupRatio": 1.016053511698708,
           "samples": 20
         },
         "nav_teardown": {
-          "score": 0.550000011920929,
-          "median": 0.5,
-          "min": 0.5,
-          "mean": 0.5350000143051148,
-          "p95": 0.6000003814697266,
-          "sd": 0.04893606849415651,
-          "rme": 4.280845088331994,
-          "scoreRme": 8.126237931047248,
-          "warmupRatio": 0.9545454988794869,
+          "score": 0.866666666668607,
+          "median": 0.8875000000213428,
+          "min": 0.7291666666957705,
+          "mean": 0.8745833333334303,
+          "p95": 1.0458333333372138,
+          "sd": 0.076099398294923,
+          "rme": 4.072248354894796,
+          "scoreRme": 9.184553920007223,
+          "warmupRatio": 1.0126201922998284,
           "samples": 20
         },
         "nav_mount": {
-          "score": 1.7374999523162842,
-          "median": 1.799999713897705,
-          "min": 1.5999999046325684,
-          "mean": 1.7549999952316284,
-          "p95": 1.9000000953674316,
-          "sd": 0.07591554181755097,
-          "rme": 2.0244535047965027,
-          "scoreRme": 2.490654680571434,
-          "warmupRatio": 1.035971292618437,
+          "score": 2.2156250000080036,
+          "median": 2.2749999999650754,
+          "min": 2.1000000000349246,
+          "mean": 2.287499999998545,
+          "p95": 2.5749999999825377,
+          "sd": 0.12186867391850854,
+          "rme": 2.49336129340298,
+          "scoreRme": 3.136759444235574,
+          "warmupRatio": 1.030324400554542,
           "samples": 20
         },
         "nav_nested": {
-          "score": 0.13750004768371582,
-          "median": 0.19999980926513672,
-          "min": 0.09999990463256836,
-          "mean": 0.17500002384185792,
-          "p95": 0.3000001907348633,
-          "sd": 0.06386669434461657,
-          "rme": 17.080105971330806,
-          "scoreRme": 31.47280645810064,
-          "warmupRatio": 1.181817945370086,
+          "score": 0.13425000000201787,
+          "median": 0.13266666668777666,
+          "min": 0.10266666666604579,
+          "mean": 0.13673333333199847,
+          "p95": 0.20333333331005027,
+          "sd": 0.024109787869521206,
+          "rme": 8.25226600103897,
+          "scoreRme": 7.8373441702961895,
+          "warmupRatio": 1.0949720669888292,
           "samples": 20
         },
         "nav_deep_6x": {
-          "score": 13.4375,
-          "median": 13.599999904632568,
-          "min": 12.599999904632568,
-          "mean": 13.524999976158142,
-          "p95": 14.200000286102295,
-          "sd": 0.44233236722643193,
-          "rme": 1.5306139849663403,
-          "scoreRme": 3.4395268215568917,
-          "warmupRatio": 1.0213953461757925,
+          "score": 20.61250000000776,
+          "median": 21.666666666666668,
+          "min": 14.033333333364377,
+          "mean": 23.400000000011644,
+          "p95": 43.60000000001552,
+          "sd": 7.395976462671295,
+          "rme": 14.79223826118127,
+          "scoreRme": 14.860958781624985,
+          "warmupRatio": 1.1439256114824992,
           "samples": 20
         },
         "nodes_deep": {
@@ -512,6 +538,13 @@
               "div.n": 62
             }
           }
+        },
+        "legsPerSample": {
+          "nav_deep": 6,
+          "nav_teardown": 24,
+          "nav_mount": 8,
+          "nav_nested": 150,
+          "nav_deep_6x": 3
         }
       }
     },
@@ -519,63 +552,63 @@
       "name": "vue-vapor",
       "ops": {
         "nav_deep": {
-          "score": 2.799999952316284,
-          "median": 2.8000001907348633,
-          "min": 2.6999998092651367,
-          "mean": 2.7849999904632567,
-          "p95": 2.9000000953674316,
-          "sd": 0.058714352138262746,
-          "rme": 0.986673140029248,
-          "scoreRme": 2.25740625741528,
-          "warmupRatio": 0.9910714582216988,
+          "score": 7.479166666656965,
+          "median": 7.566666666651145,
+          "min": 6.766666666682188,
+          "mean": 7.516666666662784,
+          "p95": 8.966666666635623,
+          "sd": 0.5618994519819728,
+          "rme": 3.498545669829172,
+          "scoreRme": 7.673358136871121,
+          "warmupRatio": 1.0217270194981165,
           "samples": 20
         },
         "nav_teardown": {
-          "score": 0.8000001311302185,
-          "median": 0.7999997138977051,
-          "min": 0.6999998092651367,
-          "mean": 0.7899999856948853,
-          "p95": 0.9000000953674316,
-          "sd": 0.07181852448315193,
-          "rme": 4.254647901540931,
-          "scoreRme": 7.900901634101612,
-          "warmupRatio": 0.999999701976825,
+          "score": 2.1840909091036087,
+          "median": 2.190909090938724,
+          "min": 1.7181818181733517,
+          "mean": 2.1777272727308707,
+          "p95": 2.890909090913324,
+          "sd": 0.2837558790011352,
+          "rme": 6.098114979581959,
+          "scoreRme": 12.200028130668727,
+          "warmupRatio": 0.9927159209126055,
           "samples": 20
         },
         "nav_mount": {
-          "score": 2.400000035762787,
-          "median": 2.4000000953674316,
-          "min": 2.200000286102295,
-          "mean": 2.3850000381469725,
-          "p95": 2.5,
-          "sd": 0.08750938766729839,
-          "rme": 1.7171984394516628,
-          "scoreRme": 3.724523523622099,
-          "warmupRatio": 0.9895833434226611,
+          "score": 4.239999999996508,
+          "median": 4.439999999990687,
+          "min": 3.9600000000558793,
+          "mean": 4.4520000000018625,
+          "p95": 5.539999999990687,
+          "sd": 0.38220413393847386,
+          "rme": 4.017856808262324,
+          "scoreRme": 4.351320452193574,
+          "warmupRatio": 1.101415094342177,
           "samples": 20
         },
         "nav_nested": {
-          "score": 0.16250008344650269,
-          "median": 0.3000001907348633,
-          "min": 0.09999990463256836,
-          "mean": 0.2600001096725464,
-          "p95": 0.5,
-          "sd": 0.10462964493230605,
-          "rme": 18.833691437308993,
-          "scoreRme": 26.63080639667609,
-          "warmupRatio": 1,
+          "score": 0.24303977273038152,
+          "median": 0.23295454545189964,
+          "min": 0.19659090908614665,
+          "mean": 0.24647727272637315,
+          "p95": 0.3409090908985077,
+          "sd": 0.03795647933501103,
+          "rme": 7.207145223430629,
+          "scoreRme": 11.421983301526845,
+          "warmupRatio": 1.06779661013651,
           "samples": 20
         },
         "nav_deep_6x": {
-          "score": 18.637500047683716,
-          "median": 19.09999990463257,
-          "min": 18,
-          "mean": 19.23499999046326,
-          "p95": 21,
-          "sd": 0.7915840112046747,
-          "rme": 1.9260122880326878,
-          "scoreRme": 1.8720041054638485,
-          "warmupRatio": 1.0697518384646874,
+          "score": 45.62916666668025,
+          "median": 48.433333333348855,
+          "min": 27.933333333348855,
+          "mean": 48.826666666679856,
+          "p95": 63.566666666651145,
+          "sd": 8.007216043796202,
+          "rme": 7.675005588132447,
+          "scoreRme": 16.824882314851624,
+          "warmupRatio": 1.1033695552914682,
           "samples": 20
         },
         "nodes_deep": {
@@ -636,6 +669,144 @@
             "commentsByData": {},
             "commentParents": {}
           }
+        },
+        "legsPerSample": {
+          "nav_deep": 3,
+          "nav_teardown": 11,
+          "nav_mount": 5,
+          "nav_nested": 88,
+          "nav_deep_6x": 3
+        }
+      }
+    },
+    {
+      "name": "inferno",
+      "ops": {
+        "nav_deep": {
+          "score": 1.78125,
+          "median": 1.7699999999953433,
+          "min": 1.5400000000139697,
+          "mean": 1.8149999999965079,
+          "p95": 2.189999999990687,
+          "sd": 0.19334996903140636,
+          "rme": 4.9856490914926015,
+          "scoreRme": 8.274264595604318,
+          "warmupRatio": 1.0203508771825256,
+          "samples": 20
+        },
+        "nav_teardown": {
+          "score": 0.7544642857153251,
+          "median": 0.735714285742558,
+          "min": 0.6142857142674204,
+          "mean": 0.7667857142922002,
+          "p95": 1.024999999998337,
+          "sd": 0.09817822304879442,
+          "rme": 5.99232534631676,
+          "scoreRme": 9.64620623664619,
+          "warmupRatio": 1.0147928994179076,
+          "samples": 20
+        },
+        "nav_mount": {
+          "score": 1.1264705882435115,
+          "median": 1.1411764706101488,
+          "min": 1.0117647058933097,
+          "mean": 1.1423529411803055,
+          "p95": 1.2941176470588236,
+          "sd": 0.0753212025554888,
+          "rme": 3.085824135583428,
+          "scoreRme": 6.112873504938534,
+          "warmupRatio": 1.0039164490776225,
+          "samples": 20
+        },
+        "nav_nested": {
+          "score": 0.11062499999898136,
+          "median": 0.12649999999674036,
+          "min": 0.08400000000139698,
+          "mean": 0.11762500000093135,
+          "p95": 0.14600000000442379,
+          "sd": 0.019608587671996212,
+          "rme": 7.80190950111477,
+          "scoreRme": 14.797354120626348,
+          "warmupRatio": 1.1271186441228997,
+          "samples": 20
+        },
+        "nav_deep_6x": {
+          "score": 12.145833333352737,
+          "median": 12.966666666713232,
+          "min": 5.899999999984478,
+          "mean": 13.351666666664338,
+          "p95": 25.6333333333799,
+          "sd": 4.265850730639171,
+          "rme": 14.952864706432212,
+          "scoreRme": 17.681342046757443,
+          "warmupRatio": 1.1526586620915817,
+          "samples": 20
+        },
+        "nodes_deep": {
+          "median": 3077,
+          "min": 3077,
+          "samples": 1
+        },
+        "elements_deep": {
+          "median": 2052,
+          "min": 2052,
+          "samples": 1
+        },
+        "text_deep": {
+          "median": 1025,
+          "min": 1025,
+          "samples": 1
+        },
+        "comments_deep": {
+          "median": 0,
+          "min": 0,
+          "samples": 1
+        }
+      },
+      "meta": {
+        "gates": "pass",
+        "dom": {
+          "deep": {
+            "root": "#main",
+            "total": 3077,
+            "elements": 2052,
+            "text": 1025,
+            "comments": 0,
+            "emptyText": 0,
+            "whitespaceText": 0,
+            "hydrationMarkersPhysical": 0,
+            "hydrationMarkersLogical": 0,
+            "hydrationMarkersCounted": 0,
+            "hydrationMarkerMaxMultiplicity": 0,
+            "leadingHydrationStartsPhysical": 0,
+            "leadingHydrationStartsLogical": 0,
+            "commentsByData": {},
+            "commentParents": {}
+          },
+          "nested": {
+            "root": "#main",
+            "total": 103,
+            "elements": 70,
+            "text": 33,
+            "comments": 0,
+            "emptyText": 0,
+            "whitespaceText": 0,
+            "hydrationMarkersPhysical": 0,
+            "hydrationMarkersLogical": 0,
+            "hydrationMarkersCounted": 0,
+            "hydrationMarkerMaxMultiplicity": 0,
+            "leadingHydrationStartsPhysical": 0,
+            "leadingHydrationStartsLogical": 0,
+            "commentsByData": {},
+            "commentParents": {}
+          }
+        },
+        "legsPerSample": {
+          "nav_deep": 10,
+          "nav_teardown": 28,
+          "nav_mount": 17,
+          "nav_nested": 200,
+          "nav_deep_6x": 3
         }
       }
     },
@@ -643,8 +814,8 @@
       "name": "octane-tsrx-work",
       "ops": {
         "nav_deep_renderBlock": {
-          "median": 5119,
-          "min": 5119,
+          "median": 2,
+          "min": 2,
           "samples": 1
         },
         "nav_deep_componentSlot": {
@@ -653,13 +824,13 @@
           "samples": 1
         },
         "nav_deep_componentSlotVoid": {
-          "median": 3070,
-          "min": 3070,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_deep_componentSlotLite": {
-          "median": 2,
-          "min": 2,
+          "median": 3072,
+          "min": 3072,
           "samples": 1
         },
         "nav_deep_childSlot": {
@@ -698,8 +869,8 @@
           "samples": 1
         },
         "nav_deep_unmountBlock": {
-          "median": 5118,
-          "min": 5118,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_deep_unmountScope": {
@@ -708,8 +879,8 @@
           "samples": 1
         },
         "nav_teardown_renderBlock": {
-          "median": 160,
-          "min": 160,
+          "median": 2,
+          "min": 2,
           "samples": 1
         },
         "nav_teardown_componentSlot": {
@@ -718,13 +889,13 @@
           "samples": 1
         },
         "nav_teardown_componentSlotVoid": {
-          "median": 94,
-          "min": 94,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_teardown_componentSlotLite": {
-          "median": 3,
-          "min": 3,
+          "median": 97,
+          "min": 97,
           "samples": 1
         },
         "nav_teardown_childSlot": {
@@ -763,8 +934,8 @@
           "samples": 1
         },
         "nav_teardown_unmountBlock": {
-          "median": 5118,
-          "min": 5118,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_teardown_unmountScope": {
@@ -773,8 +944,8 @@
           "samples": 1
         },
         "nav_mount_renderBlock": {
-          "median": 5119,
-          "min": 5119,
+          "median": 2,
+          "min": 2,
           "samples": 1
         },
         "nav_mount_componentSlot": {
@@ -783,13 +954,13 @@
           "samples": 1
         },
         "nav_mount_componentSlotVoid": {
-          "median": 3070,
-          "min": 3070,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_mount_componentSlotLite": {
-          "median": 2,
-          "min": 2,
+          "median": 3072,
+          "min": 3072,
           "samples": 1
         },
         "nav_mount_childSlot": {
@@ -828,8 +999,8 @@
           "samples": 1
         },
         "nav_mount_unmountBlock": {
-          "median": 159,
-          "min": 159,
+          "median": 1,
+          "min": 1,
           "samples": 1
         },
         "nav_mount_unmountScope": {
@@ -838,8 +1009,8 @@
           "samples": 1
         },
         "nav_nested_renderBlock": {
-          "median": 160,
-          "min": 160,
+          "median": 3,
+          "min": 3,
           "samples": 1
         },
         "nav_nested_componentSlot": {
@@ -848,13 +1019,13 @@
           "samples": 1
         },
         "nav_nested_componentSlotVoid": {
-          "median": 94,
-          "min": 94,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_nested_componentSlotLite": {
-          "median": 3,
-          "min": 3,
+          "median": 97,
+          "min": 97,
           "samples": 1
         },
         "nav_nested_childSlot": {
@@ -893,8 +1064,8 @@
           "samples": 1
         },
         "nav_nested_unmountBlock": {
-          "median": 158,
-          "min": 158,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_nested_unmountScope": {
@@ -911,8 +1082,8 @@
       "name": "octane-jsx-work",
       "ops": {
         "nav_deep_renderBlock": {
-          "median": 6147,
-          "min": 6147,
+          "median": 4100,
+          "min": 4100,
           "samples": 1
         },
         "nav_deep_componentSlot": {
@@ -936,8 +1107,8 @@
           "samples": 1
         },
         "nav_deep_createElement": {
-          "median": 1029,
-          "min": 1029,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_deep_hostElementBody": {
@@ -966,8 +1137,8 @@
           "samples": 1
         },
         "nav_deep_unmountBlock": {
-          "median": 6144,
-          "min": 6144,
+          "median": 4097,
+          "min": 4097,
           "samples": 1
         },
         "nav_deep_unmountScope": {
@@ -976,8 +1147,8 @@
           "samples": 1
         },
         "nav_teardown_renderBlock": {
-          "median": 197,
-          "min": 197,
+          "median": 134,
+          "min": 134,
           "samples": 1
         },
         "nav_teardown_componentSlot": {
@@ -1001,8 +1172,8 @@
           "samples": 1
         },
         "nav_teardown_createElement": {
-          "median": 39,
-          "min": 39,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_teardown_hostElementBody": {
@@ -1031,8 +1202,8 @@
           "samples": 1
         },
         "nav_teardown_unmountBlock": {
-          "median": 6144,
-          "min": 6144,
+          "median": 4097,
+          "min": 4097,
           "samples": 1
         },
         "nav_teardown_unmountScope": {
@@ -1041,8 +1212,8 @@
           "samples": 1
         },
         "nav_mount_renderBlock": {
-          "median": 6147,
-          "min": 6147,
+          "median": 4100,
+          "min": 4100,
           "samples": 1
         },
         "nav_mount_componentSlot": {
@@ -1066,8 +1237,8 @@
           "samples": 1
         },
         "nav_mount_createElement": {
-          "median": 1029,
-          "min": 1029,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_mount_hostElementBody": {
@@ -1096,8 +1267,8 @@
           "samples": 1
         },
         "nav_mount_unmountBlock": {
-          "median": 194,
-          "min": 194,
+          "median": 131,
+          "min": 131,
           "samples": 1
         },
         "nav_mount_unmountScope": {
@@ -1106,8 +1277,8 @@
           "samples": 1
         },
         "nav_nested_renderBlock": {
-          "median": 197,
-          "min": 197,
+          "median": 134,
+          "min": 134,
           "samples": 1
         },
         "nav_nested_componentSlot": {
@@ -1131,8 +1302,8 @@
           "samples": 1
         },
         "nav_nested_createElement": {
-          "median": 39,
-          "min": 39,
+          "median": 0,
+          "min": 0,
           "samples": 1
         },
         "nav_nested_hostElementBody": {
@@ -1161,8 +1332,8 @@
           "samples": 1
         },
         "nav_nested_unmountBlock": {
-          "median": 192,
-          "min": 192,
+          "median": 129,
+          "min": 129,
           "samples": 1
         },
         "nav_nested_unmountScope": {

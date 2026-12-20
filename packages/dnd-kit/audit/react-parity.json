@@ -11,16 +11,9 @@
     "integrity": "sha256:33ce0c6b148117ab4568669492cd8187e8d04f3d1125cd26c598d9110a14e75e",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "absent",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "absent", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/dnd-kit/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/dnd-kit/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/dnd-kit/tests/parity"],
       "include": ["contracts\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -83,12 +76,12 @@
         {
           "path": "packages/dnd-kit/tests/_fixtures/differential.tsrx",
           "role": "support",
-          "sha256": "9beb4f248e0733255db2a3ab5bb87c54c1806483823d6cb4c69c3039749710e2"
+          "sha256": "39f4a7afb46ee84d0bd8c26eb13b95e702bfeeec9af2aef0eaa43ef5ab9e6cda"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/dnd-kit/audit/test-classifications.json",

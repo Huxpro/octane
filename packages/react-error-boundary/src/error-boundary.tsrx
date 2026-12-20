@@ -23,18 +23,17 @@ export function ErrorBoundary(props: ErrorBoundaryProps) @{
 
 	<NativeErrorBoundary
 		resetRef={nativeResetRef}
-		fallback={(error: unknown) =>
+		fallback={(error: unknown) => (
 			<CaughtError
 				error={error}
 				reset={nativeResetRef.current!}
 				resetErrorBoundary={resetErrorBoundary}
 				caughtRef={caughtRef}
 				propsRef={propsRef}
-			/>}
+			/>
+		)}
 	>
-		<ErrorBoundaryContext.Provider
-			value={idleContext}
-		>{props.children}</ErrorBoundaryContext.Provider>
+		<ErrorBoundaryContext value={idleContext}>{props.children}</ErrorBoundaryContext>
 	</NativeErrorBoundary>
 }
 
@@ -93,7 +92,7 @@ function CaughtError(props: {
 		throw props.error;
 	}
 
-	<ErrorBoundaryContext.Provider value={context}>{fallback}</ErrorBoundaryContext.Provider>
+	<ErrorBoundaryContext value={context}>{fallback}</ErrorBoundaryContext>
 }
 
 function hasArrayChanged(a: unknown[] = [], b: unknown[] = []): boolean {

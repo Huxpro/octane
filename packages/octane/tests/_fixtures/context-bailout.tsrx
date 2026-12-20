@@ -47,9 +47,9 @@ const OuterIndirection = memo(OuterIndirectionImpl);
 export function App(props) @{
 	log('App');
 	<div id="app-same">
-		<Ctx.Provider value={props.value}>
+		<Ctx value={props.value}>
 			<OuterIndirection />
-		</Ctx.Provider>
+		</Ctx>
 	</div>
 }
 
@@ -86,9 +86,9 @@ const PureIndirection = memo(PureIndirectionImpl);
 export function AppIndirect(props) @{
 	log('App');
 	<div id="app-indirect">
-		<Ctx.Provider value={props.value}>
+		<Ctx value={props.value}>
 			<PureIndirection />
-		</Ctx.Provider>
+		</Ctx>
 	</div>
 }
 
@@ -119,13 +119,15 @@ export function AppSiblings(props) @{
 	const [step, setStep] = useState(0);
 	log('App');
 	<div id="app-siblings">
-		<button id="bump" onClick={() => setStep(step + 1)}>{'bump'}</button>
-		<Ctx.Provider value={step}>
+		<button id="bump" onClick={() => setStep(step + 1)}>
+			{'bump'}
+		</button>
+		<Ctx value={step}>
 			<StaticContent />
 			@if (step > 0) {
 				<SibConsumer />
 			}
-		</Ctx.Provider>
+		</Ctx>
 	</div>
 }
 
@@ -138,7 +140,7 @@ export function AppSiblings(props) @{
 function RowImpl(props) @{
 	const value = use(Ctx);
 	log('Row:' + props.id);
-	<li class={'row-' + props.id as string}>{value as string}</li>
+	<li class={('row-' + props.id) as string}>{value as string}</li>
 }
 const Row = memo(RowImpl);
 
@@ -158,9 +160,9 @@ const ListWrapper = memo(ListWrapperImpl);
 export function AppList(props) @{
 	log('App');
 	<div id="app-list">
-		<Ctx.Provider value={props.value}>
+		<Ctx value={props.value}>
 			<ListWrapper ids={props.ids} showExtra={true} />
-		</Ctx.Provider>
+		</Ctx>
 	</div>
 }
 
@@ -197,8 +199,8 @@ const OuterWrap = memo(OuterWrapImpl);
 export function AppInterleaved(props) @{
 	log('App');
 	<div id="app-interleaved">
-		<Ctx.Provider value={props.value}>
+		<Ctx value={props.value}>
 			<OuterWrap label={props.label} />
-		</Ctx.Provider>
+		</Ctx>
 	</div>
 }

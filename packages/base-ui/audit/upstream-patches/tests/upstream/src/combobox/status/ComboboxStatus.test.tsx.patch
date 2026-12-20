@@ -1,0 +1,21 @@
+diff --git a/tests/upstream/src/combobox/status/ComboboxStatus.test.tsx b/tests/upstream/src/combobox/status/ComboboxStatus.test.tsx
+--- a/tests/upstream/src/combobox/status/ComboboxStatus.test.tsx
++++ b/tests/upstream/src/combobox/status/ComboboxStatus.test.tsx
+@@ -43,7 +43,7 @@ describe('<Combobox.Status />', () => {
+ 
+     clock.withFakeTimers();
+ 
+-    function StatusTest(props: { children?: React.ReactNode }) {
++    function StatusTest(props: { children?: React.OctaneNode }) {
+       return (
+         <Combobox.Root defaultOpen>
+           <Combobox.Input />
+@@ -90,7 +90,7 @@ describe('<Combobox.Status />', () => {
+           <Combobox.Portal>
+             <Combobox.Positioner>
+               <Combobox.Popup>
+-                <Combobox.Status render={<p data-testid="custom-status" />}>
++                <Combobox.Status render={(props) => <p {...props} data-testid="custom-status" />}>
+                   Searching…
+                 </Combobox.Status>
+                 <Combobox.List>

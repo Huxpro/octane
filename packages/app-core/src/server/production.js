@@ -18,20 +18,29 @@
  * BUILT dist/client/index.html (hashed hydrate script already in place, so
  * nothing is injected per-request), per-route `<link rel=stylesheet/modulepreload>`
  * tags from the client manifest join the head, and render errors produce a
- * plain 500 (no dev stack page). Keep the two files in sync when the shape
- * changes.
+ * plain 500 (no dev stack page). Both handlers use the shared route-data
+ * serializer when the hydration payload shape changes.
  */
 
 import { createRouter } from './router.js';
 import { createContext, runMiddlewareChain } from './middleware.js';
 import { handleRpcRequest } from './rpc.js';
-import { rpcIdCollision } from './rpc-registry.js';
+import { setRequestContextSource } from './request-context.js';
+import { createServerCallHost } from './server-calls.js';
+import { runServerRequest } from './signal-owners.js';
+import { buildRpcDescriptors } from './rpc-registry.js';
 import { handleServerRoute } from './server-route.js';
 import { composeHtmlStream } from './html-stream.js';
+import { serializeRouteData } from './route-data.js';
+import { provideRouteData } from './data-route.js';
+import { loadRouterRoute } from './router-route.js';
+import { beforeBodyEnd, endRoute, failRoute, routeEnding, routeSeedScripts } from '../seeds.js';
 import {
 	applyHydrationNonce,
 	getContextNonce,
 	nonceAttribute,
+	prepareStreamingHydrationTemplate,
+	replaceHydrationEntrySource,
 	splitSsrTemplate,
 	validateSsrTemplate,
 } from './html-template.js';
@@ -53,6 +62,8 @@ import {
 import { patch_global_fetch, build_rpc_lookup, is_rpc_request } from '@ripple-ts/adapter/rpc';
 
 export { resolveOctaneConfig } from '../resolve-config.js';
+export { provideRouteData } from './data-route.js';
+export { loadRouterRoute } from './router-route.js';
 
 const HEAD_MARKER = '<!--ssr-head-->';
 const BODY_MARKER = '<!--ssr-body-->';
@@ -69,7 +80,7 @@ const FETCH_COORDINATOR_KEY = Symbol.for('octane.app-core.fetch-coordinator');
 
 /**
  * @typedef {Object} FetchCoordinator
- * @property {import('@ripple-ts/adapter/rpc').AsyncContext<{ origin?: string, platform?: unknown }>} asyncContext
+ * @property {import('@octanejs/app-core').RpcRequestOptions['asyncContext']} asyncContext
  * @property {((request: Request, platform?: unknown) => Promise<Response>) | null} handler
  */
 
@@ -101,34 +112,6 @@ function getFetchCoordinator(runtime) {
 }
 
 /**
- * Name every server function id, built once per handler.
- *
- * `build_rpc_lookup` keeps only the namespace object and export name, but a
- * middleware policy needs the declaring module before the function is resolved.
- *
- * @param {Record<string, Record<string, Function>>} rpcModules
- * @param {(value: string) => string} hashFn
- * @returns {Map<string, { module: string, export: string }>}
- */
-function buildRpcDescriptors(rpcModules, hashFn) {
-	/** @type {Map<string, { module: string, export: string }>} */
-	const descriptors = new Map();
-	for (const [entryPath, serverObj] of Object.entries(rpcModules)) {
-		for (const funcName of Object.keys(serverObj)) {
-			const id = hashFn(entryPath + '#' + funcName);
-			// Each manifest entry is listed once, so an id already taken here is a
-			// genuine collision. `build_rpc_lookup` would resolve it by overwriting.
-			const existing = descriptors.get(id);
-			if (existing !== undefined) {
-				throw rpcIdCollision(id, existing, { module: entryPath, export: funcName });
-			}
-			descriptors.set(id, { module: entryPath, export: funcName });
-		}
-	}
-	return descriptors;
-}
-
-/**
  * Split the immutable, validated production template around both insertion
  * markers once. Dynamic head content is then concatenated into the prepared
  * fragments without rescanning the complete template on every request.
@@ -138,9 +121,16 @@ function buildRpcDescriptors(rpcModules, hashFn) {
  * the body-marker contract.
  *
  * @param {string} html
+ * @param {boolean} [earlyHydration]
  * @returns {(headContent: string) => string[]}
  */
-function prepareSsrTemplate(html) {
+function prepareSsrTemplate(html, earlyHydration = false) {
+	let afterShell = '';
+	if (earlyHydration) {
+		const prepared = prepareStreamingHydrationTemplate(html);
+		html = prepared.html;
+		afterShell = prepared.afterShell;
+	}
 	const [prefix, suffix] = splitSsrTemplate(html);
 	const prefixHeadAt = prefix.indexOf(HEAD_MARKER);
 	const headInPrefix = prefixHeadAt !== -1;
@@ -153,14 +143,15 @@ function prepareSsrTemplate(html) {
 		const nextPrefix = headInPrefix ? beforeHead + headContent + afterHead : prefix;
 		const nextSuffix = headInPrefix ? suffix : beforeHead + headContent + afterHead;
 		if (headContent.includes(BODY_MARKER) || BODY_CLOSE_TAG.test(headContent)) {
-			return splitSsrTemplate(nextPrefix + BODY_MARKER + nextSuffix);
+			return [...splitSsrTemplate(nextPrefix + BODY_MARKER + nextSuffix), afterShell];
 		}
-		return [nextPrefix, nextSuffix];
+		return [nextPrefix, nextSuffix, afterShell];
 	};
 }
 
 /**
  * @typedef {import('@octanejs/app-core').RenderRoute} RenderRoute
+ * @typedef {import('@octanejs/app-core').RouterRoute} RouterRoute
  * @typedef {import('@octanejs/app-core').Middleware} Middleware
  * @typedef {import('@octanejs/app-core').Context} Context
  */
@@ -170,7 +161,7 @@ function prepareSsrTemplate(html) {
 
 /**
  * @typedef {Object} PreparedRenderRoute
- * @property {number} index
+ * @property {number | undefined} index
  * @property {string | undefined} assetHead
  */
 
@@ -182,13 +173,14 @@ function prepareSsrTemplate(html) {
  * never serve.
  *
  * @param {import('@octanejs/app-core').Route[]} routes
- * @returns {Map<RenderRoute, PreparedRenderRoute>}
+ * @returns {Map<RenderRoute | RouterRoute, PreparedRenderRoute>}
  */
 function prepareRenderRoutes(routes) {
-	/** @type {Map<RenderRoute, PreparedRenderRoute>} */
+	/** @type {Map<RenderRoute | RouterRoute, PreparedRenderRoute>} */
 	const prepared = new Map();
 	let index = 0;
 	for (const route of routes) {
+		if (route.type === 'router') prepared.set(route, { index: undefined, assetHead: undefined });
 		if (route.type !== 'render') continue;
 		// Preserve Array#indexOf semantics if a caller reuses one route object.
 		if (!prepared.has(route)) prepared.set(route, { index, assetHead: undefined });
@@ -198,9 +190,101 @@ function prepareRenderRoutes(routes) {
 }
 
 /**
+ * Freeze the client-build lookup behind the renderer's narrow per-boundary
+ * resolver. Request renders can then join immutable asset identity with their
+ * own encoded captures without consulting global mutable state.
+ *
+ * @param {ServerManifest['independentHydration']} manifest
+ * @returns {import('octane/server').RenderOptions['independentHydration'] | undefined}
+ */
+function prepareIndependentHydration(manifest) {
+	if (manifest == null) return undefined;
+	if (
+		manifest.version !== 1 ||
+		typeof manifest.buildId !== 'string' ||
+		manifest.buildId.length === 0 ||
+		manifest.widgets === null ||
+		typeof manifest.widgets !== 'object' ||
+		Array.isArray(manifest.widgets)
+	) {
+		throw new TypeError('Invalid independent Hydrate build manifest.');
+	}
+	return Object.freeze({
+		buildId: manifest.buildId,
+		resolve(boundaryId) {
+			const entry = manifest.widgets[boundaryId];
+			if (
+				entry === null ||
+				typeof entry !== 'object' ||
+				entry.version !== 1 ||
+				entry.boundaryId !== boundaryId ||
+				typeof entry.moduleId !== 'string' ||
+				!Array.isArray(entry.styles) ||
+				!entry.styles.every((style) => typeof style === 'string') ||
+				entry.parentDependencies !== false
+			) {
+				return undefined;
+			}
+			return { moduleId: entry.moduleId, styles: entry.styles };
+		},
+	});
+}
+
+/**
+ * Snapshot completed build authority once per handler, never from request data.
+ * Legacy custom handlers without a client build retain their existing path.
  * @param {ServerManifest} manifest
- * @param {RenderRoute} route
- * @param {string | undefined} entryPath
+ * @returns {import('@octanejs/app-core/production').ClientBuildManifest | undefined}
+ */
+function prepareClientBuild(manifest) {
+	const build = manifest.clientBuild;
+	if (build == null) return undefined;
+	if (
+		build.version !== 1 ||
+		typeof build.buildId !== 'string' ||
+		build.buildId.length === 0 ||
+		(build.mode !== 'production' && build.mode !== 'development') ||
+		typeof build.capabilities?.independentHydration !== 'boolean'
+	) {
+		throw new TypeError('Invalid completed client build metadata.');
+	}
+	if (
+		(manifest.independentHydration != null &&
+			manifest.independentHydration.buildId !== build.buildId) ||
+		(build.capabilities.independentHydration && manifest.independentHydration == null) ||
+		(!build.capabilities.independentHydration &&
+			manifest.independentHydration != null &&
+			Object.keys(manifest.independentHydration.widgets).length !== 0)
+	) {
+		throw new Error('Independent Hydrate metadata does not match the completed client build.');
+	}
+	return Object.freeze({
+		version: 1,
+		buildId: build.buildId,
+		mode: build.mode,
+		capabilities: Object.freeze({ independentHydration: build.capabilities.independentHydration }),
+	});
+}
+
+/**
+ * The normalized no-nonce template and its prepared splits, for one bootstrap.
+ * @param {string} template
+ */
+function createTemplateSet(template) {
+	const normalized = applyHydrationNonce(template, null);
+	/** @type {ReturnType<typeof prepareSsrTemplate> | undefined} */
+	let early;
+	return {
+		template,
+		split: prepareSsrTemplate(normalized),
+		early: () => (early ??= prepareSsrTemplate(normalized, true)),
+	};
+}
+
+/**
+ * @param {ServerManifest} manifest
+ * @param {RenderRoute | RouterRoute} route
+ * @param {string | undefined} entryPath The page module, or a router route's `routes` module
  * @returns {string}
  */
 function prepareRouteAssetHead(manifest, route, entryPath) {
@@ -212,7 +296,7 @@ function prepareRouteAssetHead(manifest, route, entryPath) {
 		const stylesheets = new Set();
 		for (const modulePath of [
 			entryPath,
-			route.layout,
+			route.type === 'render' ? route.layout : undefined,
 			manifest.rootBoundary?.pending ? manifest.rootBoundaryEntries?.pending?.path : undefined,
 			manifest.rootBoundary?.catch ? manifest.rootBoundaryEntries?.catch?.path : undefined,
 		]) {
@@ -226,7 +310,9 @@ function prepareRouteAssetHead(manifest, route, entryPath) {
 	}
 	// Only the page chunk was already eager; do not promote layout, fallback,
 	// or island JavaScript while making their server-rendered CSS available.
-	const entryAssets = entryPath ? clientAssets?.[entryPath] : undefined;
+	// An islands-only route never loads its page chunk at all.
+	const entryAssets =
+		entryPath && route.hydrate !== 'islands' ? clientAssets?.[entryPath] : undefined;
 	if (entryAssets?.js) {
 		tags.push(`<link rel="modulepreload" href="/${entryAssets.js}">`);
 	}
@@ -255,12 +341,31 @@ export function createHandler(manifest, deps) {
 	const trustProxy = manifest.trustProxy ?? false;
 	const rpcPolicy = manifest.rpc;
 	const runtime = manifest.runtime;
+	const independentHydration = prepareIndependentHydration(manifest.independentHydration);
+	const clientBuild = prepareClientBuild(manifest);
 	validateSsrTemplate(htmlTemplate);
 	// Also pin the built-template contract up front. The marker is emitted by
 	// the integration's HTML transform and survives source hashing. Prepare the
 	// normalized no-nonce template once: this is the common request path, and its
 	// static fragments are identical for every request handled by this manifest.
-	const splitHydrationTemplate = prepareSsrTemplate(applyHydrationNonce(htmlTemplate, null));
+	const fullTemplate = createTemplateSet(htmlTemplate);
+	// An islands-only route serves the same document with the renderer-free
+	// entry, so its shell's JavaScript is never requested.
+	const islandsTemplate = manifest.routes.some(
+		(route) => route.type === 'render' && route.hydrate === 'islands',
+	)
+		? createTemplateSet(
+				replaceHydrationEntrySource(
+					htmlTemplate,
+					manifest.islandsEntry ??
+						(() => {
+							throw new Error(
+								"[octane] RenderRoute hydrate: 'islands' requires a client build with an islands entry.",
+							);
+						})(),
+				),
+			)
+		: null;
 
 	// RPC lookup for statically imported `module server` functions
 	// (compiler hash → server function).
@@ -300,6 +405,10 @@ export function createHandler(manifest, deps) {
 					return rpcDescriptors?.get(hash) ?? null;
 				},
 				executeServerFunction,
+				streamServerFunction: deps.streamServerFunction,
+				batchServerFunctions: deps.batchServerFunctions,
+				signalOwners: deps.signalOwners,
+				resultLimits: rpcPolicy?.resultLimits,
 				asyncContext,
 				trustProxy,
 				middlewares: globalMiddlewares,
@@ -309,7 +418,13 @@ export function createHandler(manifest, deps) {
 			});
 		}
 
-		const match = router.match(method, url.pathname);
+		let match;
+		try {
+			match = router.match(method, url.pathname);
+		} catch {
+			// A route parameter with a malformed percent escape cannot be decoded.
+			return new Response('Bad Request', { status: 400 });
+		}
 		if (!match) {
 			// Static assets never reach here (the static layer — the built-in Node
 			// server, or the platform's file serving — runs first); an app with a
@@ -319,63 +434,116 @@ export function createHandler(manifest, deps) {
 		}
 
 		const context = createContext(request, match.params, platform);
-
-		try {
-			if (match.route.type === 'render') {
+		if (clientBuild != null) Object.defineProperty(context, 'clientBuild', { value: clientBuild });
+		if (manifest.clientAssets != null)
+			Object.defineProperty(context, 'clientAssets', { value: manifest.clientAssets });
+		const run = async () => {
+			try {
+				const route = match.route;
+				if (route.type === 'server') {
+					return await handleServerRoute(route, context, globalMiddlewares);
+				}
 				return await runMiddlewareChain(
 					context,
 					globalMiddlewares,
-					match.route.before || [],
-					async () => renderRoute(/** @type {RenderRoute} */ (match.route), context),
+					route.before || [],
+					async () => renderRoute(route, context),
 					[],
 				);
+			} catch (error) {
+				failRoute(context);
+				console.error('[octane] Request error:', error);
+				return new Response('Internal Server Error', { status: 500 });
 			}
-			return await handleServerRoute(match.route, context, globalMiddlewares);
-		} catch (error) {
-			console.error('[octane] Request error:', error);
-			return new Response('Internal Server Error', { status: 500 });
-		}
+		};
+		if (!asyncContext) return run();
+		setRequestContextSource(asyncContext);
+		const origin = url.origin;
+		return runServerRequest(
+			asyncContext,
+			{
+				origin,
+				platform,
+				context,
+				serverCallHost: createServerCallHost(context, {
+					asyncContext,
+					middlewares: globalMiddlewares,
+					origin,
+				}),
+			},
+			deps.signalOwners,
+			run,
+		);
 	};
 
 	if (fetchCoordinator) fetchCoordinator.handler = handler;
 
 	/**
-	 * Render a RenderRoute — the production twin of dev's `handleRenderRoute`.
+	 * Render a RenderRoute or RouterRoute — the production twin of dev's
+	 * `handleRenderRoute`.
 	 *
-	 * @param {RenderRoute} route
+	 * @param {RenderRoute | RouterRoute} route
 	 * @param {Context} context
 	 * @returns {Promise<Response>}
 	 */
 	async function renderRoute(route, context) {
 		const preparedRoute = preparedRenderRoutes.get(route);
-		const entryPath = get_route_entry_path(route.entry);
-		const exportName = get_route_entry_export_name(route.entry);
-		const PageComponent = entryPath
-			? get_component_export(manifest.components[entryPath] ?? {}, exportName)
-			: null;
-		if (!PageComponent) {
-			throw new Error(`Component not found for route ${route.path}`);
-		}
-
 		// Identical props to dev: `{ params, url }`, url origin-free so the client
 		// re-renders the exact string.
 		const requestUrl = context.url.pathname + context.url.search;
-		const pageProps = { params: context.params, url: requestUrl, state: context.state };
 		const nonce = getContextNonce(context);
-
+		/** @type {string | undefined} */
+		let entryPath;
+		/** @type {string | undefined} */
+		let exportName;
 		let RootComponent;
-		if (route.layout) {
-			const LayoutComponent = get_component_export(manifest.layouts[route.layout] ?? {}, undefined);
-			if (!LayoutComponent) {
-				throw new Error(`No layout component found for ${route.layout}`);
+		let status;
+		let routerHead = '';
+		if (route.type === 'router') {
+			entryPath = route.routes;
+			const routerServer = deps.router;
+			const module = manifest.components[entryPath];
+			if (!routerServer || !module) {
+				throw new Error(`Route module ${entryPath} not found for route ${route.path}`);
 			}
-			RootComponent = createLayoutWrapper(
-				/** @type {any} */ (LayoutComponent),
-				/** @type {any} */ (PageComponent),
-				pageProps,
-			);
+			const loaded = await loadRouterRoute(routerServer, module, route, context, {
+				buildId: clientBuild?.buildId,
+				trustProxy,
+				allowedOrigins: rpcPolicy?.allowedOrigins ?? [],
+			});
+			if (loaded instanceof Response) return loaded;
+			RootComponent = createPropsWrapper(/** @type {any} */ (routerServer.RouterProvider), {
+				router: loaded.router,
+			});
+			status = loaded.status;
+			routerHead = loaded.head;
 		} else {
-			RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			entryPath = get_route_entry_path(route.entry);
+			exportName = get_route_entry_export_name(route.entry);
+			const PageComponent = entryPath
+				? get_component_export(manifest.components[entryPath] ?? {}, exportName)
+				: null;
+			if (!PageComponent) {
+				throw new Error(`Component not found for route ${route.path}`);
+			}
+			const pageProps = { params: context.params, url: requestUrl, state: context.state };
+			if (route.layout) {
+				const LayoutComponent = get_component_export(
+					manifest.layouts[route.layout] ?? {},
+					undefined,
+				);
+				if (!LayoutComponent) {
+					throw new Error(`No layout component found for ${route.layout}`);
+				}
+				RootComponent = createLayoutWrapper(
+					/** @type {any} */ (LayoutComponent),
+					/** @type {any} */ (PageComponent),
+					pageProps,
+				);
+			} else {
+				RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			}
+			status = route.status ?? 200;
 		}
 		RootComponent = createRootBoundaryWrapper(
 			RootComponent,
@@ -385,20 +553,31 @@ export function createHandler(manifest, deps) {
 			},
 			deps,
 		);
+		RootComponent = provideRouteData(context, manifest.data, RootComponent);
 
-		// The hydration payload — SAME keys, SAME order as dev render-route.js, so
-		// the data script is byte-identical between dev and production.
-		const routeData = JSON.stringify({
-			entry: entryPath,
+		// Share payload ordering and script escaping with the dev handler.
+		const streamedSignals =
+			clientBuild == null
+				? undefined
+				: {
+						buildId: clientBuild.buildId,
+						documentId: crypto.randomUUID(),
+					};
+		const routeData = serializeRouteData({
+			entry: route.type === 'render' ? entryPath : undefined,
+			router: route.type === 'router' ? entryPath : undefined,
 			exportName: exportName ?? null,
-			layout: route.layout ?? null,
+			layout: (route.type === 'render' && route.layout) || null,
 			routeIndex: preparedRoute?.index,
 			params: context.params,
 			url: requestUrl,
 			preHydrate: manifest.preHydrate ?? null,
+			data: manifest.data?.path ?? null,
 			rootBoundary: manifest.rootBoundaryEntries ?? { pending: null, catch: null },
+			clientBuild,
+			streamedSignals,
 		});
-		const dataScript = `<script id="__octane_data" type="application/json"${nonceAttribute(nonce)}>${escapeScript(routeData)}</script>`;
+		const dataScript = `<script id="__octane_data" type="application/json"${nonceAttribute(nonce)}>${routeData}</script>`;
 
 		// The page, layout, and configured root fallbacks can all contribute
 		// server HTML before hydration. Their asset records also include CSS for
@@ -409,10 +588,12 @@ export function createHandler(manifest, deps) {
 			assetHead = prepareRouteAssetHead(manifest, route, entryPath);
 			if (preparedRoute) preparedRoute.assetHead = assetHead;
 		}
-		const headContent = assetHead === '' ? dataScript : assetHead + '\n' + dataScript;
-		const noncedTemplate = nonce === null ? null : applyHydrationNonce(htmlTemplate, nonce);
+		const headContent =
+			(assetHead === '' ? dataScript : assetHead + '\n' + dataScript) + routerHead;
+		const templates =
+			route.hydrate === 'islands' ? (islandsTemplate ?? fullTemplate) : fullTemplate;
+		const noncedTemplate = nonce === null ? null : applyHydrationNonce(templates.template, nonce);
 
-		const status = route.status ?? 200;
 		const headers = { 'Content-Type': 'text/html; charset=utf-8' };
 
 		// `headChannel: 'separate'` below: this handler renders the ROUTE into the
@@ -427,12 +608,12 @@ export function createHandler(manifest, deps) {
 		// `$&`, `` $` ``, `$'` and `$1` in the inserted text expand against the
 		// match, and this text now carries author-controlled metadata as well as
 		// the serialized route data.
-		/** @param {string} hoistedHead */
-		const splitAroundBody = (hoistedHead) => {
+		/** @param {string} hoistedHead @param {boolean} [earlyHydration] */
+		const splitAroundBody = (hoistedHead, earlyHydration = false) => {
 			const completeHead = headContent + hoistedHead;
-			return noncedTemplate === null
-				? splitHydrationTemplate(completeHead)
-				: splitSsrTemplate(noncedTemplate.replace(HEAD_MARKER, () => completeHead));
+			if (noncedTemplate !== null)
+				return prepareSsrTemplate(noncedTemplate, earlyHydration)(completeHead);
+			return (earlyHydration ? templates.early() : templates.split)(completeHead);
 		};
 
 		if (manifest.render === 'buffered') {
@@ -447,22 +628,35 @@ export function createHandler(manifest, deps) {
 			} = await prerender(RootComponent, undefined, {
 				nonce: nonce ?? undefined,
 				headChannel: 'separate',
+				...(streamedSignals === undefined ? {} : { streamedSignals }),
+				...(independentHydration === undefined ? {} : { independentHydration }),
 				signal: context.request.signal,
 				onError(/** @type {unknown} */ error) {
 					console.error('[octane] SSR render error:', error);
 				},
 			});
 			const [prefix, suffix] = splitAroundBody(head ?? '');
-			return new Response(prefix + css + body + suffix, { status, headers });
+			const seeds = await routeSeedScripts(context, nonceAttribute(nonce));
+			endRoute(context);
+			return new Response(prefix + css + body + beforeBodyEnd(suffix, seeds), {
+				status,
+				headers,
+			});
 		}
 
 		// Streaming (default): shell flushes at first await, suspense segments
 		// stream out-of-order behind it — identical to dev.
 		let hoistedHead = '';
+		let earlyHydration = clientBuild?.capabilities.independentHydration === true;
 		/** @type {ReadableStream<Uint8Array>} */
 		const renderStream = await renderToReadableStream(RootComponent, undefined, {
+			onEarlyHydrationReady() {
+				earlyHydration = true;
+			},
 			nonce: nonce ?? undefined,
 			headChannel: 'separate',
+			...(streamedSignals === undefined ? {} : { streamedSignals }),
+			...(independentHydration === undefined ? {} : { independentHydration }),
 			// Fires before the shell is written, so the metadata is in hand before
 			// the template prefix (which carries `<head>`) is composed below.
 			onHeadReady(/** @type {string} */ head) {
@@ -474,20 +668,17 @@ export function createHandler(manifest, deps) {
 			},
 		});
 
-		const [prefix, suffix] = splitAroundBody(hoistedHead);
-		const body = composeHtmlStream(prefix, renderStream, suffix);
+		const [prefix, suffix, afterShell] = splitAroundBody(hoistedHead, earlyHydration);
+		const body = composeHtmlStream(
+			prefix,
+			renderStream,
+			suffix,
+			afterShell,
+			routeEnding(context, nonceAttribute(nonce)),
+		);
 
 		return new Response(body, { status, headers });
 	}
 
 	return handler;
-}
-
-/**
- * Escape script content to prevent XSS in the inline JSON data block.
- * @param {string} str
- * @returns {string}
- */
-function escapeScript(str) {
-	return str.replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 }

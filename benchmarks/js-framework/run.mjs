@@ -30,10 +30,29 @@ import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { deterministicCount } from '../lib/dom-nodes.mjs';
 import { scoreOf, summarizeSamples, timingStatForJson } from '../lib/stats.mjs';
+import {
+	CANONICAL_OPS,
+	DIRECT_LIST_MOUNTS,
+	ROW_COUNT,
+	calibrate,
+	ensureState,
+	seedRandom,
+	selectorsFor,
+	sleep,
+	timeClick,
+	verifyDirectListMount,
+	verifySelection,
+} from './operations.mjs';
 
-const ITER = parseInt(process.argv[2] || '8', 10);
-const ROW_COUNT = 1000;
-const ROW_COUNT_LARGE = 10000; // matches the canonical suite's runlots / clear table size
+// Opt-in diagnostic matching the older 1k clear comparison. Keep the canonical
+// 10k suite and its historical baseline unchanged.
+const CLEAR_1K = process.env.CLEAR_1K === '1';
+const ITER = parseInt(process.argv[2] || (CLEAR_1K ? '15' : '8'), 10);
+const WARMUP = CLEAR_1K ? 5 : 3;
+const CPU_THROTTLE = Number(process.env.CPU_THROTTLE || 1);
+if (!Number.isFinite(CPU_THROTTLE) || CPU_THROTTLE < 1) {
+	throw new Error('CPU_THROTTLE must be a number >= 1');
+}
 
 const TARGETS = process.env.TARGETS
 	? JSON.parse(process.env.TARGETS)
@@ -46,231 +65,14 @@ const TARGETS = process.env.TARGETS
 			{ name: 'vue-vapor', url: 'http://localhost:5180/', ready: '#run' },
 			{ name: 'preact', url: 'http://localhost:5260/', ready: '#run' },
 			{ name: 'svelte', url: 'http://localhost:5271/', ready: '#run' },
+			{ name: 'inferno', url: 'http://localhost:5320/', ready: '#run' },
 		];
 
-const OPS = [
-	{ name: 'run', pre: 'empty', click: '#run' },
-	{ name: 'replace', pre: 'rows', click: '#run' },
-	// Canonical krausest "append 1,000 rows to a table of 1,000 rows". The
-	// next op's ensureState sees 2000 rows ≠ 1000 and rebuilds via #run.
-	{ name: 'add', pre: 'rows', click: '#add' },
-	{ name: 'update', pre: 'rows', click: '#update' },
-	{
-		name: 'select',
-		pre: 'rows',
-		click: 'tbody tr:nth-child(5) td:nth-child(2) a',
-		alternateClick: 'tbody tr:nth-child(6) td:nth-child(2) a',
-	},
-	{ name: 'swap', pre: 'rows', click: '#swaprows' },
-	{ name: 'remove', pre: 'rows', click: 'tbody tr:nth-child(5) td:nth-child(3) a' },
-	{ name: 'runlots', pre: 'empty', click: '#runlots' },
-	{
-		name: 'select_lots',
-		pre: 'rows-large',
-		click: 'tbody tr:nth-child(5000) td:nth-child(2) a',
-		alternateClick: 'tbody tr:nth-child(5001) td:nth-child(2) a',
-	},
-	// Canonical js-framework-benchmark `clear` measures clearing the
-	// 10K-row table that `runlots` populated — NOT the 1K-row table from
-	// `run`. The previous `pre: 'rows'` rebuilt 1K rows before the timed
-	// click, so reported numbers were ~10x too fast and not comparable to
-	// the upstream suite. Use `rows-large` to ensure the 10K state first.
-	{ name: 'clear', pre: 'rows-large', click: '#clear' },
-];
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Use the same data stream for every target. Label generation is inside the
-// measured create operations, so uncontrolled randomness would add dialect
-// noise through different string lengths and allocation patterns.
-const seedRandom = (page) =>
-	page.evaluate(() => {
-		let state = 0x5eed5eed >>> 0;
-		Math.random = () => {
-			state = (state + 0x6d2b79f5) | 0;
-			let value = Math.imul(state ^ (state >>> 15), 1 | state);
-			value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
-			return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-		};
-	});
-
-async function ensureState(page, pre) {
-	if (pre === 'empty') {
-		await page.evaluate(() => {
-			const btn = document.getElementById('clear');
-			if (btn) btn.click();
-		});
-		await page.waitForFunction(() => document.querySelectorAll('tbody tr').length === 0, {
-			timeout: 5000,
-		});
-	} else if (pre === 'rows') {
-		const cnt = await page.evaluate(() => document.querySelectorAll('tbody tr').length);
-		if (cnt !== ROW_COUNT) {
-			await page.evaluate(() => document.getElementById('run').click());
-			await page.waitForFunction(
-				(n) => document.querySelectorAll('tbody tr').length === n,
-				ROW_COUNT,
-				{ timeout: 5000 },
-			);
-		}
-	} else if (pre === 'rows-large') {
-		const cnt = await page.evaluate(() => document.querySelectorAll('tbody tr').length);
-		if (cnt !== ROW_COUNT_LARGE) {
-			await page.evaluate(() => document.getElementById('runlots').click());
-			await page.waitForFunction(
-				(n) => document.querySelectorAll('tbody tr').length === n,
-				ROW_COUNT_LARGE,
-				{ timeout: 5000 },
-			);
-		}
-	}
-	await sleep(20);
-}
-
-// Time ONLY the click handler's commit: the target commits its DOM mutation
-// synchronously on the discrete click (octane flushes on the event), so the
-// post-click rAF + task wait was pure noise — ~16ms of frame latency + the paint
-// of up to 10K rows, which swamped and destabilised the real JS work. A gc()
-// right before each sample keeps a surprise collection from inflating it.
-//
-// Any TARGETS added here must either commit synchronously on click
-// (react/ripple flushSync, solid flush()) or — for frameworks with no public
-// sync flush (vue-vapor) — expose `window.__benchFlush = () => <promise that
-// resolves once the scheduler has flushed>`; the timed window then extends
-// until that promise settles, so the framework's own microtask scheduling cost
-// stays inside the measurement.
-async function timeClick(page, sel) {
-	return await page.evaluate(async (sel) => {
-		const el = document.querySelector(sel);
-		if (!el) throw new Error('selector not found: ' + sel);
-		const flush = window.__benchFlush;
-		(window.gc || (() => {}))();
-		const t0 = performance.now();
-		el.click();
-		if (flush) await flush();
-		return performance.now() - t0;
-	}, sel);
-}
-
-async function verifySelection(page, selector) {
-	await page.evaluate((selector) => {
-		const expected = document.querySelector(selector)?.closest('tr');
-		const selected = document.querySelectorAll('tbody tr.danger');
-		if (expected && selected.length === 1 && selected[0] === expected) return;
-
-		const rowId = (row) => row.querySelector('td')?.textContent || '(missing id)';
-		throw new Error(
-			'selection gate failed: expected only ' +
-				(expected ? rowId(expected) : '(missing row)') +
-				', found ' +
-				(Array.from(selected, rowId).join(', ') || '(none)'),
-		);
-	}, selector);
-}
-
-// Mount optimizations must retain ordinary live-parent insertion semantics.
-// Keep browser-visible instrumentation entirely outside every timed sample.
-async function verifyDirectListMount(page, operation) {
-	await ensureState(page, operation.initialRows === 0 ? 'empty' : 'rows');
-	return await page.evaluate(async (operation) => {
-		const tbody = document.querySelector('tbody');
-		if (!tbody?.isConnected) throw new Error('mount gate: missing connected table body');
-		const before = Array.from(tbody.querySelectorAll('tr'));
-		if (before.length !== operation.initialRows) {
-			throw new Error(`mount gate: expected ${operation.initialRows} initial rows`);
-		}
-		const rowId = (row) => Number(row.firstElementChild?.textContent);
-		const survivors = new Map(before.map((row) => [rowId(row), row]));
-
-		const work = { liveParentInsertions: 0, fragmentCommits: 0, fragmentRows: 0 };
-		const originals = [];
-		const instrument = (prototype, name) => {
-			const original = prototype[name];
-			if (typeof original !== 'function') return;
-			originals.push([prototype, name, original]);
-			prototype[name] = function (...args) {
-				if (this === tbody) {
-					work.liveParentInsertions++;
-					for (const node of args) {
-						if (node?.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
-							work.fragmentCommits++;
-							work.fragmentRows += node.querySelectorAll('tr').length;
-						}
-					}
-				}
-				return Reflect.apply(original, this, args);
-			};
-		};
-		for (const name of ['insertBefore', 'appendChild', 'replaceChild']) {
-			instrument(Node.prototype, name);
-		}
-		for (const name of ['append', 'prepend', 'replaceChildren']) {
-			instrument(Element.prototype, name);
-		}
-
-		try {
-			const button = document.getElementById(operation.button);
-			if (!button) throw new Error(`mount gate: missing #${operation.button}`);
-			button.click();
-			if (window.__benchFlush) await window.__benchFlush();
-		} finally {
-			for (const [prototype, name, original] of originals.reverse()) {
-				prototype[name] = original;
-			}
-		}
-
-		const rows = Array.from(tbody.querySelectorAll('tr'));
-		const expectedRows = operation.initialRows + operation.addedRows;
-		if (rows.length !== expectedRows) {
-			throw new Error(`mount gate: expected ${expectedRows} rows, found ${rows.length}`);
-		}
-		const insertionIndex =
-			operation.insertion === 'prepend'
-				? 0
-				: operation.insertion === 'middle'
-					? operation.initialRows >> 1
-					: operation.initialRows;
-		const inserted = rows.slice(insertionIndex, insertionIndex + operation.addedRows);
-		const firstInsertedId = rowId(inserted[0]);
-		if (!Number.isSafeInteger(firstInsertedId)) throw new Error('mount gate: invalid row id');
-		let survivorIndex = 0;
-		for (let index = 0; index < rows.length; index++) {
-			const row = rows[index];
-			const id = rowId(row);
-			const isInserted = index >= insertionIndex && index < insertionIndex + operation.addedRows;
-			if (!row.isConnected || !Number.isSafeInteger(id)) {
-				throw new Error(`mount gate: incorrect row identity or connectivity at ${index}`);
-			}
-			if (isInserted) {
-				if (survivors.has(id) || id !== firstInsertedId + index - insertionIndex) {
-					throw new Error(`mount gate: incorrect inserted-row order at ${index}`);
-				}
-			} else if (row !== before[survivorIndex++] || survivors.get(id) !== row) {
-				throw new Error(`mount gate: survivor order or DOM identity changed at ${index}`);
-			}
-		}
-		if (survivorIndex !== before.length) throw new Error('mount gate: missing surviving rows');
-
-		const selectedRow = inserted[Math.min(4, inserted.length - 1)];
-		const action = selectedRow.querySelector('td:nth-child(2) a');
-		if (!action) throw new Error('mount gate: missing row action');
-		action.click();
-		if (window.__benchFlush) await window.__benchFlush();
-		const selected = tbody.querySelectorAll('tr.danger');
-		if (selected.length !== 1 || selected[0] !== selectedRow) {
-			throw new Error('mount gate: inserted-row identity, delegated event, or selection failed');
-		}
-
-		if (work.liveParentInsertions !== operation.addedRows || work.fragmentCommits !== 0) {
-			throw new Error(
-				`mount gate: ${operation.name} required ${operation.addedRows} direct row insertions; ` +
-					`got ${work.liveParentInsertions} live-parent insertions, ` +
-					`${work.fragmentCommits} fragment commits, ${work.fragmentRows} fragment rows`,
-			);
-		}
-		return work;
-	}, operation);
-}
+const OPS = CLEAR_1K ? [{ name: 'clear_1k', pre: 'rows', click: '#clear' }] : CANONICAL_OPS;
+// These operations alternate between the same two states at any batch size.
+// Update/remove change their workload on every click, so local cross-framework
+// comparisons keep those and all other operations on the single-click protocol.
+const BATCHED_OPS = new Set(['select', 'swap', 'select_lots']);
 
 // Minified production bundles rename runtime helpers, so count all production
 // calls instead of pinning private aliases. A separate --jitless browser keeps
@@ -301,13 +103,18 @@ async function countProductionMountCalls(target) {
 		});
 		const coverage = await cdp.send('Profiler.takePreciseCoverage');
 		let calls = 0;
+		const functions = [];
 		for (const script of coverage.result) {
 			if (!script.url.includes('/assets/')) continue;
-			for (const fn of script.functions) calls += fn.ranges[0]?.count || 0;
+			for (const fn of script.functions) {
+				const count = fn.ranges[0]?.count || 0;
+				calls += count;
+				if (count > 0) functions.push({ name: fn.functionName || '(anonymous)', count });
+			}
 		}
 		if (calls === 0) throw new Error('mount gate: no production asset call coverage');
 
-		await page.evaluate((expectedRows) => {
+		await page.evaluate(async (expectedRows) => {
 			const rows = Array.from(document.querySelectorAll('tbody tr'));
 			if (rows.length !== expectedRows) {
 				throw new Error(`mount gate: profiled mount produced ${rows.length} rows`);
@@ -320,12 +127,14 @@ async function countProductionMountCalls(target) {
 			}
 			const row = rows[4];
 			row.querySelector('td:nth-child(2) a').click();
+			if (window.__benchFlush) await window.__benchFlush();
 			const selected = document.querySelectorAll('tbody tr.danger');
 			if (selected.length !== 1 || selected[0] !== row) {
 				throw new Error('mount gate: profiled row event or selection failed');
 			}
 		}, ROW_COUNT);
-		return calls;
+		functions.sort((a, b) => b.count - a.count);
+		return { calls, functions: functions.slice(0, 12) };
 	} finally {
 		if (profiling) {
 			await cdp.send('Profiler.stopPreciseCoverage').catch(() => {});
@@ -343,12 +152,16 @@ async function runTarget(t) {
 	});
 	const context = await browser.newContext();
 	const page = await context.newPage();
+	if (CPU_THROTTLE > 1) {
+		const cdp = await context.newCDPSession(page);
+		await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
+	}
 	await page.goto(t.url, { waitUntil: 'load' });
 	await page.waitForSelector(t.ready, { timeout: 10000 });
 	await seedRandom(page);
 
 	// Warmup — let JIT settle.
-	for (let i = 0; i < 3; i++) {
+	for (let i = 0; i < WARMUP; i++) {
 		await page.evaluate(() => document.getElementById('run').click());
 		await sleep(120);
 		await page.evaluate(() => document.getElementById('clear').click());
@@ -357,48 +170,48 @@ async function runTarget(t) {
 
 	const results = {};
 	for (const op of OPS) {
+		const { repeat } = BATCHED_OPS.has(op.name) ? await calibrate(page, op) : { repeat: 1 };
+		// Warm the exact batch before recording it. Operations that cannot repeat
+		// retain their original single-click protocol and startup warmup.
+		const warmup = repeat > 1 ? WARMUP : 0;
 		const samples = [];
-		for (let i = 0; i < ITER; i++) {
+		for (let i = -warmup; i < ITER; i++) {
 			await ensureState(page, op.pre);
-			const selector = i % 2 === 1 && op.alternateClick ? op.alternateClick : op.click;
-			const dt = await timeClick(page, selector);
-			if (op.alternateClick) await verifySelection(page, selector);
-			samples.push(dt);
+			const selectors = selectorsFor(op, i, repeat);
+			const elapsed = await timeClick(page, op, selectors, repeat);
+			if (op.alternateClick) await verifySelection(page, selectors.at(-1));
+			if (i >= 0) {
+				samples.push(elapsed / repeat);
+			}
 			await sleep(60);
 		}
-		results[op.name] = summarizeSamples(samples);
+		const summary = summarizeSamples(samples);
+		results[op.name] = {
+			...summary,
+			repeat,
+			sampleMs: summary.median * repeat,
+		};
 	}
 
-	if (t.name === 'octane-tsrx' || t.name === 'octane-jsx') {
-		for (const operation of [
-			{ name: '1k', button: 'run', initialRows: 0, addedRows: ROW_COUNT },
-			{ name: '10k', button: 'runlots', initialRows: 0, addedRows: ROW_COUNT_LARGE },
-			{ name: 'append_1k', button: 'add', initialRows: ROW_COUNT, addedRows: ROW_COUNT },
-			{
-				name: 'prepend_100',
-				button: 'prepend100',
-				initialRows: ROW_COUNT,
-				addedRows: 100,
-				insertion: 'prepend',
-			},
-			{ name: 'append_100', button: 'append100', initialRows: ROW_COUNT, addedRows: 100 },
-			{
-				name: 'middle_100',
-				button: 'insertmid100',
-				initialRows: ROW_COUNT,
-				addedRows: 100,
-				insertion: 'middle',
-			},
-		]) {
+	if (!CLEAR_1K && (t.name === 'octane-tsrx' || t.name === 'octane-jsx')) {
+		for (const operation of DIRECT_LIST_MOUNTS) {
 			const work = await verifyDirectListMount(page, operation);
 			results[`live_inserts_${operation.name}`] = deterministicCount(work.liveParentInsertions);
 			results[`fragment_commits_${operation.name}`] = deterministicCount(work.fragmentCommits);
 		}
 
-		const calls = await countProductionMountCalls(t);
-		const ceiling = t.name === 'octane-tsrx' ? 25000 : 39000;
+		const production = await countProductionMountCalls(t);
+		const calls = production.calls;
+		// Root-suspension transactions make a fresh root mount rollback-safe even
+		// without an enclosing boundary. Their accepted ordinary-path cost is
+		// recorded in packages/octane/audit/root-suspension-performance.md; keep
+		// narrow headroom over the post-#833 production-call observations here.
+		const ceiling = t.name === 'octane-tsrx' ? 35000 : 50000;
 		if (calls > ceiling) {
-			throw new Error(`mount gate: ${t.name} made ${calls} production calls (maximum ${ceiling})`);
+			throw new Error(
+				`mount gate: ${t.name} made ${calls} production calls (maximum ${ceiling}); ` +
+					`top functions: ${production.functions.map(({ name, count }) => `${name}=${count}`).join(', ')}`,
+			);
 		}
 		results.production_calls_1k = deterministicCount(calls);
 	}
@@ -467,7 +280,7 @@ async function runTarget(t) {
 	// in the benchmarks README): milliseconds, one ops map per target.
 	if (process.env.BENCH_JSON) {
 		const payload = {
-			suite: 'js-framework',
+			suite: CLEAR_1K ? 'js-framework-clear-1k' : 'js-framework',
 			iterations: ITER,
 			targets: TARGETS.map((t) => ({
 				name: t.name,
@@ -476,7 +289,7 @@ async function runTarget(t) {
 						name,
 						r.score == null
 							? { median: r.median, min: r.min, samples: r.samples.length }
-							: timingStatForJson(r),
+							: { ...timingStatForJson(r), repeat: r.repeat, sampleMs: r.sampleMs },
 					]),
 				),
 			})),

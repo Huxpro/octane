@@ -5,15 +5,39 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
+	DATA_WORKER_PATH,
+	DATA_CLIENT_MODULE,
+	DATA_MANIFEST_MODULE,
+	INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
 	createClientReferenceManifest,
+	createDataProgram,
+	createServerImportTypes,
 	createOctaneCompiler,
+	cleanModuleId,
+	formatDataDiagnostic,
+	moduleBlockRequest,
+	writeRouteTree,
 } from 'octane/compiler/bundler';
 import { installCssModuleConstants } from './css-module-constants.js';
+import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
+import { installVoidComponentProofs } from './void-component-proofs.js';
+import {
+	WORKER_HOSTS,
+	createWorkerHmrRuntimeModule,
+	workerBlockKey,
+	workerHostEntry,
+	workerHostRuntimeModule,
+} from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
 	normalizePluginOptions,
 } from './shared.js';
+import {
+	disposeTextTypeCompiler,
+	invalidateTextTypeCompiler,
+	registerTextTypeCompiler,
+} from './text-types.js';
 
 const PLUGIN_NAME = 'OctaneRspackPlugin';
 const PROFILE_DEFINE = '__OCTANE_PROFILE_ENABLED__';
@@ -21,6 +45,9 @@ const PLUGIN_VERSION = createRequire(import.meta.url)('../package.json').version
 const loaderPath = fileURLToPath(new URL('./loader.js', import.meta.url));
 const finalizeLoaderPath = fileURLToPath(new URL('./finalize-loader.js', import.meta.url));
 const parallelLoaderPath = fileURLToPath(new URL('./parallel-loader.js', import.meta.url));
+const dataManifestPath = fileURLToPath(new URL('./data-manifest.js', import.meta.url));
+const dataClientPath = fileURLToPath(new URL('./data-client.js', import.meta.url));
+const dataClientWorkerPath = fileURLToPath(new URL('./data-client-worker.js', import.meta.url));
 const DEFAULT_MAX_WORKERS = 4;
 const OCTANE_RULE = /\.(?:tsrx|tsx|ts|js)$/i;
 const TYPESCRIPT_RULE = /\.(?:tsrx|tsx|ts)$/i;
@@ -83,7 +110,7 @@ function mergeRuntimeAliases(aliases, additions) {
 	};
 }
 
-function addRuntimeAliases(compiler, request, root, explicitRuntime) {
+function addRuntimeAliases(compiler, request, root, explicitRuntime, environment) {
 	const resolveOptions = compiler.options.resolve;
 	// The factory is created before Rspack applies mode/target defaults. Merge
 	// the finalized ESM options (including `...`) before resolving; require
@@ -101,6 +128,21 @@ function addRuntimeAliases(compiler, request, root, explicitRuntime) {
 	const packageRoot = octanePackageRoot(override) ?? octanePackageRoot(selected) ?? root;
 	const aliases = esm.alias === false ? {} : (esm.alias ?? {});
 	const additions = {};
+	// An explicit runtime that selects the package's CommonJS build keeps the
+	// private entries compiled helpers import in that same module graph.
+	let subpathResolver = packageResolver;
+	if (
+		override !== undefined &&
+		override !== resolveRuntimeModule(packageResolver, 'octane', packageRoot)
+	) {
+		const commonjs = compiler.resolverFactory.get('normal', {
+			...compiler.webpack.util.cleverMerge(base, byDependency?.commonjs ?? {}),
+			alias: false,
+			dependencyType: 'commonjs',
+		});
+		if (resolveRuntimeModule(commonjs, 'octane', packageRoot) === override)
+			subpathResolver = commonjs;
+	}
 	for (const subpath of RUNTIME_SUBPATHS) {
 		// Resolve package self-references without a broad `octane` alias. Linked
 		// packages must share the selected runtime's refs, context, and profiler.
@@ -108,7 +150,21 @@ function addRuntimeAliases(compiler, request, root, explicitRuntime) {
 		additions[`${subpath}$`] =
 			aliases[`${subpath}$`] ??
 			aliases[subpath] ??
-			resolveRuntimeModule(packageResolver, subpath, packageRoot);
+			resolveRuntimeModule(subpathResolver, subpath, packageRoot);
+	}
+	if (environment === 'server') {
+		const serverRequest = 'octane/react/server';
+		const aliasedServer =
+			Object.hasOwn(aliases, 'octane/react/server$') || Object.hasOwn(aliases, serverRequest);
+		const serverReact = aliasedServer
+			? serverRequest
+			: resolveRuntimeModule(packageResolver, serverRequest, packageRoot);
+		if (aliasedServer || serverReact !== serverRequest) {
+			if (!aliasedServer) additions['octane/react/server$'] = serverReact;
+			// Keep the second request visible to Rspack's issuer-layer aliases.
+			if (!Object.hasOwn(aliases, 'octane/react$') && !Object.hasOwn(aliases, 'octane/react'))
+				additions['octane/react$'] = serverRequest;
+		}
 	}
 	const runtime = explicitRuntime
 		? override
@@ -183,6 +239,12 @@ function createDiscoveryCompiler(options, root, profile, specialization) {
 		root,
 		profile,
 		...(options.strong === undefined ? null : { strong: options.strong }),
+		...(options.strongDependencies === undefined
+			? null
+			: { strongDependencies: options.strongDependencies }),
+		...(options.knownAttributeSpreads === undefined
+			? null
+			: { knownAttributeSpreads: options.knownAttributeSpreads }),
 		...(options.exclude === undefined ? null : { exclude: options.exclude }),
 		...(renderers === undefined ? null : { renderers }),
 		...(universalRuntime === undefined ? null : { universalRuntime }),
@@ -235,16 +297,17 @@ function visitClientReferenceModules(
 	inheritedChunks,
 	visit,
 	seen = new Set(),
+	executableModule = module,
 ) {
 	if (!module || seen.has(module)) return;
 	seen.add(module);
 	const chunks = moduleChunks(compilation, module, inheritedChunks);
-	visit(module, chunks);
+	visit(module, chunks, executableModule);
 	for (const child of iterable(module.modules)) {
-		visitClientReferenceModules(compilation, child, chunks, visit, seen);
+		visitClientReferenceModules(compilation, child, chunks, visit, seen, module);
 	}
 	if (module.rootModule) {
-		visitClientReferenceModules(compilation, module.rootModule, chunks, visit, seen);
+		visitClientReferenceModules(compilation, module.rootModule, chunks, visit, seen, module);
 	}
 }
 
@@ -278,6 +341,158 @@ function emitClientReferenceManifest(compiler, compilation) {
 		CLIENT_REFERENCE_MANIFEST_FILENAME,
 		new compiler.webpack.sources.RawSource(source),
 	);
+}
+
+function emitIndependentHydrationManifest(compiler, compilation, mode) {
+	const modules = collectIndependentHydrationModules(compilation);
+	const widgets = {};
+	for (const { template, target } of independentHydrationTargets(modules)) {
+		const activationChunks = new Set(target.chunks);
+		for (const chunk of target.chunks) {
+			for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) {
+				activationChunks.add(referenced);
+			}
+		}
+		const files = [...activationChunks]
+			.flatMap((chunk) => [...iterable(chunk.files), ...iterable(chunk.auxiliaryFiles)])
+			.map(String);
+		widgets[template.boundaryId] = {
+			version: 1,
+			boundaryId: template.boundaryId,
+			// Rspack chunks are runtime payloads, not native module namespaces. The
+			// initial runtime module below owns the actual chunk-load + require closure.
+			moduleId: template.boundaryId,
+			exportName: template.exportName,
+			captureSchema: template.captureSchema,
+			hookSeed: template.hookSeed,
+			idSeed: template.idSeed,
+			signalSites: template.signalSites,
+			styles: [...new Set(files.filter((file) => /\.css(?:\?|$)/.test(file)))].sort(),
+			parentDependencies: false,
+		};
+	}
+	const records = Object.fromEntries(
+		Object.entries(widgets).sort(([left], [right]) => left.localeCompare(right)),
+	);
+	// Match the native __webpack_hash__ value captured by the executing entry.
+	// A widget-schema hash does not fence changes elsewhere in its client graph.
+	const buildId = compilation.hash;
+	if (typeof buildId !== 'string' || !buildId) {
+		throw new Error('Octane client build has no completed compilation hash.');
+	}
+	const independentHydration = Object.keys(records).length !== 0;
+	compilation.emitAsset(
+		'octane-client-build.json',
+		new compiler.webpack.sources.RawSource(
+			JSON.stringify(
+				{ version: 1, buildId, mode, capabilities: { independentHydration } },
+				null,
+				2,
+			) + '\n',
+		),
+	);
+	if (!independentHydration) return;
+	compilation.emitAsset(
+		INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
+		new compiler.webpack.sources.RawSource(
+			JSON.stringify({ version: 1, buildId, widgets: records }, null, 2) + '\n',
+		),
+	);
+}
+
+function collectIndependentHydrationModules(compilation) {
+	const modules = [];
+	for (const topLevelModule of iterable(compilation.modules)) {
+		visitClientReferenceModules(
+			compilation,
+			topLevelModule,
+			[],
+			(module, chunks, executableModule) => {
+				const info = getOctaneRspackBuildInfo(module);
+				if (info !== null) modules.push({ module, executableModule, info, chunks });
+			},
+			new Set(),
+		);
+	}
+	return modules;
+}
+
+function independentHydrationTargets(modules) {
+	const targets = [];
+	for (const { info } of modules) {
+		for (const template of info.independentWidgets ?? []) {
+			const query = template.request.slice(template.request.indexOf('?'));
+			const candidates = modules.filter(
+				(candidate) =>
+					candidate.info.canonicalId === template.moduleId &&
+					candidate.info.resourceQuery?.includes(query),
+			);
+			const target =
+				candidates.find(
+					(candidate) =>
+						candidate.executableModule != null && candidate.executableModule !== candidate.module,
+				) ?? candidates[0];
+			if (target === undefined) {
+				throw new Error(
+					`Octane independent Hydrate ${JSON.stringify(template.boundaryId)} has no emitted activation chunk.`,
+				);
+			}
+			targets.push({ template, target });
+		}
+	}
+	return targets;
+}
+
+function independentHydrationRuntimeModule(compiler, compilation) {
+	const { RuntimeGlobals, RuntimeModule } = compiler.webpack;
+	return class OctaneIndependentHydrationRuntimeModule extends RuntimeModule {
+		constructor() {
+			super('octane independent hydration loaders');
+			this.fullHash = true;
+		}
+
+		generate() {
+			const registrations = [];
+			const seen = new Set();
+			for (const { template, target } of independentHydrationTargets(
+				collectIndependentHydrationModules(compilation),
+			)) {
+				if (seen.has(template.boundaryId)) continue;
+				seen.add(template.boundaryId);
+				const candidates = [target.executableModule, target.module, target.module?.rootModule];
+				const executable = candidates.find(
+					(module) => module != null && compilation.chunkGraph.getModuleId(module) != null,
+				);
+				if (executable === undefined) {
+					throw new Error(
+						`Octane independent Hydrate ${JSON.stringify(template.boundaryId)} has no executable Rspack module.`,
+					);
+				}
+				const moduleId = compilation.chunkGraph.getModuleId(executable);
+				const activationChunks = new Set(target.chunks);
+				for (const chunk of target.chunks) {
+					for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) {
+						activationChunks.add(referenced);
+					}
+				}
+				const chunkIds = [...activationChunks]
+					.filter((chunk) => chunk !== this.chunk && chunk?.id != null)
+					.map((chunk) => chunk.id)
+					.sort((left, right) => String(left).localeCompare(String(right)));
+				const load =
+					chunkIds.length === 0
+						? 'Promise.resolve()'
+						: `Promise.all(${JSON.stringify(chunkIds)}.map(${RuntimeGlobals.ensureChunk}))`;
+				registrations.push(
+					`${RuntimeGlobals.global}.__OCTANE_INDEPENDENT_MODULES__[${JSON.stringify(template.boundaryId)}] = function() { return ${load}.then(function() { return ${RuntimeGlobals.require}(${JSON.stringify(moduleId)}); }); };`,
+				);
+			}
+			return [
+				`${RuntimeGlobals.global}.__OCTANE_INDEPENDENT_MODULES__ ||= Object.create(null);`,
+				...registrations,
+			].join('\n');
+		}
+	};
 }
 
 function defineMatchesBoolean(value, expected) {
@@ -365,7 +580,52 @@ export class OctaneRspackPlugin {
 			compiler.options.mode === 'production' &&
 			!dev &&
 			!hotModuleReplacement;
+		// Imported void components specialize roots and component calls, as the
+		// Vite plugin does for production builds. Profiling keeps generic roots,
+		// and only the DOM runtime is known to export the specialized helpers.
+		const voidComponents =
+			environment === 'client' &&
+			compiler.options.mode === 'production' &&
+			!dev &&
+			!profile &&
+			!hotModuleReplacement &&
+			this.options.runtime === undefined &&
+			this.options.universalRuntime === undefined &&
+			this.options.layerSpecializations === undefined;
+		// Loader worker pools cannot share one TypeScript Program. Watch and HMR
+		// use syntax-only compilation, including production-mode watch builds.
+		const textTypes =
+			this.options.textTypes !== undefined &&
+			compiler.options.mode === 'production' &&
+			!dev &&
+			!hotModuleReplacement;
+		const tsconfig = textTypes
+			? realRoot(resolve(root, this.options.textTypes.tsconfig))
+			: undefined;
 		assertProfilingDefineAvailable(compiler, profile);
+		const dataClient =
+			this.options.dataClient === undefined
+				? undefined
+				: resolve(compilerRoot, this.options.dataClient).replaceAll('\\', '/');
+		if (dataClient !== undefined) {
+			// The worker and `octane/data/client` are generated from the app's one data client module.
+			compiler.options.module.rules.push(
+				{ resolve: { alias: { [`${DATA_CLIENT_MODULE}$`]: dataClientPath } } },
+				{
+					resource: dataClientPath,
+					enforce: 'post',
+					use: [{ loader: dataClientPath, options: { file: dataClient } }],
+				},
+				{
+					resource: dataClientWorkerPath,
+					enforce: 'post',
+					use: [{ loader: dataClientWorkerPath, options: { file: dataClient } }],
+				},
+			);
+		}
+		const dataWorker = this.options.dataWorker ?? (dataClient && dataClientWorkerPath);
+		/** Whether the data worker also serves the app's `module sharedWorker` blocks. */
+		const sharesDataWorker = this.options.sharedWorkerHost === 'dataWorker';
 		saltPersistentCacheVersion(compiler, {
 			root,
 			environment,
@@ -373,6 +633,8 @@ export class OctaneRspackPlugin {
 			dev,
 			profile,
 			strong: this.options.strong === true,
+			strongDependencies: this.options.strongDependencies,
+			knownAttributeSpreads: this.options.knownAttributeSpreads,
 			exclude: this.options.exclude ?? [],
 			renderers: this.options.renderers?.signature,
 			runtime: this.options.runtime,
@@ -390,7 +652,15 @@ export class OctaneRspackPlugin {
 			requireDirective: this.options.requireDirective === true,
 			transpile: this.options.transpile !== false,
 			cssModuleConstants,
+			voidComponents,
+			textTypes: tsconfig,
 		});
+		if (tsconfig !== undefined) {
+			registerTextTypeCompiler(compiler, tsconfig, root);
+			compiler.hooks.run?.tap(PLUGIN_NAME, () => invalidateTextTypeCompiler(compiler));
+			compiler.hooks.watchRun?.tap(PLUGIN_NAME, () => invalidateTextTypeCompiler(compiler));
+			compiler.hooks.shutdown?.tap(PLUGIN_NAME, () => disposeTextTypeCompiler(compiler));
+		}
 		installProfilingDefine(compiler, profile);
 		if (cssModuleConstants) {
 			installCssModuleConstants(compiler, {
@@ -398,6 +668,7 @@ export class OctaneRspackPlugin {
 				environment,
 			});
 		}
+		if (voidComponents) installVoidComponentProofs(compiler);
 		const neutralCompiler = createDiscoveryCompiler(this.options, root, profile);
 		const discoveryCompilers = [neutralCompiler];
 		for (const specialization of Object.values(this.options.layerSpecializations ?? {})) {
@@ -415,11 +686,26 @@ export class OctaneRspackPlugin {
 
 		compiler.options.module ??= {};
 		compiler.options.module.rules ??= [];
+		// The worker hosts are served from the public path. Only a
+		// root-relative one keeps it on the page's origin: `auto`, Rspack's default
+		// when unset, follows the page's scripts, a relative one the document's
+		// base, and code may set `__webpack_public_path__` itself.
+		const publicPath = compiler.options.output?.publicPath;
 		const loaderOptions = {
 			root,
 			environment,
 			profile,
+			crossOriginWorkerHost: !(typeof publicPath === 'string' && /^\/(?!\/)/.test(publicPath)),
+			...(this.options.sharedWorkerHost === undefined
+				? null
+				: { sharedWorkerHost: this.options.sharedWorkerHost }),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
+			...(this.options.strongDependencies === undefined
+				? null
+				: { strongDependencies: this.options.strongDependencies }),
+			...(this.options.knownAttributeSpreads === undefined
+				? null
+				: { knownAttributeSpreads: this.options.knownAttributeSpreads }),
 			...(this.options.hmr === undefined ? null : { hmr: this.options.hmr }),
 			...(this.options.dev === undefined ? null : { dev: this.options.dev }),
 			...(this.options.exclude === undefined ? null : { exclude: this.options.exclude }),
@@ -439,6 +725,7 @@ export class OctaneRspackPlugin {
 			...(this.options.requireDirective === undefined
 				? null
 				: { requireDirective: this.options.requireDirective }),
+			...(tsconfig === undefined ? null : { textTypes: { tsconfig } }),
 		};
 		// Rspack's worker pool structured-clones a loader's options, so an option
 		// carrying a live function cannot cross into a worker. A backend module
@@ -453,10 +740,11 @@ export class OctaneRspackPlugin {
 		}
 		compiler.options.module.rules.push({
 			test: OCTANE_RULE,
+			dependency: { not: 'url' },
 			type: 'javascript/auto',
 			enforce: 'pre',
 			use:
-				this.options.parallel === false || !cloneableOptions
+				this.options.parallel === false || !cloneableOptions || textTypes
 					? [{ loader: loaderPath, options: loaderOptions }]
 					: [
 							{ loader: finalizeLoaderPath, options: loaderOptions },
@@ -475,8 +763,223 @@ export class OctaneRspackPlugin {
 		if (this.options.transpile !== false) {
 			compiler.options.module.rules.push({
 				test: TYPESCRIPT_RULE,
+				dependency: { not: 'url' },
 				type: 'javascript/auto',
 				use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+			});
+		}
+		// Each page compilation's data worker, whose modules the octane/data check also reads.
+		const dataWorkers = new WeakMap();
+		if (environment === 'client') {
+			// Each worker, the data worker and the `module worker` and `module
+			// sharedWorker` hosts, is the one file a child compilation builds. Unlike
+			// an entry of this one, it gets none of the page's global entries (a dev
+			// server's client) or chunk splitting, which the worker could not load,
+			// and no page's HTML loads it. Each page compilation's hosts, by the block
+			// request naming their blocks' URLs.
+			const workers = new WeakMap();
+			/** Page compilations whose runtime takes hot updates. */
+			const hotCompilations = new WeakSet();
+			/** The hosts, by request, that any page compilation has built. */
+			const builtWorkers = new Set();
+			/** Builds `requests`, which run in order, into one worker file. */
+			const compileWorker = (compilation, name, filename, ...requests) =>
+				new Promise((resolve, reject) =>
+					compilation
+						.createChildCompiler(
+							name,
+							{ filename },
+							// A worker has no document to load chunks into, so its dynamic imports stay in the file.
+							requests.map(
+								(request) =>
+									new compiler.webpack.EntryPlugin(compilerRoot, request, {
+										name,
+										asyncChunks: false,
+									}),
+							),
+						)
+						.compile((error, result) => (error ? reject(error) : resolve(result))),
+				);
+			const contentHash = (asset) =>
+				createHash('sha256').update(asset.source.buffer()).digest('hex');
+			/** The content hash of `compilation`'s host for `request`, unless it built none. */
+			const hostHash = (compilation, request) => {
+				const host = workers
+					.get(compilation)
+					?.get(request)
+					?.getAsset(WORKER_HOSTS[request].path.slice(1));
+				return host && contentHash(host);
+			};
+			/**
+			 * Where `compilation`'s host for `request` is served. A build names it by
+			 * its content, so it can be cached as immutable. A hot build, such as a
+			 * dev server's, keeps the host's path, which a worker restarted by a hot
+			 * update loads the new code from. A build shows it is hot only after the
+			 * host is built, so the host is built at its path and renamed here.
+			 */
+			const hostFile = (compilation, request) => {
+				const file = WORKER_HOSTS[request].path.slice(1);
+				const hash = hostHash(compilation, request);
+				if (hash === undefined || hotCompilations.has(compilation)) return file;
+				return file.replace(/\.js$/, `-${hash.slice(0, 8)}.js`);
+			};
+			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
+				if (compilation.compiler.isChild()) return;
+				// A host holds every block of its kind the page calls, and the page's
+				// graph, built by now, names them.
+				const files = new Map(Object.keys(WORKER_HOSTS).map((request) => [request, new Set()]));
+				for (const module of iterable(compilation.modules)) {
+					const resource = module.resource;
+					// The loader keys a block by its real path, which `resource` is
+					// not under `resolve.symlinks: false`.
+					if (typeof resource === 'string')
+						files.get(moduleBlockRequest(resource))?.add(realRoot(cleanModuleId(resource)));
+				}
+				const hosts = [];
+				let dataRequests = [dataWorker];
+				for (const [request, blocks] of files) {
+					if (blocks.size === 0) continue;
+					const keys = Object.fromEntries(
+						[...blocks].sort().map((file) => [workerBlockKey(root, file), file]),
+					);
+					const { name, path } = WORKER_HOSTS[request];
+					const host = compileWorker(
+						compilation,
+						name,
+						path.slice(1),
+						workerHostEntry(request, keys),
+					);
+					hosts.push(host.then((built) => [request, built]));
+					// The data worker serves the shared blocks too, ahead of its own
+					// module, for the tabs of the build the host's content names, so it
+					// waits for the host.
+					if (sharesDataWorker && request === 'shared-worker-url')
+						dataRequests = host.then((built) => {
+							const asset = built.getAsset(path.slice(1));
+							if (asset === undefined) return [dataWorker];
+							const build = contentHash(asset);
+							return [workerHostEntry(request, keys, build), dataWorker];
+						});
+				}
+				// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
+				const data =
+					dataWorker &&
+					Promise.resolve(dataRequests).then((requests) =>
+						compileWorker(
+							compilation,
+							'octane-data-worker',
+							DATA_WORKER_PATH.slice(1),
+							...requests,
+						),
+					);
+				const [built, dataBuilt] = await Promise.all([Promise.all(hosts), data]);
+				if (built.length > 0) workers.set(compilation, new Map(built));
+				for (const [request] of built) builtWorkers.add(request);
+				if (dataBuilt) dataWorkers.set(compilation, dataBuilt);
+				for (const worker of [...built.map(([, host]) => host), dataBuilt]) {
+					if (!worker) continue;
+					compilation.errors.push(...worker.errors);
+					compilation.warnings.push(...worker.warnings);
+					addDependencies(compilation.fileDependencies, worker.fileDependencies);
+					addDependencies(compilation.contextDependencies, worker.contextDependencies);
+					addDependencies(compilation.missingDependencies, worker.missingDependencies);
+				}
+			});
+			// Assets emitted before the page compilation seals are lost, so the
+			// workers' wait until now.
+			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
+					if (!chunk.hasRuntime()) return;
+					for (const request of workers.get(compilation)?.keys() ?? []) {
+						const file = () => hostFile(compilation, request);
+						const build =
+							sharesDataWorker && request === 'shared-worker-url'
+								? () => hostHash(compilation, request)
+								: undefined;
+						compilation.addRuntimeModule(
+							chunk,
+							workerHostRuntimeModule(compiler.webpack, file, WORKER_HOSTS[request], build),
+						);
+					}
+				});
+				// Each runtime with HMR, however it was applied: `rspack serve` applies
+				// the plugin itself, outside `plugins`.
+				compilation.hooks.runtimeRequirementInTree
+					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
+					.tap(PLUGIN_NAME, (chunk) => {
+						hotCompilations.add(compilation);
+						for (const request of builtWorkers) {
+							compilation.addRuntimeModule(
+								chunk,
+								createWorkerHmrRuntimeModule(
+									compiler.webpack,
+									hostHash(compilation, request) ?? null,
+									WORKER_HOSTS[request],
+								),
+							);
+						}
+					});
+
+				compilation.hooks.processAssets.tap(
+					{
+						name: PLUGIN_NAME,
+						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
+					},
+					() => {
+						for (const [request, host] of workers.get(compilation) ?? []) {
+							const path = WORKER_HOSTS[request].path.slice(1);
+							for (const { name, source, info } of host.getAssets())
+								compilation.emitAsset(
+									name === path ? hostFile(compilation, request) : name,
+									source,
+									info,
+								);
+						}
+						for (const { name, source, info } of dataWorkers.get(compilation)?.getAssets() ?? [])
+							compilation.emitAsset(name, source, info);
+					},
+				);
+			});
+		}
+		// The octane/data contract check. `data: false` turns it off; otherwise
+		// importing the generated manifest turns it on.
+		const dataProgram = this.options.data === false ? null : createDataProgram(root);
+		// TypeScript cannot resolve `x.tsrx?server`; keep its generated declaration current.
+		const serverImportTypes = createServerImportTypes(root);
+		if (dataProgram !== null) {
+			compiler.options.module.rules.push(
+				{ resolve: { alias: { [`${DATA_MANIFEST_MODULE}$`]: dataManifestPath } } },
+				{
+					resource: dataManifestPath,
+					enforce: 'post',
+					use: [
+						{
+							loader: dataManifestPath,
+							options: {
+								root,
+								// Off the site root, the manifest tells the page where the data worker is served.
+								setDataWorker:
+									Boolean(dataWorker) &&
+									environment === 'client' &&
+									compiler.options.output.publicPath !== '/',
+							},
+						},
+					],
+				},
+			);
+		}
+		// octane/router file routes: the route tree is written before each build,
+		// and a route file added to or removed from its directory starts another.
+		const routeFiles = this.options.routes === true ? {} : this.options.routes || null;
+		if (routeFiles !== null) {
+			let dir;
+			const generate = () => {
+				dir = writeRouteTree(root, routeFiles).dir;
+			};
+			compiler.hooks.beforeRun.tap(PLUGIN_NAME, generate);
+			compiler.hooks.watchRun.tap(PLUGIN_NAME, generate);
+			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.contextDependencies.add(dir);
 			});
 		}
 		const layerRuntimeAliases = [];
@@ -495,6 +998,7 @@ export class OctaneRspackPlugin {
 				runtimeRequest,
 				root,
 				this.options.runtime !== undefined,
+				environment,
 			);
 			for (const [alias, request] of layerRuntimeAliases) {
 				alias.octane$ = resolveRuntimeModule(resolver, request, root);
@@ -516,18 +1020,110 @@ export class OctaneRspackPlugin {
 		compiler.hooks.watchRun?.tap(PLUGIN_NAME, () => {
 			for (const current of discoveryCompilers) current.invalidate();
 			discovery = undefined;
+			for (const file of [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])]) {
+				dataProgram?.invalidate(file);
+				serverImportTypes.invalidate(file);
+			}
 		});
 		compiler.hooks.thisCompilation?.tap(PLUGIN_NAME, (compilation) => {
+			const collisions = serverImportTypes.write();
+			if (environment === 'client') {
+				for (const message of collisions)
+					compilation.warnings.push(new compiler.webpack.WebpackError(message));
+			}
 			const current = discover();
 			addDependencies(compilation.fileDependencies, current.dependencies);
 			addDependencies(compilation.missingDependencies, current.missingDependencies);
+			if (dataProgram !== null) {
+				compilation.hooks.finishModules.tap(PLUGIN_NAME, (modules) => {
+					// The data worker's own modules, from its child compilation, built by now.
+					const worker = dataWorkers.get(compilation);
+					if (worker !== undefined) {
+						const resources = new Set(Array.from(modules, (module) => module.resource));
+						modules = [
+							...modules,
+							...Array.from(iterable(worker.modules)).filter(
+								(module) => !resources.has(module.resource),
+							),
+						];
+					}
+					// Opted in by `data: true` or by importing the manifest, which is in
+					// the graph by now.
+					if (
+						this.options.data !== true &&
+						![...modules].some((module) => module.resource === dataManifestPath)
+					)
+						return;
+					const report = (list, diagnostic) =>
+						list.push(new compiler.webpack.WebpackError(formatDataDiagnostic(diagnostic, root)));
+					for (const module of modules) {
+						if (typeof module.resource !== 'string') continue;
+						const file = module.resource.split('?')[0];
+						for (const diagnostic of dataProgram.check(file))
+							report(compilation.errors, diagnostic);
+					}
+					// The whole program is read from disk, so the client build reports it
+					// once. Dev reports it as warnings, which the overlay shows.
+					if (environment !== 'client') return;
+					for (const diagnostic of dataProgram.report()) {
+						report(
+							diagnostic.severity === 'hint' || dev ? compilation.warnings : compilation.errors,
+							diagnostic,
+						);
+					}
+				});
+			}
 			if (environment === 'client') {
+				const IndependentHydrationRuntimeModule = independentHydrationRuntimeModule(
+					compiler,
+					compilation,
+				);
+				compilation.hooks.additionalTreeRuntimeRequirements?.tap(
+					PLUGIN_NAME,
+					(chunk, runtimeRequirements) => {
+						if (!chunk.hasRuntime?.()) return;
+						const modules = collectIndependentHydrationModules(compilation);
+						const featureModules = modules.filter(
+							({ info }) =>
+								info.streamedSignals === true || (info.independentWidgets?.length ?? 0) > 0,
+						);
+						if (
+							featureModules.length > 0 &&
+							compiler.options.plugins.some(
+								(plugin) => plugin instanceof compiler.webpack.HotModuleReplacementPlugin,
+							)
+						) {
+							runtimeRequirements.add(compiler.webpack.RuntimeGlobals.interceptModuleExecution);
+							runtimeRequirements.add(compiler.webpack.RuntimeGlobals.moduleCache);
+							runtimeRequirements.add(compiler.webpack.RuntimeGlobals.global);
+							compilation.addRuntimeModule(
+								chunk,
+								createStreamedSignalHmrRuntimeModule(compiler, compilation, featureModules),
+							);
+						}
+						if (independentHydrationTargets(modules).length === 0) {
+							return;
+						}
+						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.ensureChunk);
+						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.global);
+						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.require);
+						compilation.addRuntimeModule(chunk, new IndependentHydrationRuntimeModule());
+					},
+				);
 				compilation.hooks.processAssets.tap(
 					{
 						name: PLUGIN_NAME,
 						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_REPORT,
 					},
-					() => emitClientReferenceManifest(compiler, compilation),
+					() => {
+						emitClientReferenceManifest(compiler, compilation);
+						emitIndependentHydrationManifest(
+							compiler,
+							compilation,
+							this.options.clientBuildMode ??
+								(compiler.options.mode === 'development' ? 'development' : 'production'),
+						);
+					},
 				);
 			}
 		});

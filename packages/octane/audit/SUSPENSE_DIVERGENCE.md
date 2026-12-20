@@ -26,7 +26,10 @@ transition does not reveal as soon as one input resolves. Once fallback is visib
 Octane retries the detached primary under capture and stages it only after the entire
 body completes; exact set membership then flushes every staged member's DOM, refs, and
 layout effects in one tree-ordered batch. Superseding inputs invalidate stale readiness,
-and abandon paths remove the boundary so siblings are not stranded. A pre-timeout live
+and abandon paths remove the boundary so siblings are not stranded. Coordination
+covers the boundaries that hold a common transition batch: unrelated transitions
+reveal independently (React 19.3 parallel transitions,
+[conformance/parallel-transitions.test.ts](__tests__/conformance/parallel-transitions.test.ts)). A pre-timeout live
 retry can still discover a later dependent suspension while committing; that is the
 global-WIP limitation retained in #4, not covered by this closed fallback-visible case.
 
@@ -108,10 +111,17 @@ more than the node: the `default*` mirror and the per-element record of what was
 projected go back with it, or the record would believe the new value had already landed and
 skip re-projecting it on resume.
 
-**Remaining limitation — general transition-wide work in progress.** Outside the supported
-single-origin staged-state path, content patched outside a suspended boundary, or a
-structural change above it, can still commit early. These were originally filed as separate
-gaps. The following investigation motivated the staged-state implementation described below:
+**Remaining limitation — transitions not driven by hook state or `root.render`.** A
+transition render that folded queued hook updates (`useState`, `useReducer`,
+`useLinkedState`) and suspends into a hold drops its whole root transaction, so nothing it
+patched commits early, whatever its origins (#2029 step 4). A `root.render` request
+rendered at transition priority does the same, and each holding boundary keeps the request
+until it retries it (#1341). Until then the screen keeps the root's committed props, so an
+external store notification updates the selection the held screen shows. A transition
+driven only by something else still holds per boundary: content patched outside a
+suspended boundary, or a structural change above it, can commit early there. These were
+originally filed as separate gaps. The following investigation motivated the staged-state
+implementation that the update queues later replaced:
 
 1. _Reveal scope._ Reverting content outside the boundary strands it. The reveal path
    re-renders the try block only, so a restored bag outside it is never re-patched and the
@@ -167,9 +177,12 @@ transitions. Design and phases: [docs/transition-deferred-commit-plan.md](../../
 Single-origin synchronous state staging subsequently shipped with cell rollback and an
 old-input pending-cue render; see
 [P1 landed](../../../docs/transition-deferred-commit-plan.md#p1-landed-2026-07-30-design-a--harvest).
-Root-owned holds in #10 now use that staging contract too. This is not a general
-multi-origin or external-store work-in-progress tree. Fallback-visible retries are
-capture-safe and never had this limitation.
+#2029 step 4 replaced it with React's update queues: a held transition is updates no
+render has processed, so there is nothing to revert, re-render or promote, and holds
+cover multi-origin transitions. An urgent update now rebases over a held transition,
+as in React, where the staging model discarded it. `root.render` transitions joined them
+in #1341; other transitions with no queued work remain per boundary. Fallback-visible
+retries are capture-safe and never had this limitation.
 Time-based cross-boundary fallback throttling is the separate Divergence #5.
 
 ---
@@ -195,8 +208,9 @@ The stable and canary work loops implement this policy
 ([stable](https://github.com/facebook/react/blob/6117d7cca4906492c51fe6a03381e35adfd86e7d/packages/react-reconciler/src/ReactFiberWorkLoop.js#L1424-L1487),
 [canary](https://github.com/facebook/react/blob/b740af2510de1e19fcb399abb862af26ff95ac80/packages/react-reconciler/src/ReactFiberWorkLoop.js#L1489-L1552)).
 
-**Octane behavior:** a shared recent-fallback timestamp coordinates retry-only
-work, with one coalesced retry timer per root. Actual fallback show/fill commits
+**Octane behavior:** Octane intentionally uses a shorter 100ms window. A shared
+recent-fallback timestamp coordinates retry-only work, with one coalesced retry
+timer per root. Actual fallback show/fill commits
 advance the timestamp; rendering the same fallback again does not. A later
 fallback commit in a different root does not move an already scheduled timer.
 Committed fallbacks under a hidden `<Activity>` also advance the timestamp;
@@ -211,7 +225,8 @@ time-sliced work loop.
 **Evidence:**
 [differential/suspense-timing.test.ts](../tests/differential/suspense-timing.test.ts)
 drives the same fixture and clock against React and Octane, outside `act()` for
-timing assertions. Existing `act()`-driven nested-reveal tests remain useful for
+timing assertions, with each renderer's documented window as its deadline.
+Existing `act()`-driven nested-reveal tests remain useful for
 eventual output but are not evidence that production retry commits are immediate.
 
 ---
@@ -318,6 +333,53 @@ fallbacks use the priority of the fallback render, not the earlier transition.
 On the server, a completed primary does not wait for an obsolete pending fallback
 that throws a raw wakeable.
 
+**Server retries after an already-settled thenable.** A reader can keep throwing
+a thenable that has already settled while its own state waits for a later task,
+such as a timer or an I/O callback. Fizz sends such retries through
+[`pingTask`](https://github.com/facebook/react/blob/6117d7cca4906492c51fe6a03381e35adfd86e7d/packages/react-server/src/ReactFizzServer.js#L782-L793).
+Once a streaming request is open, it schedules them with `setImmediate`, so the
+task can run and the retries continue without a limit. During a stream's first
+task, and for the whole of `prerender`, it pings on a microtask. There the same
+reader spins on microtasks and starves the event loop. In a React 19.2.7 probe,
+it re-rendered 200,000 times without letting a 0ms timer fire.
+
+Octane's buffered renderers (`prerender` and `prerenderToNodeStream`) retry on
+microtasks. A wave stalls when a resource reader rethrew only thenables this
+render has already seen settle. Stalled waves do not count toward the 50-pass
+limit. Their retries wait for the thenables to notify again, then for a timer
+that starts at 1ms and doubles up to 100ms. The stall fails with its own error
+once it has lasted `timeoutMs` (10 seconds by default; `0` disables the
+deadline). When one of several stalled readers finishes, the rest start a new
+deadline; a reader cycling between settled thenables does not. A thenable's
+first settlement still retries on microtasks, so a waterfall of already-resolved
+resources, each thrown once, renders without waiting for a task.
+
+Streaming renders (`renderToPipeableStream` and `renderToReadableStream`) yield
+one macrotask per wave, but that is not enough for a lag longer than about 50
+turns. A streamed wave also ends at its first settlement while other boundaries
+may still wait on real I/O. So a streamed wave stalls when none of its own
+members settled since the last full pass began, apart from thrown thenables that
+pass had already seen settle. A thenable that no longer suspends anything, or
+that the last pass already consumed, is not progress, even when it settles
+while the stream waits for the consumer. Stalled waves count toward neither the
+50 root passes allowed before the shell nor the 50 consecutive passes that
+complete no boundary. They back off on the same timer, but any settlement that
+can advance the render ends the wait at once, so another boundary is never
+revealed late because a sibling reader is stalled. A stall fails with the same
+error once it has lasted `timeoutMs`. Publishing the shell, completing a
+boundary, or a stalled reader finishing starts a new deadline. A reader cycling
+between settled thenables does not, and neither does a sibling pending on real
+I/O that stops suspending. A thenable's first settlement is never paced.
+
+When a pass limit is reached on a wave made only of thrown thenables, the
+buffered, streamed-boundary, and streamed-root errors name thrown thenables
+instead of `use()`.
+
+Limits: stalls are recognized only by identity. A reader that throws a new
+thenable on every attempt is indistinguishable from a cached waterfall's next
+level, so those retries stay on microtasks and count toward the pass limit, even
+when every new thenable has already settled.
+
 **Evidence:** [suspense.test.ts](../tests/suspense.test.ts) covers raw resource
 reads, resolution, rejection, and the effect-throw error control;
 [differential/suspense-timing.test.ts](../tests/differential/suspense-timing.test.ts)
@@ -327,7 +389,20 @@ the literal imported JSX ErrorBoundary, and
 [transition-timeout.test.ts](../tests/transition-timeout.test.ts) covers a suspending
 fallback at an explicit finite deadline. Finally,
 [ssr-suspense.test.ts](../tests/ssr-suspense.test.ts) covers buffered and streamed
-rendering, sequential wakeables, rejection, abort, and hydration adoption.
+rendering, sequential wakeables, rejection, abort, and hydration adoption. It also
+covers buffered and streamed readers that rethrow a settled thenable until a
+timer opens them, with and without a boundary. These readers rethrow a resolved
+or rejected promise, a custom thenable, or a promise that was pending first. The
+tests show that stalled retries keep every pass budget free for real work and
+fail at the suspense deadline with bounded retries. A waterfall of
+already-resolved thrown resources still renders before any task runs, and
+streams without pacing. Stalled readers that finish at different times each get
+a deadline, and a reader cycling between settled thenables still fails at its
+deadline. While one streamed reader is stalled, a sibling boundary whose data
+arrives is revealed within a task, and a sibling that fails and abandons its
+pending thenable does not restart the deadline, even when that thenable settles
+during a write blocked on the consumer. Abort and all three thrown-thenable
+pass-limit messages are covered too.
 
 ---
 
@@ -342,6 +417,11 @@ The retained screen keeps its node identity, component state, controlled values,
 handlers, refs, and layout/passive effects. Replacement components, branches,
 lists, rendered values, and portals wait for a successful root render before
 replacing committed content.
+
+For text and attributes in retained content, an abandoned root attempt restores
+the DOM value that was live immediately before its speculative write, including
+an external edit made since Octane's previous commit. Attribute absence is
+preserved as well. A successful retry applies the authored binding normally.
 
 Retries use the latest inputs. Superseding requests and unmounts cancel stale
 reveals, and an uncommitted initial root initializes state from its current props
@@ -365,6 +445,9 @@ thenables, independent roots, and unmount. The root-suspension group in
 [hydration/suspense-hydrate.test.ts](../tests/hydration/suspense-hydrate.test.ts)
 checks server-node adoption, subsequent suspended updates, rejection,
 supersession, and unmount in both compile modes.
+[suspense-preserves-dom.test.ts](../tests/suspense-preserves-dom.test.ts) also
+checks a first raw-thenable throw after sibling writes and live external text
+and attribute restoration during a held root update.
 
 Pending-cue and commit-time evidence covers single-origin root suspension, including
 successive resources, unrelated props refreshes, cancellation, and rejection. This matrix
@@ -418,6 +501,69 @@ fallback's refs and layout effects commit. Existing scheduled-error reporting is
 unchanged. [Root callback tests](../tests/root-error-callbacks.test.ts) cover the
 public descriptor, JSX, and template forms; this does not claim general
 transactional reporting for a catch abandoned by a later suspension.
+
+## 13. Retry pacing after an already-settled wakeable
+
+**React behavior:** a listener attached to a settled thenable fires on the next
+microtask, but React sends the resulting boundary retry, and a non-sync root
+ping, through its root scheduler. That work runs in a Scheduler task. A
+component that keeps suspending on the same settled thenable therefore renders
+again once per task until its own state changes. `use()` treats a thenable
+whose `status` is an unrecognized string as pending and leaves it uninstrumented
+([ReactFiberThenable.js](https://github.com/facebook/react/blob/6117d7cca4906492c51fe6a03381e35adfd86e7d/packages/react-reconciler/src/ReactFiberThenable.js)).
+
+**Octane behavior:** a Suspense retry runs on the settling thenable's own
+microtask, so ordinary data reveals without waiting for a task. Before this
+change, every retry did that. A retry that suspended again on the same settled
+thenable re-rendered on microtasks forever. The thenable could be thrown by a
+resource reader whose state lagged its resolved promise, or read through `use()`
+with a status such as router-core's `'resolved'`. Timers and network callbacks
+never ran, so the state that would end the suspension never arrived, and the
+page livelocked.
+
+Client resume subscriptions now remember which wakeables they have seen
+settle. A first settlement still retries on its microtask. For a wakeable whose
+settlement was already observed, the retry waits for the next notification,
+then yields one macrotask. The component can keep suspending until a later
+task changes its state, as under React, without starving the event loop. The
+subscription still goes through `then`, so a reusable custom wakeable waits for
+its next notification instead of being polled. Boundaries, transition holds,
+roots without a boundary, hidden Activity, and initial and deferred hydration
+all share this subscription. `use()` still treats an unrecognized status as
+pending without instrumenting the thenable.
+
+Limits: the record is per wakeable. A reader that throws a new, already-settled
+promise on every attempt still retries on microtasks; React spins there too, but
+across tasks. A paced retry is a timer that `act()` does not drain, like the
+retry-reveal delay in #5, so a test must await a task inside `act()` to observe
+it. Buffered and streamed SSR pace the same case with their own backoff and
+deadline; see
+[server retries](#9-resource-thrown-thenables--render-suspension-gap-closed).
+
+**Evidence:** [suspense-settled-wakeable.test.ts](../tests/suspense-settled-wakeable.test.ts)
+covers resolved and rejected thrown promises through template and JSX
+boundaries, `use()` of a `'resolved'`-status thenable, boundary and root
+transition holds, an initial root without a boundary, and hidden Activity. It
+also checks that a reusable custom wakeable is not polled. As controls, an
+already-resolved promise thrown for the first time and one pending promise
+shared by two roots still reveal on microtasks. Both hydration paths are
+covered: initial adoption in
+[initial-suspense-hydrate.test.ts](../tests/hydration/initial-suspense-hydrate.test.ts)
+and `<Hydrate>` activation in
+[deferred-hydration-contract.test.ts](../tests/hydration/deferred-hydration-contract.test.ts).
+Each livelock test opens its gate from a timer. It also records whether the gate
+had to open itself after 2,000 checks, as it did on the pre-fix runtime.
+
+**Universal renderer:** `octane/universal`, and so Lynx, paces its resume
+subscriptions the same way: local and root replays, transition holds, hidden
+Activity, and suspensions a reverse-region DOM child routes to its universal
+owner. Universal `use()` also leaves a status it did not write untouched and
+treats it as pending. A universal root hosted in a DOM boundary resumes through
+both runtimes, so both must pace. The DOM boundary projects the root's
+suspension, and releasing that projection early would let held transition work
+suspend on the same thenable again.
+[universal-settled-wakeable.test.ts](../tests/universal-settled-wakeable.test.ts)
+covers each path with the same self-opening gates and first-settlement controls.
 
 ---
 
@@ -490,7 +636,7 @@ Suspense behavior has been implemented:
 - Urgent-supersedes-transition discard.
 - Transition shell retention has no fallback deadline by default. A finite
   `setTransitionFallbackTimeout` is an explicit Octane extension (see #8).
-- Retry-only reveals respect the shared 300ms fallback window outside `act()`;
+- Retry-only reveals respect Octane's shared 100ms fallback window outside `act()`;
   urgent updates and active `act()` scopes do not wait (see #5). An outer reveal
   may include resolved content and a still-pending inner fallback in one commit,
   but promise resolution alone does not guarantee that commit is immediate.

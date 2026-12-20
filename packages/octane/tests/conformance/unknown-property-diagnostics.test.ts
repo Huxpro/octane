@@ -11,6 +11,35 @@ const FIXTURE = 'packages/octane/tests/conformance/_fixtures/unknown-property-di
 const devServer = loadServerFixture<typeof client>(FIXTURE, { compileOptions: { dev: true } });
 const prodServer = loadServerFixture<typeof client>(FIXTURE, { compileOptions: { dev: false } });
 
+// React's possibleStandardNames HTML spellings that lower to a native attribute.
+const CANONICAL_HTML_NAMES = [
+	'accessKey',
+	'autoSave',
+	'cellPadding',
+	'cellSpacing',
+	'classID',
+	'contextMenu',
+	'controlsList',
+	'dateTime',
+	'frameBorder',
+	'hrefLang',
+	'keyParams',
+	'keyType',
+	'marginHeight',
+	'marginWidth',
+	'mediaGroup',
+	'popoverTarget',
+	'popoverTargetAction',
+	'radioGroup',
+	'useMap',
+];
+
+const nativeImageProperties = {
+	fetchpriority: 'low',
+	srcset: '/image.svg 1x, /image-large.svg 2x',
+	referrerpolicy: 'no-referrer',
+} as const;
+
 function captureErrors() {
 	return vi.spyOn(console, 'error').mockImplementation(() => {});
 }
@@ -75,6 +104,15 @@ function emptyUrlWarning(name: string): string {
 		'This may cause the browser to download the whole page again. ' +
 		'Pass null instead of an empty string.'
 	);
+}
+
+// TableCellSpans with `span: 4`: static 2x3 and dynamic 4x4 cells in both spellings.
+function expectTableCellSpans(find: (selector: string) => Element | null): void {
+	for (const spelling of ['canonical', 'native']) {
+		const fixed = find(`#${spelling}-static-cell`) as HTMLTableCellElement;
+		const dynamic = find(`#${spelling}-dynamic-cell`) as HTMLTableCellElement;
+		expect([fixed.colSpan, fixed.rowSpan, dynamic.colSpan, dynamic.rowSpan]).toEqual([2, 3, 4, 4]);
+	}
 }
 
 afterEach(() => {
@@ -209,10 +247,102 @@ describe('React DOM unknown-property diagnostics', () => {
 	// their supported authored spelling rather than generic custom-prop advice.
 	it('suggests the supported spelling for a miscased known host property', () => {
 		const error = captureErrors();
-		const root = mount(client.SpreadUnknownProperties, { attributes: { tabindex: '2' } });
+		const root = mount(client.SpreadUnknownProperties, { attributes: { tabINDEX: '2' } });
 		try {
 			expect(root.find('#unknown-properties').getAttribute('tabindex')).toBe('2');
-			expectClientWarnings(error, ['Invalid DOM property `tabindex`. Did you mean `tabIndex`?']);
+			expectClientWarnings(error, ['Invalid DOM property `tabINDEX`. Did you mean `tabIndex`?']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// OCTANE DIVERGENCE: equivalent native HTML names are supported alongside camelCase aliases.
+	it.each([
+		{ name: 'static attributes', render: () => mount(client.StaticNativeImageProperties) },
+		{
+			name: 'dynamic attributes',
+			render: () => mount(client.DynamicNativeImageProperties, nativeImageProperties),
+		},
+		{
+			name: 'spread attributes',
+			render: () => mount(client.SpreadImageProperties, { attributes: nativeImageProperties }),
+		},
+	])('accepts native image names from $name without diagnostics', ({ render }) => {
+		const error = captureErrors();
+		const root = render();
+		try {
+			const image = root.find('#native-image-properties');
+			expect(image.getAttribute('fetchpriority')).toBe('low');
+			expect(image.getAttribute('srcset')).toBe('/image.svg 1x, /image-large.svg 2x');
+			expect(image.getAttribute('referrerpolicy')).toBe('no-referrer');
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('updates native image attributes without spelling diagnostics', () => {
+		const error = captureErrors();
+		const root = mount(client.DynamicNativeImageProperties, {
+			fetchpriority: 'low',
+			srcset: '/image.svg 1x',
+			referrerpolicy: 'no-referrer',
+		});
+		try {
+			root.update(client.DynamicNativeImageProperties, {
+				fetchpriority: 'high',
+				srcset: '/updated.svg 1x, /updated-large.svg 2x',
+				referrerpolicy: 'origin',
+			});
+			const image = root.find('#native-image-properties');
+			expect(image.getAttribute('fetchpriority')).toBe('high');
+			expect(image.getAttribute('srcset')).toBe('/updated.svg 1x, /updated-large.svg 2x');
+			expect(image.getAttribute('referrerpolicy')).toBe('origin');
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('accepts native input names and numeric attribute text without diagnostics', () => {
+		const error = captureErrors();
+		const root = mount(client.NativeInputProperties);
+		try {
+			const input = root.find('#native-input-properties') as HTMLInputElement;
+			expect(input.maxLength).toBe(12);
+			expect(input.minLength).toBe(4);
+			expect(input.tabIndex).toBe(2);
+			expect(input.getAttribute('enterkeyhint')).toBe('done');
+			expect(input.getAttribute('inputmode')).toBe('numeric');
+			expect(input.getAttribute('autocapitalize')).toBe('none');
+			expect(input.getAttribute('autocorrect')).toBe('off');
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['srcSET', 'srcSet'],
+		['autofocus', 'autoFocus'],
+		['defaultvalue', 'defaultValue'],
+		['defaultchecked', 'defaultChecked'],
+		['dangerouslysetinnerhtml', 'dangerouslySetInnerHTML'],
+		['classname', 'className'],
+		['suppresscontenteditablewarning', 'suppressContentEditableWarning'],
+		['suppresshydrationwarning', 'suppressHydrationWarning'],
+		['suppressnativechangewarning', 'suppressNativeChangeWarning'],
+		['acceptcharset', 'acceptCharset'],
+		['htmlfor', 'htmlFor'],
+		['httpequiv', 'httpEquiv'],
+	])('preserves spelling guidance for %s', (name, canonical) => {
+		const error = captureErrors();
+		const root = mount(client.SpreadUnknownProperties, { attributes: { [name]: 'visible' } });
+		try {
+			expect(root.find('#unknown-properties').getAttribute(name.toLowerCase())).toBe('visible');
+			expectClientWarnings(error, [
+				`Invalid DOM property \`${name}\`. Did you mean \`${canonical}\`?`,
+			]);
 		} finally {
 			root.unmount();
 		}
@@ -225,9 +355,38 @@ describe('React DOM unknown-property diagnostics', () => {
 		try {
 			const element = root.find('#canonical-input-properties') as HTMLInputElement;
 			expect(element.maxLength).toBe(12);
+			expect(element.minLength).toBe(4);
+			expect(element.getAttribute('enterkeyhint')).toBe('done');
 			expect(element.getAttribute('inputmode')).toBe('numeric');
 			expect(element.getAttribute('autocapitalize')).toBe('none');
 			expect(element.getAttribute('autocorrect')).toBe('off');
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// Per React's possibleStandardNames, with the native spelling still accepted.
+	it('accepts canonical and native table cell spans without diagnostics', () => {
+		const error = captureErrors();
+		const root = mount(client.TableCellSpans, { span: 4 });
+		try {
+			expectTableCellSpans((selector) => root.find(selector));
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('accepts the remaining canonical HTML spellings through a spread', () => {
+		const error = captureErrors();
+		const attributes = Object.fromEntries(CANONICAL_HTML_NAMES.map((name) => [name, '1']));
+		const root = mount(client.SpreadUnknownProperties, { attributes });
+		try {
+			const element = root.find('#unknown-properties');
+			for (const name of CANONICAL_HTML_NAMES) {
+				expect(element.getAttribute(name.toLowerCase())).toBe('1');
+			}
 			expect(messages(error)).toEqual([]);
 		} finally {
 			root.unmount();
@@ -639,6 +798,50 @@ describe('React DOM unknown-property diagnostics', () => {
 });
 
 describe('server and hydration unknown-property diagnostics', () => {
+	it.each([
+		{
+			name: 'static attributes',
+			render: () => Server.renderToString(devServer.StaticNativeImageProperties).html,
+			hydrate: (container: HTMLElement) =>
+				hydrateRoot(container, client.StaticNativeImageProperties),
+		},
+		{
+			name: 'dynamic attributes',
+			render: () =>
+				Server.renderToString(devServer.DynamicNativeImageProperties, nativeImageProperties).html,
+			hydrate: (container: HTMLElement) =>
+				hydrateRoot(container, client.DynamicNativeImageProperties, nativeImageProperties),
+		},
+		{
+			name: 'spread attributes',
+			render: () =>
+				Server.renderToString(devServer.SpreadImageProperties, {
+					attributes: nativeImageProperties,
+				}).html,
+			hydrate: (container: HTMLElement) =>
+				hydrateRoot(container, client.SpreadImageProperties, { attributes: nativeImageProperties }),
+		},
+	])('adopts native image $name without diagnostics', ({ render, hydrate }) => {
+		const error = captureErrors();
+		const html = render();
+		expect(messages(error)).toEqual([]);
+		const container = document.createElement('div');
+		container.innerHTML = html;
+		const original = container.querySelector('#native-image-properties');
+		const root = hydrate(container);
+		try {
+			flushSync(() => {});
+			const image = container.querySelector('#native-image-properties');
+			expect(image).toBe(original);
+			expect(image?.getAttribute('fetchpriority')).toBe('low');
+			expect(image?.getAttribute('srcset')).toBe('/image.svg 1x, /image-large.svg 2x');
+			expect(image?.getAttribute('referrerpolicy')).toBe('no-referrer');
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	// Per ReactDOMComponent-test.js:206 — SSR final host snapshots aggregate
 	// unsupported values once while preserving all remaining host attributes.
 	it('groups multiple unsupported property values into one server warning', () => {
@@ -668,10 +871,30 @@ describe('server and hydration unknown-property diagnostics', () => {
 		const error = captureErrors();
 		const html = Server.renderToString(devServer.CanonicalInputProperties).html;
 		expect(html.toLowerCase()).toContain('maxlength="12"');
+		expect(html.toLowerCase()).toContain('minlength="4"');
+		expect(html.toLowerCase()).toContain('enterkeyhint="done"');
 		expect(html.toLowerCase()).toContain('inputmode="numeric"');
 		expect(html.toLowerCase()).toContain('autocapitalize="none"');
 		expect(html.toLowerCase()).toContain('autocorrect="off"');
 		expect(messages(error)).toEqual([]);
+	});
+
+	it('serializes and adopts canonical and native table cell spans without diagnostics', () => {
+		const error = captureErrors();
+		const html = Server.renderToString(devServer.TableCellSpans, { span: 4 }).html;
+		expect(messages(error)).toEqual([]);
+		const container = document.createElement('div');
+		container.innerHTML = html;
+		const original = container.querySelector('#canonical-dynamic-cell');
+		const root = hydrateRoot(container, client.TableCellSpans, { span: 4 });
+		try {
+			flushSync(() => {});
+			expectTableCellSpans((selector) => container.querySelector(selector));
+			expect(container.querySelector('#canonical-dynamic-cell')).toBe(original);
+			expect(messages(error)).toEqual([]);
+		} finally {
+			root.unmount();
+		}
 	});
 
 	it('accepts canonical server tabIndex and htmlFor direct attributes', () => {

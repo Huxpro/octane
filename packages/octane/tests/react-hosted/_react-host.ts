@@ -29,12 +29,12 @@ import * as React from 'react';
 import { createRoot as createReactRoot, type Root as ReactRoot } from 'react-dom/client';
 import {
 	createRoot as createOctaneRoot,
-	drainPassiveEffects,
 	flushSync as octaneFlushSync,
 	type ComponentBody,
 	type Context as OctaneContext,
 	type Root as OctaneRoot,
 } from '../../src/index.js';
+import { drainPassiveEffects } from '../../src/internal/client.js';
 import { HostedIslandEnvelope } from './_fixtures/islands.tsrx';
 import { readNearestProviderValue } from './_fiber-adapter.js';
 
@@ -480,10 +480,10 @@ export interface ReactHostMount {
 
 export async function mountReactHost(
 	element: React.ReactNode,
-	options?: { onUncaughtError?: (error: unknown) => void },
+	options?: { onUncaughtError?: (error: unknown) => void; detached?: boolean },
 ): Promise<ReactHostMount> {
 	const container = document.createElement('div');
-	document.body.appendChild(container);
+	if (!options?.detached) document.body.appendChild(container);
 	const reactRoot = createReactRoot(
 		container,
 		options?.onUncaughtError ? ({ onUncaughtError: options.onUncaughtError } as any) : undefined,

@@ -1,4 +1,12 @@
-import { useState, createPortal, createContext, use, memo } from 'octane';
+import { useState, useMemo, createPortal, createContext, use, memo } from 'octane';
+
+export function PortalCounter(props: { target: Element | DocumentFragment }) {
+	const [count, setCount] = useState(0);
+	return createPortal(
+		<button onClick={() => setCount(count + 1)}>{count as string}</button>,
+		props.target,
+	);
+}
 
 export const Theme = createContext('light');
 
@@ -28,16 +36,14 @@ export function TernaryPortal(props) @{
 
 // 3. createPortal at a FRAGMENT root.
 export function FragmentPortal(props) @{
-	<>
-		{createPortal(ModalBody, props.target, { label: 'fragment' })}
-	</>
+	<>{createPortal(ModalBody, props.target, { label: 'fragment' })}</>
 }
 
 // 4. Context flows through a value-position portal.
 export function ThemedReturnPortal(props) @{
-	<Theme.Provider value="dark">
+	<Theme value="dark">
 		<ReturnThemed target={props.target} />
-	</Theme.Provider>
+	</Theme>
 }
 
 function ReturnThemed(props) {
@@ -72,9 +78,15 @@ function Flipper(props) {
 export function FlipApp(props) @{
 	const [mode, setMode] = useState('solo');
 	<div class="root">
-		<button class="b-solo" onClick={() => setMode('solo')}>{'solo'}</button>
-		<button class="b-null" onClick={() => setMode('null')}>{'null'}</button>
-		<button class="b-portal" onClick={() => setMode('portal')}>{'portal'}</button>
+		<button class="b-solo" onClick={() => setMode('solo')}>
+			{'solo'}
+		</button>
+		<button class="b-null" onClick={() => setMode('null')}>
+			{'null'}
+		</button>
+		<button class="b-portal" onClick={() => setMode('portal')}>
+			{'portal'}
+		</button>
 		<Flipper mode={mode} target={props.target} />
 	</div>
 }
@@ -91,10 +103,12 @@ const PortalIndirection = memo(PortalIndirectionImpl);
 export function MemoPortalApp(props) @{
 	const [theme, setTheme] = useState('light');
 	<div class="root">
-		<button class="b-dark" onClick={() => setTheme('dark')}>{'dark'}</button>
-		<Theme.Provider value={theme}>
+		<button class="b-dark" onClick={() => setTheme('dark')}>
+			{'dark'}
+		</button>
+		<Theme value={theme}>
 			<PortalIndirection target={props.target} />
-		</Theme.Provider>
+		</Theme>
 	</div>
 }
 
@@ -102,15 +116,15 @@ export function MemoPortalApp(props) @{
 //    flips between a createPortal descriptor and a plain string: the flip must route
 //    through the full childSlot classifier so the portal is torn down.
 function ValueHole(props) @{
-	<>
-		{props.value}
-	</>
+	<>{props.value}</>
 }
 
 export function TextPortalFlip(props) @{
 	const [showPortal, setShowPortal] = useState(true);
 	<div class="root">
-		<button class="b-flip" onClick={() => setShowPortal(!showPortal)}>{'flip'}</button>
+		<button class="b-flip" onClick={() => setShowPortal(!showPortal)}>
+			{'flip'}
+		</button>
 		<ValueHole
 			value={showPortal ? createPortal(ModalBody, props.target, { label: 'text-flip' }) : 'plain'}
 		/>
@@ -123,5 +137,32 @@ export function ToggleApp(props) @{
 	<div class="root">
 		<button onClick={() => setOpen(!open)}>{'toggle'}</button>
 		{open ? createPortal(ModalBody, props.target, { label: 'toggle' }) : null}
+	</div>
+}
+
+// 9. A parent rebuilds its portal values whenever `count` changes; the portal's
+//    memo()'d child gets an equal props object each time, so it skips its body as
+//    React.memo does.
+export const memoPortalChildRenders: string[] = [];
+const MemoPortalChild = memo(function MemoPortalChild(props: { label: string }) @{
+	memoPortalChildRenders.push(props.label);
+	<span class="memo-child">{props.label}</span>
+});
+
+export function MemoPortalChildApp(props: { target: Element; portalKey?: string }) @{
+	const [count, setCount] = useState(0);
+	const [label, setLabel] = useState('a');
+	const portals = useMemo(
+		() => [createPortal(<MemoPortalChild label={label} />, props.target, props.portalKey)],
+		[count, label, props.target, props.portalKey],
+	);
+	<div class="root">
+		<button class="b-bump" onClick={() => setCount(count + 1)}>
+			{String(count)}
+		</button>
+		<button class="b-relabel" onClick={() => setLabel(label + '!')}>
+			{'relabel'}
+		</button>
+		{portals}
 	</div>
 }

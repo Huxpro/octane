@@ -51,12 +51,27 @@ app to describe it and shows:
   `memo-or-callback`) and current value.
 - **Context** — the context values the node reads, by name.
 - **Effect count** — the number of effects registered on the node.
+- **Native reads** — when `nativeReads: true` is enabled, the selected scope's
+  accepted reads, pending attempts, and suspended retry sources. Each read shows
+  its data scope/key, read mode, observed and current revisions, dependency keys,
+  retirement and historical-lease state. Async sources also report retained
+  values, refresh activity, stream connection state, and completion. These are
+  cached metadata: inspection never evaluates a derived computation, starts a
+  request, serializes a native value, or subscribes to a new source. Revisions
+  describe invalidation; they are not request attempt identifiers.
+
+Native read detail identifies the actual scheduled renderer owner separately
+from the selected scope, since a lightweight component can share its parent's
+Block. The bridge refreshes only the selected node after a flush and clears its
+detail when it leaves the tree. Hook-value previews show accessors as `[Getter]`
+without invoking them. Protocol version 3 adds the optional `nativeReads` detail
+and an `inspect-clear` event; runtimes without native inspection omit the detail.
 
 ## The Profiler tab
 
 The Profiler tab reads the same profiling data the runtime already collects
 internally (`octane/profiling`, tree-shaken out of non-devtools/profile
-builds) and renders it as two views:
+builds) and renders it as three views:
 
 - **Slowest components (self time)** — a table of every profiled component,
   ranked by total self time, with columns for **Component**, **Renders**
@@ -64,6 +79,14 @@ builds) and renders it as two views:
   inclusive time), **Queue ms** (average scheduling delay before the render
   ran), and **Cause** (the component's most frequent re-render trigger, or `-`
   when none was recorded).
+- **Slowest handlers, effects and renders (self time)** — every timed call
+  site from the profiler's `timings()`: its **Kind** (`handler`, `effect`,
+  `cleanup` or `render`), its **Site** (the event type, effect hook or
+  component, with its owning component; hover for the source location),
+  **Calls**, total **Self ms**, **Max ms**, and how many calls ran **Over 16 ms**
+  (a frame) and **Over 50 ms** (a long task, which also warns in the console).
+  Self time leaves out the timed calls nested inside, such as a render a handler
+  flushes. Shown once any call site has been timed.
 - **Recent commits** — a chronological list of the latest render events, each
   showing the component name, phase (`mount` or `update`), self time in
   milliseconds, and its causes (or the render's outcome when no cause was
@@ -71,6 +94,15 @@ builds) and renders it as two views:
 
 Until the app has rendered anything with profiling enabled, the tab shows
 "No profiling data yet — interact with the app." instead of empty tables.
+
+The console API also exposes engine work counters through `counters()`,
+`snapshot()`/`diff()`, and `getCommits()`. Commit history identifies accepted root
+transactions independently of queue drains and attributes delayed effects to
+their originating transaction. `summary()` includes per-component work counters.
+These APIs have bounded detail retention and unbounded session totals until
+`clear()`; see the [profiling guide](../website/src/content/docs/profiling.mdx).
+The tab's existing “Recent commits” list still displays component render events;
+the engine-counter UI is a separate follow-up.
 
 ## The Transitions & Suspense tab
 
@@ -121,6 +153,40 @@ probe. Where the Profiler tab is a per-commit table, this tab ranks:
 
 Until the app has rendered anything with profiling enabled, the tab shows
 "No performance data yet — interact with the app." instead of empty lists.
+
+## Element source locations
+
+Inspectors, "click to open in editor" overlays and visual editors can ask the
+hook where an element was written:
+
+```ts
+globalThis.__OCTANE_DEVTOOLS__?.sourceFor(element);
+// {
+//   file: '/src/components/App.tsrx', line: 7, column: 4,
+//   components: [
+//     { name: 'Card', file: '/src/components/Card.tsrx', line: 3, column: 0 },
+//     { name: 'App', file: '/src/components/App.tsrx', line: 5, column: 7 },
+//   ],
+// }
+```
+
+`file` is the module id the compiler received: under the Vite plugin, a path
+relative to the project root, which is also the module's dev-server URL. `line`
+is 1-based and `column` 0-based. Every host element a dev-compiled template
+creates is covered, static elements included, on both client mounts and
+hydration. `sourceFor` returns `null` for an element no template created, such
+as one a ref or an effect inserted, and in any build compiled without `dev`.
+
+`components` lists the components whose render wrote the element, innermost
+first, up to the root. `@if`, `@for` and other control-flow arms are not
+components and are skipped. Each entry has the component's display name and,
+when a dev compile stamped it, where the component is declared. A component
+from a module compiled without `dev`, such as a prebuilt package, appears with
+its name only.
+
+The location is stamped when the template is cloned, so it costs a short walk of
+each template's elements on every dev mount and nothing in production, where the
+compiler emits no stamp at all.
 
 ## Guarantees
 

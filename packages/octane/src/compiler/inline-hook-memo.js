@@ -3,6 +3,7 @@
 // plain custom hooks and authored explicit slots cannot use that tier because
 // their effective slot includes the caller's withSlot path.
 
+import { undefinedNode } from './undefined-node.js';
 import { builders as b } from '@tsrx/core';
 
 const FUNCTION_TYPES = new Set([
@@ -55,9 +56,12 @@ function walkEveryNode(root, visit) {
 
 function isHookShapedCall(node) {
 	if (node.type !== 'CallExpression') return false;
+	// The plain pass rewrites a custom-hook call to `withSlot(slot, hook, ...)`
+	// before memo lowering; the copied annotation keeps it hook-shaped.
 	if (
 		typeof node._octaneImportedHook === 'string' ||
-		typeof node._octaneHookRuntimeImportedHook === 'string'
+		typeof node._octaneHookRuntimeImportedHook === 'string' ||
+		typeof node._octaneCustomHookCall === 'string'
 	) {
 		return true;
 	}
@@ -144,9 +148,9 @@ function factoryExpression(name, fn, original) {
 	if (name === 'useCallback') return original;
 	if (fn.body.type !== 'BlockStatement') return fn.body;
 	const statements = fn.body.body || [];
-	if (statements.length === 0) return b.void0;
+	if (statements.length === 0) return undefinedNode();
 	if (statements.length === 1 && statements[0].type === 'ReturnStatement') {
-		return statements[0].argument ?? b.void0;
+		return statements[0].argument ?? undefinedNode();
 	}
 	return null;
 }
@@ -160,6 +164,9 @@ function factoryExpression(name, fn, original) {
 export function analyzeInlineMemoCall(call, options = {}) {
 	call = unwrapValue(call);
 	if (call?.type !== 'CallExpression' || call.optional) return null;
+	// This cache also owns a native-read witness. The ordinary flat/slot memo
+	// lowering only knows lexical dependencies and must not erase that evidence.
+	if (call._octaneNativeInferredMemo === true) return null;
 	const canonical = options.canonicalHookName?.(call);
 	if (canonical === null) return null;
 	const imported = canonical ?? call._octaneImportedHook ?? call._octaneHookRuntimeImportedHook;
@@ -218,24 +225,40 @@ export function withoutInferredMemoName(expression) {
 		: expression;
 }
 
+// Dependency expressions run exactly once, before the raw slot, so each is
+// copied to a temporary. A binding the analysis proved stable is read in place.
+function dependencyRead(dependency, index, temp, copy) {
+	if (dependency.type === 'Identifier' && dependency._octaneStableRead === true) return dependency;
+	const name = temp(`__hkd${index}`);
+	copy(name, withoutInferredMemoName(dependency));
+	return name;
+}
+
+const read = (dependency) => (typeof dependency === 'string' ? id(dependency) : { ...dependency });
+
+// A slot the compiler appended always resolves. Only an authored slot, which a
+// manual hook may leave undefined, needs the hook's name for the missing-slot error.
 function slotCall(entry, runtime) {
-	return b.call(runtime('memoSlot'), entry.slot ?? b.void0, b.literal(entry.name));
+	return entry.slot?._octaneCompilerSlot === true
+		? b.call(runtime('memoSlot'), entry.slot)
+		: b.call(runtime('memoSlot'), entry.slot ?? undefinedNode(), b.literal(entry.name));
 }
 
 /**
  * Build a closure-free sequence expression. `temp` allocates and registers a
  * function-local mutable binding; `runtime` registers an import and returns its
- * local name. Dependency expressions run exactly once, before the raw slot.
+ * local name. Dependency expressions run exactly once, before the raw slot
+ * (see dependencyRead).
  */
 export function buildSlotMemoExpression(entry, { temp, runtime }) {
 	if (entry.expression === null) return null;
 	const slot = temp('__hks');
 	const sequence = [];
-	const depNames = (entry.deps || []).map((dependency, index) => {
-		const name = temp(`__hkd${index}`);
-		sequence.push(assign(id(name), withoutInferredMemoName(dependency)));
-		return name;
-	});
+	const depNames = (entry.deps || []).map((dependency, index) =>
+		dependencyRead(dependency, index, temp, (name, value) =>
+			sequence.push(assign(id(name), value)),
+		),
+	);
 	sequence.push(assign(id(slot), slotCall(entry, runtime)));
 	if (entry.deps === null) {
 		sequence.push(b.call(runtime('memoPublishAlways'), id(slot), entry.expression));
@@ -244,13 +267,13 @@ export function buildSlotMemoExpression(entry, { temp, runtime }) {
 		sequence.push(
 			assign(
 				id(previous),
-				b.call(runtime(`memoTake${depNames.length}`), id(slot), ...depNames.map(id)),
+				b.call(runtime(`memoTake${depNames.length}`), id(slot), ...depNames.map(read)),
 			),
 		);
 		sequence.push(
 			b.conditional(
 				b.binary('===', id(previous), b.null),
-				b.call(runtime('memoPublish'), id(slot), entry.expression, ...depNames.map(id)),
+				b.call(runtime('memoPublish'), id(slot), entry.expression, ...depNames.map(read)),
 				b.member(id(previous), 'value'),
 			),
 		);
@@ -274,7 +297,7 @@ function replaceOwnReturns(root, result, label) {
 		if (node.type === 'ReturnStatement') {
 			return inheritHookMemoOrigin(
 				b.block([
-					b.stmt(assign(id(result), withoutInferredMemoName(node.argument ?? b.void0))),
+					b.stmt(assign(id(result), withoutInferredMemoName(node.argument ?? undefinedNode()))),
 					{ ...b.break, label: id(label) },
 				]),
 				node,
@@ -302,11 +325,11 @@ function replaceOwnReturns(root, result, label) {
 export function buildSlotMemoStatements(entry, { temp, runtime }, target) {
 	const slot = temp('__hks');
 	const statements = [];
-	const depNames = (entry.deps || []).map((dependency, index) => {
-		const name = temp(`__hkd${index}`);
-		statements.push(b.stmt(assign(id(name), withoutInferredMemoName(dependency))));
-		return name;
-	});
+	const depNames = (entry.deps || []).map((dependency, index) =>
+		dependencyRead(dependency, index, temp, (name, value) =>
+			statements.push(b.stmt(assign(id(name), value))),
+		),
+	);
 	statements.push(b.stmt(assign(id(slot), slotCall(entry, runtime))));
 	const value = temp('__hkv');
 	let compute;
@@ -318,7 +341,10 @@ export function buildSlotMemoStatements(entry, { temp, runtime }, target) {
 		// A finally break/continue can cancel a pending return and let the
 		// original factory fall through. Clear its abandoned result only on
 		// normal completion; real returns break past this statement.
-		const fallthrough = inheritHookMemoOrigin(b.stmt(assign(id(value), b.void0)), entry.fn.body);
+		const fallthrough = inheritHookMemoOrigin(
+			b.stmt(assign(id(value), undefinedNode())),
+			entry.fn.body,
+		);
 		compute = [b.labeled(label, { ...body, body: [...body.body, fallthrough] })];
 	}
 	const publish = b.stmt(
@@ -326,7 +352,7 @@ export function buildSlotMemoStatements(entry, { temp, runtime }, target) {
 			target,
 			entry.deps === null
 				? b.call(runtime('memoPublishAlways'), id(slot), id(value))
-				: b.call(runtime('memoPublish'), id(slot), id(value), ...depNames.map(id)),
+				: b.call(runtime('memoPublish'), id(slot), id(value), ...depNames.map(read)),
 		),
 	);
 	if (entry.deps === null) {
@@ -337,7 +363,7 @@ export function buildSlotMemoStatements(entry, { temp, runtime }, target) {
 			b.stmt(
 				assign(
 					id(previous),
-					b.call(runtime(`memoTake${depNames.length}`), id(slot), ...depNames.map(id)),
+					b.call(runtime(`memoTake${depNames.length}`), id(slot), ...depNames.map(read)),
 				),
 			),
 			b.if(

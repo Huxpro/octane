@@ -1,3 +1,5 @@
+'use strong';
+
 // Two linked views over a normalized benchmark matrix (a BenchCard whose rows
 // are suites and whose series are frameworks, values = ×-vs-Octane geometric
 // mean across operations — Octane is 1× everywhere, lower is better):
@@ -15,6 +17,7 @@
 // mousemove never re-renders the 100-cell grid.
 import { useMemo, useRef, useState } from 'octane';
 import type { BenchCard } from '../content/benchmarks.ts';
+import { inkOnFill, type FillInk } from '../lib/contrast.ts';
 
 // ×-vs-Octane ratios: 12.3 → "12×", 2.64 → "2.6×", 1 → "1×", 0.9 → "0.90×".
 function fmtX(v: number | null | undefined): string {
@@ -54,7 +57,24 @@ interface BarItem {
 	key: string;
 	label: string;
 	value: number;
+	/** Upper end of the bar's range, when it extends past `value`. */
+	ceiling?: number;
 	color: string;
+	ink: FillInk;
+}
+
+// A ceiling at or below its value would draw a negative-width range, and one
+// that prints the same reads "0.23×–0.23×", so either stays a single value.
+function rangeEnd(value: number, ceiling: number | undefined): number | undefined {
+	return ceiling !== undefined && ceiling > value && fmtX(ceiling) !== fmtX(value)
+		? ceiling
+		: undefined;
+}
+
+function barText(item: BarItem): string {
+	return item.ceiling === undefined
+		? fmtX(item.value)
+		: fmtX(item.value) + '–' + fmtX(item.ceiling);
 }
 
 export function BenchmarkExplorer(props: { card: BenchCard }) @{
@@ -68,7 +88,7 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 	});
 
 	const [selected, setSelected] = useState(() => new Set(card.series.map((s) => s.key)));
-	const [suite, setSuite] = useState(card.rows[0].op as string);
+	const [suite, setSuite] = useState(() => card.rows[0].op as string);
 	const [mode, setMode] = useState('A' as 'A' | 'B');
 	const [hovered, setHovered] = useState(null as Tip | null);
 
@@ -89,16 +109,19 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 		for (const s of card.series) {
 			if (!selected.has(s.key)) continue;
 			const value = row[s.key];
-			if (typeof value === 'number') present.push({
-				key: s.key,
-				label: s.label,
-				value,
-				color: s.color,
-			});
+			if (typeof value === 'number')
+				present.push({
+					key: s.key,
+					label: s.label,
+					value,
+					ceiling: rangeEnd(value, card.ceilings?.[row.op as string]?.[s.key]),
+					color: s.color,
+					ink: inkOnFill(s.color),
+				});
 			else missing.push({ key: s.key, label: s.label });
 		}
 		present.sort((a, b) => a.value - b.value);
-		const scaleMax = Math.max(1, ...present.map((i) => i.value)) * 1.1;
+		const scaleMax = Math.max(1, ...present.map((i) => i.ceiling ?? i.value)) * 1.1;
 		return { present, missing, refFraction: 1 / scaleMax, scaleMax };
 		// Explicit deps: `selected` is read only via `.has()` inside the loop, which
 		// the compiler's inference misses, so a toggle would otherwise leave the bars
@@ -106,18 +129,16 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 	}, [card, suite, selected]);
 
 	// --- Heatmap: raw grid + per-row re-baselining, computed once. --------------
-	const grid = useMemo(
-		() => card.rows.map((row) => {
+	const grid = useMemo(() =>
+		card.rows.map((row) => {
 			const nums: number[] = [];
 			for (const s of card.series) {
 				const v = row[s.key];
 				if (typeof v === 'number') nums.push(v);
 			}
-			const fastest =
-				nums.length ? Math.min(...nums) : null;
+			const fastest = nums.length ? Math.min(...nums) : null;
 			const cells = card.series.map((s) => {
-				const raw =
-					typeof row[s.key] === 'number' ? row[s.key] as number : null;
+				const raw = typeof row[s.key] === 'number' ? (row[s.key] as number) : null;
 				return {
 					key: s.key,
 					raw,
@@ -155,37 +176,28 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 	// The display projection for the current mode — text, tint and tooltip
 	// strings per cell, so the template only reads flat properties.
 	const heat = useMemo(() => {
-		const rows = grid.map(
-			(r) => ({
-				op: r.op,
-				cells: r.cells.map((c) => {
-					const disp =
-						mode === 'A' ? c.raw : c.rebased;
-					const isRef = mode === 'A' && c.key === baselineKey;
-					const kind =
-						c.raw == null
-							? 'null'
-							: isRef
-								? 'ref'
-								: 'data';
-					return {
-						key: c.key,
-						label: labelOf[c.key],
-						kind,
-						isFastest: mode === 'B' && c.isFastest,
-						text: disp == null ? '—' : fmtX(disp),
-						tint: kind === 'data' && disp != null ? tintFor(disp) : '',
-						primary: mode === 'A' ? fmtX(c.raw) + ' vs Octane' : fmtX(c.rebased) + ' vs fastest',
-						secondary: mode === 'B' && c.raw != null ? fmtX(c.raw) + ' vs Octane' : '',
-						fastest: mode === 'B' ? r.fastestLabel : '',
-						suite: r.op,
-					};
-				}),
+		const rows = grid.map((r) => ({
+			op: r.op,
+			cells: r.cells.map((c) => {
+				const disp = mode === 'A' ? c.raw : c.rebased;
+				const isRef = mode === 'A' && c.key === baselineKey;
+				const kind = c.raw == null ? 'null' : isRef ? 'ref' : 'data';
+				return {
+					key: c.key,
+					label: labelOf[c.key],
+					kind,
+					isFastest: mode === 'B' && c.isFastest,
+					text: disp == null ? '—' : fmtX(disp),
+					tint: kind === 'data' && disp != null ? tintFor(disp) : '',
+					primary: mode === 'A' ? fmtX(c.raw) + ' vs Octane' : fmtX(c.rebased) + ' vs fastest',
+					secondary: mode === 'B' && c.raw != null ? fmtX(c.raw) + ' vs Octane' : '',
+					fastest: mode === 'B' ? r.fastestLabel : '',
+					suite: r.op,
+				};
 			}),
-		);
+		}));
 		const geoRow = card.series.map((s) => {
-			const val =
-				mode === 'A' ? geo.a[s.key] : geo.b[s.key];
+			const val = mode === 'A' ? geo.a[s.key] : geo.b[s.key];
 			const isRef = mode === 'A' && s.key === baselineKey;
 			return {
 				key: s.key,
@@ -228,216 +240,7 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 	};
 	const hide = () => setHovered(null);
 
-	<div class="bx" onMouseMove={onMove}>
-		<>
-			<div class="bx-panel">
-				<div class="bx-controls">
-					<div class="bx-ctl">
-						<span class="bx-ctl-label" id="bx-fw-label">frameworks</span>
-						<div class="bx-chips" role="group" aria-labelledby="bx-fw-label">
-							@for (const s of card.series; key s.key) {
-								<button
-									type="button"
-									class={['bx-chip', { 'bx-chip-on': selected.has(s.key) }]}
-									aria-pressed={selected.has(s.key)}
-									onClick={() => toggleFramework(s.key)}
-								>
-									<span class="bx-swatch" style={'background:' + s.color}></span>
-									{s.label as string}
-								</button>
-							}
-						</div>
-					</div>
-					<div class="bx-ctl">
-						<span class="bx-ctl-label" id="bx-suite-label">suite</span>
-						<div class="bx-suites" role="group" aria-labelledby="bx-suite-label">
-							@for (const r of card.rows; key r.op) {
-								<button
-									type="button"
-									class={['bx-suite', { 'bx-suite-on': r.op === suite }]}
-									aria-pressed={r.op === suite}
-									onClick={() => setSuite(r.op as string)}
-								>{r.op as string}</button>
-							}
-						</div>
-					</div>
-				</div>
-
-				<div
-					class="bx-plot"
-					role="img"
-					aria-label={'Bar chart for the ' + suite + ' suite, × vs Octane, lower is better'}
-				>
-					<div
-						class="bx-refline"
-						style={'left:calc(var(--bx-label) + (100% - var(--bx-label)) * ' + bars.refFraction +
-							')'}
-					>
-						<span class="bx-refcap">1× Octane</span>
-					</div>
-					@for (const item of bars.present; key item.key) {
-						<div
-							class="bx-row"
-							onMouseEnter={(e: MouseEvent) => show(e, {
-								fw: item.label,
-								suite,
-								primary: fmtX(item.value) + ' vs Octane',
-								secondary: item.value < 0.98
-									? 'faster than Octane'
-									: item.value > 1.02
-										? 'slower than Octane'
-										: 'matches Octane',
-								fastest: '',
-							})}
-							onMouseLeave={hide}
-						>
-							<span class="bx-row-label">{item.label as string}</span>
-							<div class="bx-track">
-								<div
-									class="bx-fill"
-									style={'width:' + (item.value / bars.scaleMax) * 100 + '%;background:' +
-										item.color}
-								></div>
-								<span
-									class={['bx-val', item.value / bars.scaleMax > 0.62 ? 'bx-val-in' : 'bx-val-out']}
-									style={'left:' + (item.value / bars.scaleMax) * 100 + '%'}
-								>{fmtX(item.value) as string}</span>
-							</div>
-						</div>
-					}
-					@for (const item of bars.missing; key item.key) {
-						<div class="bx-row bx-row-empty">
-							<span class="bx-row-label">{item.label as string}</span>
-							<div class="bx-track">
-								<span class="bx-val bx-val-out bx-muted" style="left:0">{'—'}</span>
-							</div>
-						</div>
-					}
-					@if (bars.present.length === 0 && bars.missing.length === 0) {
-						<p class="bx-empty">Select at least one framework to compare.</p>
-					}
-				</div>
-			</div>
-
-			<div class="bx-panel">
-				<div class="bx-heat-head">
-					<span class="bx-ctl-label">all suites</span>
-					<div class="bx-seg" role="group" aria-label="Heatmap normalization">
-						<button
-							type="button"
-							class={['bx-seg-btn', { 'bx-seg-on': mode === 'A' }]}
-							aria-pressed={mode === 'A'}
-							onClick={() => setMode('A')}
-						>
-							vs Octane
-						</button>
-						<button
-							type="button"
-							class={['bx-seg-btn', { 'bx-seg-on': mode === 'B' }]}
-							aria-pressed={mode === 'B'}
-							onClick={() => setMode('B')}
-						>
-							vs fastest
-						</button>
-					</div>
-				</div>
-
-				<div class="bx-heat-scroll">
-					<table class="bx-heat">
-						<thead>
-							<tr>
-								<th scope="col" class="bx-corner">suite</th>
-								@for (const s of card.series; key s.key) {
-									<th scope="col">
-										<span class="bx-th">
-											<span class="bx-swatch" style={'background:' + s.color}></span>
-											{s.label as string}
-										</span>
-									</th>
-								}
-							</tr>
-						</thead>
-						<tbody>
-							@for (const r of heat.rows; key r.op) {
-								<tr>
-									<th scope="row" class="bx-rowhead">{r.op as string}</th>
-									@for (const cell of r.cells; key cell.key) {
-										<td
-											class={[
-												'bx-cell',
-												{
-													'bx-cell-null': cell.kind === 'null',
-													'bx-cell-ref': cell.kind === 'ref',
-													'bx-cell-fastest': cell.isFastest,
-												},
-											]}
-											style={cell.kind === 'data' ? 'background:' + cell.tint : undefined}
-											aria-label={cell.kind === 'null' ? 'no data' : undefined}
-											onMouseEnter={(e: MouseEvent) => {
-												if (cell.kind === 'data') show(e, {
-													fw: cell.label,
-													suite: cell.suite,
-													primary: cell.primary,
-													secondary: cell.secondary,
-													fastest: cell.fastest,
-												});
-											}}
-											onMouseLeave={() => {
-												if (cell.kind === 'data') hide();
-											}}
-										>{cell.text as string}</td>
-									}
-								</tr>
-							}
-						</tbody>
-						<tfoot>
-							<tr>
-								<th scope="row" class="bx-rowhead bx-geo-head">geomean</th>
-								@for (const g of heat.geoRow; key g.key) {
-									<td
-										class={['bx-cell', 'bx-geo', { 'bx-cell-ref': g.isRef }]}
-										style={g.tint ? 'background:' + g.tint : ''}
-									>{g.text as string}</td>
-								}
-							</tr>
-						</tfoot>
-					</table>
-				</div>
-				<p class="bx-caption">
-					{mode === 'A'
-						? 'Each cell is that framework’s score relative to Octane (1×), geometric mean across the suite’s operations. Green is faster, red is slower.'
-						: 'Each row is re-baselined so its fastest framework is 1×; every other cell is a multiple of that fastest time. The outlined cell wins the row.'}
-				</p>
-				<div class="bx-legend">
-					<span class="bx-legend-item">
-						<span class="bx-legend-label">Faster</span>
-						<span class="bx-legend-scale" aria-hidden="true"></span>
-						<span class="bx-legend-label">Slower</span>
-					</span>
-					<span class="bx-legend-item">
-						<span class="bx-legend-swatch" aria-hidden="true"></span>
-						Octane = 1× baseline
-					</span>
-				</div>
-			</div>
-
-			@if (hovered) {
-				<div class="bx-tip" role="tooltip" ref={mountTip}>
-					<div class="bx-tip-head">
-						<span class="bx-tip-fw">{hovered.fw as string}</span>
-						<span class="bx-tip-suite">{hovered.suite as string}</span>
-					</div>
-					<div class="bx-tip-primary">{hovered.primary as string}</div>
-					@if (hovered.secondary) {
-						<div class="bx-tip-sec">{hovered.secondary as string}</div>
-					}
-					@if (hovered.fastest) {
-						<div class="bx-tip-fast">{'fastest: ' + hovered.fastest}</div>
-					}
-				</div>
-			}
-		</>
-
+	<>
 		<style>
 			.bx {
 				--bx-label: 8.5rem;
@@ -622,10 +425,29 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 			.bx-val-in {
 				transform: translate(-100%, -50%);
 				padding-right: 0.45rem;
-				color: #fff;
-				text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 			}
-			.bx-row:hover .bx-fill {
+			/* The rest of a range: same hue, hatched, so it reads as "up to" rather
+			   than as a second measurement. */
+			.bx-fill-range {
+				position: absolute;
+				top: 0;
+				height: 100%;
+				border-radius: 0 0.35rem 0.35rem 0;
+				opacity: 0.45;
+				background-image: repeating-linear-gradient(
+					135deg,
+					transparent 0 4px,
+					rgba(0, 0, 0, 0.35) 4px 6px
+				);
+				transition:
+					left 0.3s ease,
+					width 0.3s ease;
+			}
+			.bx-fill-cut {
+				border-radius: 0;
+			}
+			.bx-row:hover .bx-fill,
+			.bx-row:hover .bx-fill-range {
 				filter: brightness(1.12);
 			}
 			.bx-row-empty .bx-row-label {
@@ -740,7 +562,8 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 				);
 			}
 			.bx-cell-ref {
-				border: 1px dashed var(--border);
+				outline: 1px dashed var(--border);
+				outline-offset: -1px;
 				background: transparent;
 				color: var(--text-secondary);
 			}
@@ -884,6 +707,7 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 			}
 			@media (prefers-reduced-motion: reduce) {
 				.bx-fill,
+				.bx-fill-range,
 				.bx-cell,
 				.bx-chip,
 				.bx-suite,
@@ -895,5 +719,270 @@ export function BenchmarkExplorer(props: { card: BenchCard }) @{
 				}
 			}
 		</style>
-	</div>
+		<div class="bx" onMouseMove={onMove}>
+			<>
+				<div class="bx-panel">
+					<div class="bx-controls">
+						<div class="bx-ctl">
+							<span class="bx-ctl-label" id="bx-fw-label">
+								frameworks
+							</span>
+							<div class="bx-chips" role="group" aria-labelledby="bx-fw-label">
+								@for (const s of card.series; key s.key) {
+									<button
+										type="button"
+										class={['bx-chip', { 'bx-chip-on': selected.has(s.key) }]}
+										aria-pressed={selected.has(s.key)}
+										onClick={() => toggleFramework(s.key)}
+									>
+										<span class="bx-swatch" style={'background:' + s.color}></span>
+										{s.label as string}
+									</button>
+								}
+							</div>
+						</div>
+						<div class="bx-ctl">
+							<span class="bx-ctl-label" id="bx-suite-label">
+								suite
+							</span>
+							<div class="bx-suites" role="group" aria-labelledby="bx-suite-label">
+								@for (const r of card.rows; key r.op) {
+									<button
+										type="button"
+										class={['bx-suite', { 'bx-suite-on': r.op === suite }]}
+										aria-pressed={r.op === suite}
+										onClick={() => setSuite(r.op as string)}
+									>
+										{r.op as string}
+									</button>
+								}
+							</div>
+						</div>
+					</div>
+
+					<div
+						class="bx-plot"
+						role="img"
+						aria-label={'Bar chart for the ' + suite + ' suite, × vs Octane, lower is better'}
+					>
+						<div
+							class="bx-refline"
+							style={
+								'left:calc(var(--bx-label) + (100% - var(--bx-label)) * ' + bars.refFraction + ')'
+							}
+						>
+							<span class="bx-refcap">1× Octane</span>
+						</div>
+						@for (const item of bars.present; key item.key) {
+							<div
+								class="bx-row"
+								onMouseEnter={(e: MouseEvent) =>
+									show(e, {
+										fw: item.label,
+										suite,
+										primary: barText(item) + ' vs Octane',
+										secondary:
+											item.ceiling !== undefined
+												? 'up to ' + fmtX(item.ceiling) + ' using the whole client API'
+												: item.value < 0.98
+													? 'faster than Octane'
+													: item.value > 1.02
+														? 'slower than Octane'
+														: 'matches Octane',
+										fastest: '',
+									})
+								}
+								onMouseLeave={hide}
+							>
+								<span class="bx-row-label">{item.label as string}</span>
+								<div class="bx-track">
+									<div
+										class={['bx-fill', { 'bx-fill-cut': item.ceiling !== undefined }]}
+										style={
+											'width:' + (item.value / bars.scaleMax) * 100 + '%;background:' + item.color
+										}
+									></div>
+									@if (item.ceiling !== undefined) {
+										<div
+											class="bx-fill-range"
+											style={
+												'left:' +
+												(item.value / bars.scaleMax) * 100 +
+												'%;width:' +
+												((item.ceiling - item.value) / bars.scaleMax) * 100 +
+												'%;background-color:' +
+												item.color
+											}
+										></div>
+									}
+									<span
+										class={[
+											'bx-val',
+											(item.ceiling ?? item.value) / bars.scaleMax > 0.62
+												? 'bx-val-in'
+												: 'bx-val-out',
+										]}
+										style={
+											'left:' +
+											((item.ceiling ?? item.value) / bars.scaleMax) * 100 +
+											'%' +
+											((item.ceiling ?? item.value) / bars.scaleMax > 0.62
+												? item.ceiling === undefined
+													? ';color:' + item.ink.color + ';text-shadow:' + item.ink.shadow
+													: ';text-shadow:0 0 3px var(--panel)' // the hatched range is translucent, so the panel's ink reads on it
+												: '')
+										}
+									>
+										{barText(item) as string}
+									</span>
+								</div>
+							</div>
+						}
+						@for (const item of bars.missing; key item.key) {
+							<div class="bx-row bx-row-empty">
+								<span class="bx-row-label">{item.label as string}</span>
+								<div class="bx-track">
+									<span class="bx-val bx-val-out bx-muted" style="left:0">
+										{'—'}
+									</span>
+								</div>
+							</div>
+						}
+						@if (bars.present.length === 0 && bars.missing.length === 0) {
+							<p class="bx-empty">Select at least one framework to compare.</p>
+						}
+					</div>
+				</div>
+
+				<div class="bx-panel">
+					<div class="bx-heat-head">
+						<span class="bx-ctl-label">all suites</span>
+						<div class="bx-seg" role="group" aria-label="Heatmap normalization">
+							<button
+								type="button"
+								class={['bx-seg-btn', { 'bx-seg-on': mode === 'A' }]}
+								aria-pressed={mode === 'A'}
+								onClick={() => setMode('A')}
+							>
+								vs Octane
+							</button>
+							<button
+								type="button"
+								class={['bx-seg-btn', { 'bx-seg-on': mode === 'B' }]}
+								aria-pressed={mode === 'B'}
+								onClick={() => setMode('B')}
+							>
+								vs fastest
+							</button>
+						</div>
+					</div>
+
+					<div class="bx-heat-scroll">
+						<table class="bx-heat">
+							<thead>
+								<tr>
+									<th scope="col" class="bx-corner">
+										suite
+									</th>
+									@for (const s of card.series; key s.key) {
+										<th scope="col">
+											<span class="bx-th">
+												<span class="bx-swatch" style={'background:' + s.color}></span>
+												{s.label as string}
+											</span>
+										</th>
+									}
+								</tr>
+							</thead>
+							<tbody>
+								@for (const r of heat.rows; key r.op) {
+									<tr>
+										<th scope="row" class="bx-rowhead">
+											{r.op as string}
+										</th>
+										@for (const cell of r.cells; key cell.key) {
+											<td
+												class={[
+													'bx-cell',
+													{
+														'bx-cell-null': cell.kind === 'null',
+														'bx-cell-ref': cell.kind === 'ref',
+														'bx-cell-fastest': cell.isFastest,
+													},
+												]}
+												style={cell.kind === 'data' ? 'background:' + cell.tint : undefined}
+												aria-label={cell.kind === 'null' ? 'no data' : undefined}
+												onMouseEnter={(e: MouseEvent) => {
+													if (cell.kind === 'data')
+														show(e, {
+															fw: cell.label,
+															suite: cell.suite,
+															primary: cell.primary,
+															secondary: cell.secondary,
+															fastest: cell.fastest,
+														});
+												}}
+												onMouseLeave={() => {
+													if (cell.kind === 'data') hide();
+												}}
+											>
+												{cell.text as string}
+											</td>
+										}
+									</tr>
+								}
+							</tbody>
+							<tfoot>
+								<tr>
+									<th scope="row" class="bx-rowhead bx-geo-head">
+										geomean
+									</th>
+									@for (const g of heat.geoRow; key g.key) {
+										<td
+											class={['bx-cell', 'bx-geo', { 'bx-cell-ref': g.isRef }]}
+											style={g.tint ? 'background:' + g.tint : ''}
+										>
+											{g.text as string}
+										</td>
+									}
+								</tr>
+							</tfoot>
+						</table>
+					</div>
+					<p class="bx-caption">
+						{mode === 'A'
+							? 'Each cell is that framework’s score relative to Octane (1×), geometric mean across the suite’s operations. Green is faster, red is slower.'
+							: 'Each row is re-baselined so its fastest framework is 1×; every other cell is a multiple of that fastest time. The outlined cell wins the row.'}
+					</p>
+					<div class="bx-legend">
+						<span class="bx-legend-item">
+							<span class="bx-legend-label">Faster</span>
+							<span class="bx-legend-scale" aria-hidden="true"></span>
+							<span class="bx-legend-label">Slower</span>
+						</span>
+						<span class="bx-legend-item">
+							<span class="bx-legend-swatch" aria-hidden="true"></span>
+							Octane = 1× baseline
+						</span>
+					</div>
+				</div>
+
+				@if (hovered) {
+					<div class="bx-tip" role="tooltip" ref={mountTip}>
+						<div class="bx-tip-head">
+							<span class="bx-tip-fw">{hovered.fw as string}</span>
+							<span class="bx-tip-suite">{hovered.suite as string}</span>
+						</div>
+						<div class="bx-tip-primary">{hovered.primary as string}</div>
+						@if (hovered.secondary) {
+							<div class="bx-tip-sec">{hovered.secondary as string}</div>
+						}
+						@if (hovered.fastest) {
+							<div class="bx-tip-fast">{'fastest: ' + hovered.fastest}</div>
+						}
+					</div>
+				}
+			</>
+		</div>
+	</>
 }

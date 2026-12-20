@@ -1,4 +1,5 @@
 /** @jsxImportSource octane */
+import { addEvent, getOwnerDocument } from '../utils/domHelpers';
 // Ported from adobe/react-spectrum@1c84a49a1faf50b571c84e00bcf9c60b22ddd03e (packages/react-aria/src/virtualizer/ScrollView.tsx).
 /*
  * Copyright 2020 Adobe. All rights reserved.
@@ -14,15 +15,20 @@
 
 // @ts-ignore
 import { flushSync } from 'octane';
-import { getEventTarget, nodeContains } from '../utils/shadowdom/DOMFunctions';
+import type { UniversalSyncFlusher } from 'octane/universal';
+import {
+	getEventTarget,
+	getPropagationTargets,
+	nodeContains,
+} from '../utils/shadowdom/DOMFunctions';
 import { getScrollLeft } from './utils';
 import { Point, Rect, Size } from '../upstream-exports/react-stately/useVirtualizerState';
 import React, {
-	CSSProperties,
-	ForwardedRef,
-	HTMLAttributes,
-	ReactNode,
-	RefObject,
+	type CSSProperties,
+	type ForwardedRef,
+	type HTMLAttributes,
+	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useRef,
@@ -221,9 +227,13 @@ export function useScrollView(
 
 	// Attach a document-level capturing scroll listener so we can account for scrollable ancestors.
 	useEffect(() => {
-		document.addEventListener('scroll', onScroll, true);
-		return () => document.removeEventListener('scroll', onScroll, true);
-	}, [onScroll]);
+		return addEvent(
+			getPropagationTargets(ref.current, getOwnerDocument(ref.current)),
+			'scroll',
+			onScroll,
+			true,
+		);
+	}, [onScroll, ref]);
 
 	useEffect(() => {
 		return () => {
@@ -240,7 +250,7 @@ export function useScrollView(
 
 	let isUpdatingSize = useRef(false);
 	let updateSize = useCallback(
-		(flush: typeof flushSync) => {
+		(flush: UniversalSyncFlusher) => {
 			let dom = ref.current;
 			if (!dom || isUpdatingSize.current) {
 				return;

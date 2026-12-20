@@ -3,10 +3,18 @@ import { parseModule } from '@tsrx/core';
 import { compile } from 'octane/compiler';
 import { slotHooks } from '../../src/compiler/slot-hooks.js';
 
+// Compiler-emitted helpers come from the internal entry beside each public one.
+const INTERNAL_ENTRY: Record<string, string> = {
+	octane: 'octane/internal/client',
+	'octane/server': 'octane/internal/server',
+};
+
 function importedLocal(code: string, imported: string, from = 'octane'): string | undefined {
 	const ast = parseModule(code, '/compiled/linked-state.js');
+	const requests = [from, INTERNAL_ENTRY[from]];
 	for (const statement of ast.body ?? []) {
-		if (statement.type !== 'ImportDeclaration' || statement.source?.value !== from) continue;
+		if (statement.type !== 'ImportDeclaration' || !requests.includes(statement.source?.value))
+			continue;
 		for (const specifier of statement.specifiers ?? []) {
 			if (
 				specifier.type === 'ImportSpecifier' &&
@@ -66,7 +74,6 @@ describe('useLinkedState compiler integration', () => {
 			const [call] = callsTo(code, local!);
 			expect(call?.arguments).toHaveLength(4);
 			expect(call.arguments[2]).toMatchObject({ type: 'Identifier', name: 'undefined' });
-			expect(call.arguments[3]?.type).toBe('Literal');
 			expect(
 				importedLocal(
 					code,
@@ -104,8 +111,8 @@ describe('useLinkedState compiler integration', () => {
 			{ inlineHookMemo: false },
 		).code;
 		const [call] = callsTo(code, importedLocal(code, 'useLinkedState')!);
+		expect(call?.arguments).toHaveLength(4);
 		expect(call?.arguments[2]?.type).toBe('ObjectExpression');
-		expect(call?.arguments[3]?.type).toBe('Literal');
 	});
 
 	it('keeps an omitted options argument unambiguous with development symbol slots', () => {

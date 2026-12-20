@@ -18,7 +18,7 @@ export function MapProvider(props: { children?: MapChildren }) @{
 	const onMapMount = useCallback((map: MapRef, id: string = 'default') => {
 		setMaps((currMaps) => {
 			if (id === 'current') {
-				throw new Error('\'current\' cannot be used as map id');
+				throw new Error("'current' cannot be used as map id");
 			}
 			if (currMaps[id]) {
 				throw new Error(`Multiple maps with the same id: ${id}`);
@@ -38,13 +38,15 @@ export function MapProvider(props: { children?: MapChildren }) @{
 		});
 	}, []);
 
-	<MountedMapsContext.Provider
+	<MountedMapsContext
 		value={{
 			maps,
 			onMapMount,
 			onMapUnmount,
 		}}
-	>{props.children}</MountedMapsContext.Provider>
+	>
+		{props.children}
+	</MountedMapsContext>
 }
 
 export type MapCollection = {

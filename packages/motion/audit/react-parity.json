@@ -38,9 +38,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -384,15 +384,26 @@
         {
           "path": "packages/motion/tests/_fixtures/render-diff.tsrx",
           "role": "support",
-          "sha256": "8ba1063957f73ac5383fc83ed4032a144d3f64fb6f70fb3afd58711eac0794fb"
+          "sha256": "426daba03dcb9024feb53f86d6cf083a159a3542bd1af1cd78a69d7c58dc91b6"
         }
       ]
     }
   ],
   "ordinaryEvidence": [
     {
+      "path": "packages/motion/tests/conformance/lazyMotion.test.ts",
+      "sha256": "bbc2776238e6c72e50d17095959a8523485f787d2a38be9f50f6bddd88d3dd19",
+      "cases": [
+        {
+          "id": "conformance:lazy-initial-false-first-frame",
+          "testName": "preserves the displayed keyframes when async features arrive",
+          "fullName": "LazyMotion and motion/react-m compatibility preserves the displayed keyframes when async features arrive"
+        }
+      ]
+    },
+    {
       "path": "packages/motion/tests/conformance/exit.test.ts",
-      "sha256": "0b27f6d201fe78402600854568860e1e53863f22d8777e957a21c32ad9a12b17",
+      "sha256": "8d21878997188bc4586fc96c6fa2f15b020de8773452f075774028bf541e5703",
       "cases": [
         {
           "id": "conformance:exit-cleanup-before-detach",
@@ -402,24 +413,24 @@
       ]
     },
     {
-      "path": "packages/motion/tests/conformance/layout.test.ts",
-      "sha256": "15b62d0b32a107d9cc24d535d9caf4157e4f7fb75eecb4250f0794be5e20fc5e",
+      "path": "packages/motion/tests/conformance/layout-edge-browser.test.ts",
+      "sha256": "c297efb110032994a139ae1f14ec5b4467d8009d1c29644f4d23ac9c83b98f7f",
       "cases": [
         {
           "id": "conformance:bounded-layout-flip",
-          "testName": "FLIPs from the old box to the new when layout changes between renders",
-          "fullName": "layout (FLIP) FLIPs from the old box to the new when layout changes between renders"
+          "testName": "starts resizing at the previous visual box with the default transform origin",
+          "fullName": "layout geometry in development starts resizing at the previous visual box with the default transform origin"
         }
       ]
     },
     {
-      "path": "packages/motion/tests/conformance/layoutId.test.ts",
-      "sha256": "ac080b2e7fb310b363eb06c35f4f6e62e060b7220354bd9581f5c8c8fd99c3ba",
+      "path": "packages/motion/tests/conformance/layout-shared-browser.test.ts",
+      "sha256": "800d7acbb6f3c487f4c4539e010016428f8ced3f598b10081f889c6eae03c65e",
       "cases": [
         {
           "id": "conformance:bounded-layoutId",
-          "testName": "FLIPs a newly-mounted element from a same-id element that just unmounted",
-          "fullName": "layoutId (shared-element crossfade) FLIPs a newly-mounted element from a same-id element that just unmounted"
+          "testName": "starts a same-id replacement at the departing element and finishes at its own layout",
+          "fullName": "shared layout in development starts a same-id replacement at the departing element and finishes at its own layout"
         }
       ]
     },
@@ -436,6 +447,18 @@
     }
   ],
   "divergences": [
+    {
+      "id": "motion-lazy-initial-false-first-frame",
+      "caseIds": ["conformance:lazy-initial-false-first-frame"],
+      "upstreamResult": "Motion 12.42.2 replays an unchanged keyframe target when asynchronous LazyMotion features load after hydration, even with initial={false}.",
+      "octaneResult": "The host keeps the displayed final keyframe. A target changed while waiting animates when the bundle loads.",
+      "rationale": "The final keyframe is already visible before animation features load.",
+      "classification": "framework-integration",
+      "consumerImpact": "Loading the feature bundle alone does not cause a visible jump back to the first keyframe.",
+      "migrationGuidance": "Change the animate target to start a new animation after loading features.",
+      "owner": "@octanejs/motion",
+      "reviewCondition": "Recheck when Motion changes how a lazy visual element handles initial={false}."
+    },
     {
       "id": "motion-exit-cleanup-before-detach",
       "caseIds": ["conformance:exit-cleanup-before-detach"],

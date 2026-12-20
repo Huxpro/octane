@@ -11,10 +11,7 @@
     "integrity": "sha256:57b9440555521157bcf5c69044b15cf8eb6c1ae72fe6511c7516c64d1ef16d9e",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/rainbowkit/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -68,7 +65,7 @@
         {
           "path": "packages/rainbowkit/tests/_fixtures/parity.tsrx",
           "role": "support",
-          "sha256": "de8176f301795d4c835000b074c74e46413b6b341bb38838f9ef347d82a69532"
+          "sha256": "57f65ac41f36f4a7d0d4d7949439c1f03b1d14b030463a778d735566aa10150f"
         },
         {
           "path": "packages/rainbowkit/tests/differential/_setup.ts",
@@ -78,7 +75,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

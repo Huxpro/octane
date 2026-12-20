@@ -31,13 +31,13 @@ const initialContextState: ErrorBarContextType<any> = {
 
 const ErrorBarContext = createContext(initialContextState);
 
-export function SetErrorBarContext<
-	T extends BarRectangleItem | LinePointItem | ScatterPointItem,
->(props: ErrorBarContextType<T> & {
-	children: OctaneNode;
-}) {
+export function SetErrorBarContext<T extends BarRectangleItem | LinePointItem | ScatterPointItem>(
+	props: ErrorBarContextType<T> & {
+		children: OctaneNode;
+	},
+) {
 	const { children, ...rest } = props;
-	return <ErrorBarContext.Provider value={rest}>{children}</ErrorBarContext.Provider>;
+	return <ErrorBarContext value={rest}>{children}</ErrorBarContext>;
 }
 
 export const useErrorBarContext = () => useContext(ErrorBarContext);

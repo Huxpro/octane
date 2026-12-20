@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	act,
+	createContext as createDomContext,
 	createElement,
 	createRoot,
 	flushSync,
+	startTransition as startDomTransition,
 	useContext as useDomContext,
 	type ComponentBody,
 } from '../src/index.js';
@@ -18,6 +20,7 @@ import {
 	isRendererRegion,
 	rendererRegion,
 	startTransition,
+	universalComponent,
 	universalContext,
 	universalPlan,
 	universalTry,
@@ -28,7 +31,9 @@ import {
 	useState,
 	useTransition,
 	type RendererRegion,
+	type UniversalComponent,
 } from '../src/universal.js';
+import { installTestClock } from '../src/testing.js';
 import { mount } from './_helpers.js';
 import {
 	AbandonedBoundaryApp,
@@ -36,9 +41,11 @@ import {
 	MixedBoundaryApp,
 } from './_fixtures/universal-mixed-boundaries.tsrx';
 import { ReverseScene } from './_fixtures/universal-mixed-scene.object.tsrx';
+import { StyledReverseScene } from './_fixtures/universal-styled-region.object.tsrx';
 import { ReverseOwnerDom } from './_fixtures/universal-reverse-owner.tsrx';
 import { OwnedCanvasApp } from './_fixtures/universal-owned-canvas-app.tsrx';
 import { getOwnedCanvasContainer } from './_fixtures/universal-owned-canvas.tsrx';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	PreparedThenSiblingBoundaryApp,
 	ProjectedBoundaryApp,
@@ -49,13 +56,49 @@ import {
 	UniversalBoundaryFixture,
 	UniversalPendingBoundaryFixture,
 	UniversalSchedulerBridgeApp,
+	UniversalSuspendingSiblingFixture,
 	UniversalTheme,
+	UniversalThrowingSiblingFixture,
 } from './_fixtures/universal-boundary.tsrx';
 
 function objectRoot() {
 	const container = createObjectContainer();
 	const root = createUniversalRoot(container, createObjectDriver());
 	return { container, root };
+}
+
+function compiledPendingBoundary(dev: boolean, id: string) {
+	return loadCompiledFixtureSource(
+		`import { use } from 'octane';
+export function Scene(props: { wait: Promise<string>; gate?: Promise<void>; title?: string }) @{
+	if (props.gate) use(props.gate);
+	@try { const value = use(props.wait); <label value={value} title={props.title} /> }
+	@pending { <label value="pending" title={props.title} /> }
+}`,
+		{
+			id,
+			mode: 'client',
+			compileOptions: {
+				dev,
+				hmr: false,
+				renderer: {
+					id: 'object',
+					module: 'octane/universal',
+					target: 'universal',
+					text: 'host',
+				},
+			},
+			runtimeModules: { 'octane/universal': UniversalRuntime },
+		},
+	);
+}
+
+// A retry resubscribed to an already-observed settlement waits one macrotask.
+async function settleRetries(): Promise<void> {
+	for (let turn = 0; turn < 2; turn++) {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		for (let index = 0; index < 20; index++) await Promise.resolve();
+	}
 }
 
 function controlledObjectRoot() {
@@ -162,13 +205,187 @@ async function flushBridgeWork(): Promise<void> {
 	await Promise.resolve();
 }
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains bridge microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await flushBridgeWork();
+		await hostTask();
+	}
+	await flushBridgeWork();
+}
+
 describe('compiler-owned renderer child regions', () => {
+	it.each([
+		['renderer-local', createNativeContext],
+		['DOM', createDomContext],
+	] as const)(
+		'provides %s contexts through generic universal tags and preserves keyed children',
+		(_name, createContext) => {
+			const Theme = createContext('default');
+			const { container, root } = objectRoot();
+			const effects: string[] = [];
+			const updates = new Map<string, (value: number) => void>();
+			const plan = universalPlan('object', {
+				kind: 'host',
+				type: 'context-value',
+				bindings: [
+					['theme', 0],
+					['count', 1],
+				],
+			});
+			const Reader = defineUniversalComponent('object', (props: { id: string }) => {
+				const [count, update] = useState(0, 'generic-context-reader-count');
+				updates.set(props.id, update);
+				useLayoutEffect(
+					() => {
+						effects.push(`mount:${props.id}`);
+						return () => {
+							effects.push(`cleanup:${props.id}`);
+						};
+					},
+					[props.id],
+					'generic-context-reader-effect',
+				);
+				return universalValue(plan, [useContext(Theme), count]);
+			});
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { entries: Array<{ id: string; theme: string }> }) =>
+					props.entries.map(({ id, theme }) =>
+						universalComponent(
+							'object',
+							Theme as unknown as UniversalComponent,
+							{
+								value: theme,
+								children: () => universalComponent('object', Reader, { id }),
+							},
+							id,
+						),
+					),
+			);
+
+			try {
+				root.render(Scene, {
+					entries: [
+						{ id: 'first', theme: 'dark' },
+						{ id: 'second', theme: 'light' },
+					],
+				});
+				const [first, second] = container.children;
+				expect(first.props).toEqual({ theme: 'dark', count: 0 });
+				expect(second.props).toEqual({ theme: 'light', count: 0 });
+				expect(effects).toEqual(['mount:first', 'mount:second']);
+
+				flushUniversalSync(() => updates.get('first')!(1));
+				expect(first.props.count).toBe(1);
+				root.render(Scene, {
+					entries: [
+						{ id: 'second', theme: 'blue' },
+						{ id: 'first', theme: 'purple' },
+					],
+				});
+				expect(container.children).toHaveLength(2);
+				expect(container.children[0]).toBe(second);
+				expect(container.children[1]).toBe(first);
+				expect(first.props).toEqual({ theme: 'purple', count: 1 });
+				expect(second.props).toEqual({ theme: 'blue', count: 0 });
+				expect(effects).toEqual(['mount:first', 'mount:second']);
+
+				root.render(Scene, { entries: [{ id: 'first', theme: 'green' }] });
+				expect(container.children).toHaveLength(1);
+				expect(container.children[0]).toBe(first);
+				expect(first.props).toEqual({ theme: 'green', count: 1 });
+				expect(effects).toEqual(['mount:first', 'mount:second', 'cleanup:second']);
+			} finally {
+				root.unmount();
+			}
+			expect(container.children).toEqual([]);
+			expect(effects).toEqual(['mount:first', 'mount:second', 'cleanup:second', 'cleanup:first']);
+		},
+	);
+
+	it.each([
+		['renderer-local', createNativeContext],
+		['DOM', createDomContext],
+	] as const)(
+		'remounts a single %s context provider when its descriptor key changes',
+		(_name, createContext) => {
+			const Theme = createContext('default');
+			const { container, root } = objectRoot();
+			const effects: string[] = [];
+			let update!: (value: number) => void;
+			const plan = universalPlan('object', {
+				kind: 'host',
+				type: 'single-context-value',
+				bindings: [
+					['theme', 0],
+					['count', 1],
+				],
+			});
+			const Reader = defineUniversalComponent('object', () => {
+				const [count, setCount] = useState(0, 'single-context-reader-count');
+				update = setCount;
+				useLayoutEffect(
+					() => {
+						effects.push('mount');
+						return () => {
+							effects.push('cleanup');
+						};
+					},
+					[],
+					'single-context-reader-effect',
+				);
+				return universalValue(plan, [useContext(Theme), count]);
+			});
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { providerKey: string; theme: string }) =>
+					universalComponent('object', Theme as unknown as UniversalComponent, {
+						key: props.providerKey,
+						value: props.theme,
+						children: () => universalComponent('object', Reader),
+					}),
+			);
+
+			try {
+				root.render(Scene, { providerKey: 'initial', theme: 'dark' });
+				const first = container.children[0];
+				expect(first.props).toEqual({ theme: 'dark', count: 0 });
+				flushUniversalSync(() => update(1));
+				root.render(Scene, { providerKey: 'initial', theme: 'light' });
+				expect(container.children[0]).toBe(first);
+				expect(first.props).toEqual({ theme: 'light', count: 1 });
+				expect(effects).toEqual(['mount']);
+
+				root.render(Scene, { providerKey: 'replacement', theme: 'blue' });
+				expect(container.children[0]).not.toBe(first);
+				expect(container.children[0].props).toEqual({ theme: 'blue', count: 0 });
+				expect(effects).toEqual(['mount', 'cleanup', 'mount']);
+			} finally {
+				root.unmount();
+			}
+			expect(container.children).toEqual([]);
+			expect(effects).toEqual(['mount', 'cleanup', 'mount', 'cleanup']);
+		},
+	);
+
 	it('renders renderer-local context providers through DOM owners without replacing their children', () => {
 		const Theme = createNativeContext('default');
 		const Reader = () =>
 			createElement('span', { className: 'renderer-local-theme' }, useDomContext(Theme as any));
 		const Provider = ({ theme }: { theme: string }) =>
-			createElement(Theme.Provider as any, { value: theme }, createElement(Reader, null));
+			createElement(Theme as any, { value: theme }, createElement(Reader, null));
 		const mounted = mount(Provider as unknown as ComponentBody<{ theme: string }>, {
 			theme: 'dark',
 		});
@@ -492,6 +709,235 @@ describe('compiler-owned renderer child regions', () => {
 		expect(container.children).toEqual([]);
 	});
 
+	it.each([
+		['development control', true, 'none'],
+		['production control', false, 'none'],
+		['development abort before settlement', true, 'before'],
+		['production abort before settlement', false, 'before'],
+		['development abort after settlement', true, 'after'],
+		['production abort after settlement', false, 'after'],
+	] as const)(
+		'keeps a committed pending boundary retry after a later attempt is aborted (%s)',
+		async (_case, dev, abortTiming) => {
+			const { container, root } = objectRoot();
+			let resolveWait!: (value: string) => void;
+			const wait = new Promise<string>((resolve) => {
+				resolveWait = resolve;
+			});
+			const { Scene } = compiledPendingBoundary(dev, '/src/universal-aborted-pending-replay.tsrx');
+
+			try {
+				root.render(Scene, { wait });
+				expect(container.children.map((child) => child.props.value)).toEqual(['pending']);
+
+				const prepared = abortTiming === 'none' ? null : root.prepare(Scene, { wait });
+				if (abortTiming === 'before') prepared!.abort();
+
+				resolveWait('ready');
+				await wait;
+				for (let index = 0; index < 20; index++) await Promise.resolve();
+				if (abortTiming === 'after') prepared!.abort();
+				await settleRetries();
+				expect(container.children.map((child) => child.props.value)).toEqual(['ready']);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it('restores a committed pending boundary retry when replacement host preparation throws', async () => {
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let rejectPreparation = false;
+		const driver: ReturnType<typeof createObjectDriver> = {
+			...baseDriver,
+			prepareBatch(target, batch, context) {
+				if (rejectPreparation) throw new Error('replacement host preparation failed');
+				return baseDriver.prepareBatch(target, batch, context);
+			},
+		};
+		const root = createUniversalRoot(container, driver);
+		let resolveWait!: (value: string) => void;
+		const wait = new Promise<string>((resolve) => {
+			resolveWait = resolve;
+		});
+		const { Scene } = compiledPendingBoundary(false, '/src/universal-rejected-pending-replay.tsrx');
+
+		try {
+			root.render(Scene, { wait });
+			rejectPreparation = true;
+			expect(() => root.prepare(Scene, { wait })).toThrow('replacement host preparation failed');
+			rejectPreparation = false;
+			resolveWait('ready');
+			await wait;
+			for (let index = 0; index < 20; index++) await Promise.resolve();
+			expect(container.children.map((child) => child.props.value)).toEqual(['ready']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps a committed pending boundary retry with an attempt that outlives a rejected successor', async () => {
+		const { container, root } = objectRoot();
+		let resolveWait!: (value: string) => void;
+		const wait = new Promise<string>((resolve) => {
+			resolveWait = resolve;
+		});
+		const { Scene } = compiledPendingBoundary(
+			false,
+			'/src/universal-surviving-pending-replay.tsrx',
+		);
+		const plan = universalPlan('other', { kind: 'host', type: 'node' });
+		const Wrong = defineUniversalComponent('other', () => universalValue(plan));
+
+		try {
+			root.render(Scene, { wait });
+			const prepared = root.prepare(Scene, { wait });
+			expect(() => root.prepare(Wrong, undefined)).toThrow(/cannot render component "other"/);
+			expect(prepared.status).toBe('prepared');
+			prepared.abort();
+			resolveWait('ready');
+			await wait;
+			for (let index = 0; index < 20; index++) await Promise.resolve();
+			expect(container.children.map((child) => child.props.value)).toEqual(['ready']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['abort', false, 'abort'],
+		['abort while superseding', true, 'abort'],
+		['commit', false, 'commit'],
+	] as const)(
+		'keeps a committed pending boundary retry across a different component attempt (%s)',
+		async (_case, superseding, outcome) => {
+			const { container, root } = objectRoot();
+			let resolveWait!: (value: string) => void;
+			const wait = new Promise<string>((resolve) => {
+				resolveWait = resolve;
+			});
+			const { Scene } = compiledPendingBoundary(
+				false,
+				'/src/universal-replaced-pending-replay.tsrx',
+			);
+			const plan = universalPlan('object', { kind: 'host', type: 'other' });
+			const Other = defineUniversalComponent('object', () => universalValue(plan));
+
+			try {
+				root.render(Scene, { wait });
+				if (superseding) root.prepare(Scene, { wait });
+				const replacement = root.prepare(Other, undefined);
+				expect(replacement.status).toBe('prepared');
+				if (outcome === 'commit') replacement.commit();
+				else replacement.abort();
+				resolveWait('ready');
+				await wait;
+				await settleRetries();
+				expect(container.children.map((child) => child.props.value ?? child.type)).toEqual(
+					outcome === 'commit' ? ['other'] : ['ready'],
+				);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each([
+		['development commit', true, 'commit'],
+		['production commit', false, 'commit'],
+		['development abort', true, 'abort'],
+		['production abort', false, 'abort'],
+	] as const)(
+		'hands a committed pending boundary retry to a successor attempt (%s)',
+		async (_case, dev, outcome) => {
+			const { container, root } = objectRoot();
+			let resolveWait!: (value: string) => void;
+			const wait = new Promise<string>((resolve) => {
+				resolveWait = resolve;
+			});
+			const { Scene } = compiledPendingBoundary(
+				dev,
+				'/src/universal-superseded-pending-replay.tsrx',
+			);
+
+			try {
+				root.render(Scene, { wait });
+				root.prepare(Scene, { wait });
+				const successor = root.prepare(Scene, { wait });
+
+				resolveWait('ready');
+				await wait;
+				for (let index = 0; index < 20; index++) await Promise.resolve();
+				// The settled retry must not discard the host-held successor.
+				expect(successor.status).toBe('prepared');
+				expect(container.children.map((child) => child.props.value)).toEqual(['pending']);
+
+				if (outcome === 'commit') successor.commit();
+				else successor.abort();
+				await settleRetries();
+				expect(container.children.map((child) => child.props.value)).toEqual(['ready']);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each([
+		['development abort', true, 'abort'],
+		['production abort', false, 'abort'],
+		['development abort after retry', true, 'abort after retry'],
+		['production abort after retry', false, 'abort after retry'],
+	] as const)(
+		'restores a committed pending boundary retry only while a suspended attempt is live (%s)',
+		async (_case, dev, outcome) => {
+			const { container, root } = objectRoot();
+			let resolveWait!: (value: string) => void;
+			const wait = new Promise<string>((resolve) => {
+				resolveWait = resolve;
+			});
+			let resolveGate!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				resolveGate = resolve;
+			});
+			const { Scene } = compiledPendingBoundary(
+				dev,
+				'/src/universal-suspended-pending-replay.tsrx',
+			);
+			const labels = () =>
+				container.children.map((child) => `${child.props.title}:${child.props.value}`);
+
+			try {
+				root.render(Scene, { wait, title: 'first' });
+				const attempt = root.prepare(Scene, { wait, gate, title: 'second' });
+				expect(attempt.status).toBe('suspended');
+
+				if (outcome === 'abort') {
+					attempt.abort();
+					resolveWait('ready');
+					await wait;
+					for (let index = 0; index < 20; index++) await Promise.resolve();
+					expect(labels()).toEqual(['first:ready']);
+					return;
+				}
+
+				resolveGate();
+				await gate;
+				for (let index = 0; index < 20; index++) await Promise.resolve();
+				resolveWait('ready');
+				await wait;
+				for (let index = 0; index < 20; index++) await Promise.resolve();
+				expect(labels()).toEqual(['second:ready']);
+				// Its retry already committed, so a late abort must not replay the older input.
+				attempt.abort();
+				await settleRetries();
+				expect(labels()).toEqual(['second:ready']);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
 	it.each(['commit', 'unmount'] as const)(
 		'keeps a projected retry private until its delayed %s',
 		async (outcome) => {
@@ -501,7 +947,7 @@ describe('compiler-owned renderer child regions', () => {
 			let mounted: ReturnType<typeof mount> | undefined;
 			try {
 				mounted = mount(ProjectedBoundaryApp, { root, resource: resource.promise });
-				await vi.advanceTimersByTimeAsync(100);
+				await vi.advanceTimersByTimeAsync(20);
 				resource.resolve('staged scene');
 				await resource.promise;
 				await flushBridgeWork();
@@ -519,7 +965,7 @@ describe('compiler-owned renderer child regions', () => {
 					expect(container.children).toHaveLength(1);
 					expect(container.children[0].props.value).toBe('new owner');
 				} else {
-					await vi.advanceTimersByTimeAsync(199);
+					await vi.advanceTimersByTimeAsync(79);
 					expect(mounted.find('.projected-pending').textContent).toBe('pending');
 					expect(container.children).toEqual([]);
 					await vi.advanceTimersByTimeAsync(1);
@@ -754,6 +1200,23 @@ describe('compiler-owned renderer child regions', () => {
 		root.unmount();
 	});
 
+	it('embeds a scoped stylesheet in a reverse Html region without rewriting it', () => {
+		const { container, root } = objectRoot();
+		root.render(StyledReverseScene, { label: 'styled' });
+		const region = container.children[0].props.region as RendererRegion<{
+			render: () => unknown;
+		}>;
+		const dom = mount(region.component as ComponentBody<{ render: () => unknown }>, region.props);
+		const section = dom.find('section');
+		expect(section.textContent).toBe('styled');
+		const scope = [...section.classList].find((name) => name !== 'overlay');
+		expect(scope).toBeTruthy();
+		const css = [...document.querySelectorAll('style')].map((style) => style.textContent).join('');
+		expect(css).toContain(`.overlay.${scope}`);
+		dom.unmount();
+		root.unmount();
+	});
+
 	it('lowers nested Canvas and Html regions under each alternating renderer owner', () => {
 		const outer = objectRoot();
 		const nested = objectRoot();
@@ -975,8 +1438,7 @@ describe('reverse renderer owner bridge', () => {
 
 		pending.resolve();
 		await pending.promise;
-		await flushBridgeWork();
-		await flushBridgeWork();
+		await settle();
 		expect(container.children).toHaveLength(1);
 		expect((committedDomRegion(container).props as any).count).toBe(1);
 
@@ -1119,6 +1581,350 @@ describe('reverse renderer owner bridge', () => {
 			});
 			dom.unmount();
 			root.unmount();
+		}
+	});
+});
+
+describe('transitions in a universal root inside a DOM boundary', () => {
+	const scenePlan = universalPlan('object', {
+		kind: 'host',
+		type: 'scene',
+		bindings: [
+			['value', 0],
+			['pending', 1],
+		],
+	});
+
+	async function drainMicrotasks(): Promise<void> {
+		for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	}
+
+	it('renders transition work in a host task after the urgent commit', async () => {
+		const clock = installTestClock();
+		try {
+			let start!: (value: string) => void;
+			const Scene = defineUniversalComponent('object', () => {
+				const [value, setValue] = useState('a', 'value');
+				const [pending, startPending] = useTransition('pending');
+				start = (next) => startPending(() => setValue(next));
+				return universalValue(scenePlan, [value, pending]);
+			});
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+			expect(container.children[0].props).toMatchObject({ value: 'a', pending: false });
+
+			start('b');
+			await drainMicrotasks();
+			// The urgent commit can paint before the transition renders.
+			expect(container.children[0].props).toMatchObject({ value: 'a', pending: true });
+
+			await clock.advance(0);
+			expect(container.children[0].props).toMatchObject({ value: 'b', pending: false });
+			mounted.unmount();
+		} finally {
+			clock.uninstall();
+		}
+	});
+
+	// The DOM slices a transition on real time (~5 ms a slice), so these rows
+	// burn real time, as the DOM's own interruptible-transition tests do.
+	const rowPlan = universalPlan('object', {
+		kind: 'host',
+		type: 'row',
+		bindings: [
+			['id', 0],
+			['label', 1],
+		],
+	});
+
+	function burn(ms: number): void {
+		const end = performance.now() + ms;
+		while (performance.now() < end) {
+			// Cross the DOM's slice budget.
+		}
+	}
+
+	async function waitFor(predicate: () => boolean): Promise<void> {
+		for (let task = 0; task < 200; task++) {
+			if (predicate()) return;
+			await hostTask();
+		}
+		throw new Error('waitFor timed out');
+	}
+
+	/**
+	 * A scene whose transition grows a list of rows that each cost 2 ms, so it
+	 * spans several DOM slices. `onRow` runs as each row renders.
+	 */
+	function rowsScene(onRow: (index: number) => void = () => {}) {
+		let grow!: (count: number) => void;
+		let relabel!: (label: string) => void;
+		const Row = defineUniversalComponent('object', (props: { index: number; label: string }) => {
+			burn(2);
+			onRow(props.index);
+			return universalValue(rowPlan, [`r${props.index}`, props.label]);
+		});
+		const Scene = defineUniversalComponent('object', () => {
+			const [count, setCount] = useState(1, 'count');
+			const [label, setLabel] = useState('a', 'label');
+			grow = (next) => startTransition(() => setCount(next));
+			relabel = setLabel;
+			const rows = [];
+			for (let index = 0; index < count; index++) {
+				rows.push(universalComponent('object', Row, { index, label }, `r${index}`));
+			}
+			return rows;
+		});
+		return {
+			Scene,
+			grow: (count: number) => grow(count),
+			relabel: (label: string) => relabel(label),
+		};
+	}
+
+	function rows(container: ReturnType<typeof createObjectContainer>): string[] {
+		return container.children.map((child) => `${child.props.id}:${child.props.label}`);
+	}
+
+	function expected(count: number, label: string): string[] {
+		return Array.from({ length: count }, (_, index) => `r${index}:${label}`);
+	}
+
+	it('time-slices a transition with the DOM and publishes it after its last slice', async () => {
+		let probing = false;
+		let probe: { rows: string[]; rendered: number } | null = null;
+		let rendered = 0;
+		const scene = rowsScene(() => {
+			if (!probing) return;
+			rendered++;
+			if (rendered !== 1) return;
+			// Runs between slices if the render yields to the host.
+			void hostTask().then(() => {
+				probe = { rows: rows(container), rendered };
+			});
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: scene.Scene });
+		expect(rows(container)).toEqual(expected(1, 'a'));
+
+		probing = true;
+		scene.grow(12);
+		await waitFor(() => rows(container).length === 12);
+		expect(rows(container)).toEqual(expected(12, 'a'));
+		// The host task ran partway through the render, and saw the committed tree.
+		expect(probe).not.toBeNull();
+		expect(probe!.rendered).toBeLessThan(12);
+		expect(probe!.rows).toEqual(expected(1, 'a'));
+		mounted.unmount();
+	});
+
+	it('commits urgent work that reaches a paused transition first, then the transition', async () => {
+		let urgent: string[] | null = null;
+		let interrupted = false;
+		const scene = rowsScene((index) => {
+			if (index !== 1 || interrupted) return;
+			interrupted = true;
+			void hostTask().then(async () => {
+				scene.relabel('b');
+				await flushBridgeWork();
+				urgent = rows(container);
+			});
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: scene.Scene });
+
+		scene.grow(12);
+		await waitFor(() => rows(container).length === 12);
+		expect(urgent).toEqual(expected(1, 'b'));
+		expect(rows(container)).toEqual(expected(12, 'b'));
+		mounted.unmount();
+	});
+
+	it('finishes a paused transition when flushSync drains the DOM', async () => {
+		let drained: string[] | null = null;
+		let interrupted = false;
+		const scene = rowsScene((index) => {
+			if (index !== 1 || interrupted) return;
+			interrupted = true;
+			void hostTask().then(() => {
+				flushSync(() => {});
+				drained = rows(container);
+			});
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: scene.Scene });
+
+		scene.grow(12);
+		await waitFor(() => drained !== null);
+		expect(drained).toEqual(expected(12, 'a'));
+		mounted.unmount();
+	});
+
+	it('unmounts cleanly while a transition render is paused', async () => {
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			let unmounted = false;
+			const scene = rowsScene((index) => {
+				if (index !== 1 || unmounted) return;
+				unmounted = true;
+				void hostTask().then(() => mounted.unmount());
+			});
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalPendingBoundaryFixture, { root, component: scene.Scene });
+
+			scene.grow(12);
+			await waitFor(() => unmounted && container.children.length === 0);
+			await settle();
+			expect(container.children).toEqual([]);
+			expect(errors).not.toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	it('routes a throw from a later slice to the DOM boundary around the root', async () => {
+		const scene = rowsScene((index) => {
+			if (index === 10) throw new Error('row 10 failed');
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalBoundaryFixture, {
+			root,
+			component: scene.Scene,
+			childProps: undefined,
+			theme: 'light',
+			log() {},
+			failAfterPrepare: false,
+		});
+
+		scene.grow(12);
+		await waitFor(() => mounted.container.querySelector('.caught') !== null);
+		expect(mounted.find('.caught').textContent).toBe('caught: row 10 failed');
+		mounted.unmount();
+		expect(container.children).toEqual([]);
+	});
+
+	// The DOM discards the paused render; its cleanup aborts the root's attempt,
+	// and the DOM's next render of the boundary renders the requeued transition.
+	it.each([
+		['the same props', {}],
+		['new props', { childProps: { extra: '+' } }],
+		['a new context value', { theme: 'dark' }],
+	] as const)(
+		'lands a paused transition after an urgent DOM render with %s discards it',
+		async (_name, change: { childProps?: { extra: string }; theme?: string }) => {
+			const label = `${change.theme ?? 'light'}${change.childProps?.extra ?? ''}`;
+			let interrupted = false;
+			let midRender: number | null = null;
+			let rendered = 0;
+			let grow!: (count: number) => void;
+			const Row = defineUniversalComponent('object', (props: { index: number; label: string }) => {
+				burn(2);
+				rendered++;
+				if (props.index === 1 && !interrupted) {
+					interrupted = true;
+					void hostTask().then(() => {
+						midRender = rendered;
+						mounted.root.render(UniversalBoundaryFixture, { ...base, ...change });
+					});
+				}
+				return universalValue(rowPlan, [`r${props.index}`, props.label]);
+			});
+			const Scene = defineUniversalComponent('object', (props: { extra: string } | undefined) => {
+				const [count, setCount] = useState(1, 'count');
+				const theme = String(useContext(UniversalTheme));
+				grow = (next) => startTransition(() => setCount(next));
+				const rows = [];
+				for (let index = 0; index < count; index++) {
+					const rowLabel = `${theme}${props?.extra ?? ''}`;
+					rows.push(universalComponent('object', Row, { index, label: rowLabel }, `r${index}`));
+				}
+				return rows;
+			});
+			const { container, root } = objectRoot();
+			const base = {
+				root,
+				component: Scene,
+				childProps: undefined,
+				theme: 'light',
+				log() {},
+				failAfterPrepare: false,
+			};
+			const mounted = mount(UniversalBoundaryFixture, base);
+
+			grow(12);
+			await waitFor(() => rows(container)[11] === `r11:${label}`);
+			await settle();
+			expect(midRender).not.toBeNull();
+			expect(midRender!).toBeLessThan(12);
+			expect(rows(container)).toEqual(expected(12, label));
+			mounted.unmount();
+		},
+	);
+
+	it('waits with a DOM transition a sibling suspends instead of rendering the scene again', async () => {
+		let rendered = 0;
+		let resolve!: () => void;
+		const wait = new Promise<void>((accept) => (resolve = accept));
+		let setSuspend!: (value: boolean) => void;
+		const scene = rowsScene(() => rendered++);
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: scene.Scene,
+			wait,
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+		rendered = 0;
+
+		// One DOM transition renders the scene's transition and suspends on the sibling.
+		scene.grow(12);
+		startDomTransition(() => setSuspend(true));
+		await waitFor(() => rendered === 12);
+		for (let task = 0; task < 20; task++) await hostTask();
+		// The held DOM transition keeps the old screen and renders nothing more
+		// until the sibling's promise settles.
+		expect(rendered).toBe(12);
+		expect(rows(container)).toEqual(expected(1, 'a'));
+		expect(mounted.container.querySelector('.projected-pending')).toBeNull();
+
+		resolve();
+		await waitFor(() => rows(container).length === 12);
+		expect(rows(container)).toEqual(expected(12, 'a'));
+		expect(mounted.find('.after').textContent).toBe('after');
+		mounted.unmount();
+	});
+
+	it('routes a later-slice throw to the DOM @catch when a sibling throws in the same render', async () => {
+		const uncaught: unknown[] = [];
+		let setFail!: (value: boolean) => void;
+		const scene = rowsScene((index) => {
+			if (index === 10) throw new Error('row 10 failed');
+		});
+		const { container, root } = objectRoot();
+		const element = document.createElement('div');
+		document.body.appendChild(element);
+		const domRoot = createRoot(element, { onUncaughtError: (error) => uncaught.push(error) });
+		try {
+			flushSync(() =>
+				domRoot.render(UniversalThrowingSiblingFixture, {
+					root,
+					component: scene.Scene,
+					captureUpdate: (update: typeof setFail) => (setFail = update),
+				}),
+			);
+
+			// The scene's render yields before row 10, then the sibling throws in the
+			// same pass. The @try catches it, and the scene's remaining slices never run.
+			scene.grow(12);
+			startDomTransition(() => setFail(true));
+			await waitFor(() => element.querySelector('.caught') !== null || uncaught.length !== 0);
+			await settle();
+			expect(uncaught).toEqual([]);
+			expect(element.querySelector('.caught')!.textContent).toBe('caught: later sibling failed');
+			expect(container.children).toEqual([]);
+		} finally {
+			domRoot.unmount();
+			element.remove();
 		}
 	});
 });

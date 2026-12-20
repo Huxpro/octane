@@ -38,9 +38,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -90,7 +90,7 @@
         {
           "path": "scripts/react-parity/run-pristine.mjs",
           "role": "support",
-          "sha256": "87904edd7a2209e81c7aba9a6912c0ab7ebd68a2d6890e1371fb9f2498fe9595"
+          "sha256": "59a33aa707587868070a4d7c0617d6eddbb3b5b0a9d0d808efee2e128ccdb9ad"
         },
         {
           "path": "packages/zag/tests/upstream-vitest.config.ts",
@@ -111,7 +111,7 @@
       "environment": "workspace-node",
       "project": "zag",
       "evidenceOrigin": "upstream-suite",
-      "notes": "One-for-one adapted @zag-js/react 1.42.0 machine and nested-states suite identities against @octanejs/zag. The inventory generator and react-parity:validate enforce the normalized pristine\u2192adapted crosswalk; StrictMode identities stay pristine-only via audit/runtime-case-dispositions.json.",
+      "notes": "One-for-one adapted @zag-js/react 1.42.0 machine and nested-states suite identities against @octanejs/zag. The inventory generator and react-parity:validate enforce the normalized pristine→adapted crosswalk; StrictMode identities stay pristine-only via audit/runtime-case-dispositions.json.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/zag/audit/adapted-runtime.json"
@@ -195,7 +195,7 @@
         {
           "path": "packages/zag/tests/_fixtures/machine.tsrx",
           "role": "support",
-          "sha256": "527d366e4b10fc04b01ad6f1bd5b5efef5372e3b847f27123cada96e8cfbea80"
+          "sha256": "7ee59840b07a48ecfeb286db83a01d1735b3c5155d03a07ec5d0a5cd25a4a364"
         },
         {
           "path": "packages/zag/tests/_helpers.ts",
@@ -254,7 +254,7 @@
       "environment": "workspace-node",
       "project": "zag-adapted-types",
       "evidenceOrigin": "repo-authored",
-      "notes": "Octane public type probes with matching negative controls after the permitted ReactNode\u2192OctaneNode transformation.",
+      "notes": "Octane public type probes with matching negative controls after the permitted ReactNode→OctaneNode transformation.",
       "execution": {
         "kind": "typescript",
         "compiler": "tsrx-tsc",

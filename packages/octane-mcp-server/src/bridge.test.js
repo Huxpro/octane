@@ -41,6 +41,23 @@ describe('scanSource', () => {
 		expect(scanSource('class Memoish extends PureComponent {}').classComponent).toBe(true);
 	});
 
+	it('classifies symbol-kind exports without requiring the corresponding renderer', () => {
+		const report = bridgeReportFromSource(`
+			var REACT_PROFILER_TYPE = Symbol.for('react.profiler');
+			exports.Profiler = REACT_PROFILER_TYPE;
+			exports.isProfiler = value => value.type === REACT_PROFILER_TYPE;
+		`);
+		expect(report.apis.find((row) => row.name === 'Profiler').status).toBe('rewrite');
+		expect(report.verdict).toBe('bridgeable-with-rewrites');
+		const renderer = bridgeReportFromSource(`
+			import { Profiler } from 'react';
+			var REACT_PROFILER_TYPE = Symbol.for('react.profiler');
+			exports.Profiler = REACT_PROFILER_TYPE;
+			export const View = () => <Profiler />;
+		`);
+		expect(renderer.verdict).toBe('needs-rework');
+	});
+
 	it('targets only React-style text-host onChange wiring', () => {
 		const source = `
 			function Demo(props) {
@@ -248,6 +265,42 @@ describe('bridgeReportFromSource', () => {
 		expect(report.plan.join('\n')).toContain('forwardRef');
 	});
 
+	it('names the Strong replacement for React idioms Strong mode rejects', () => {
+		const report = bridgeReportFromSource(`
+			import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+			export function Label({ items, onPick }) {
+				const cache = useRef(null);
+				if (cache.current === null) cache.current = new Map();
+				const total = useMemo(() => items.length, [items]);
+				const pick = useCallback(() => onPick(total), [onPick, total]);
+				const [width, setWidth] = useState(0);
+				useLayoutEffect(() => setWidth(cache.current.size));
+				return null;
+			}
+		`);
+		const strong = Object.fromEntries(report.apis.map((row) => [row.name, row.strong]));
+		expect(strong.useRef).toContain('useLazyRef');
+		expect(strong.useLayoutEffect).toContain('useLayoutSnapshot');
+		expect(strong.useMemo).toBeUndefined();
+		expect(strong.useCallback).toBeUndefined();
+		expect(strong.useState).toBeUndefined();
+		// These APIs still map one-to-one, so the port is not blocked on them.
+		for (const name of ['useRef', 'useLayoutEffect', 'useMemo', 'useCallback']) {
+			expect(report.apis.find((row) => row.name === name).status).toBe('same');
+		}
+		expect(report.verdict).toBe('bridgeable');
+		const step = report.plan.filter((entry) => entry.includes('Strong mode'));
+		expect(step).toHaveLength(1);
+		expect(step[0]).toContain('useLazyRef');
+		expect(step[0]).toContain('octane_strong_explain');
+
+		const plain = bridgeReportFromSource(`
+			import { useState } from 'react';
+			export function Counter() { const [n] = useState(0); return n; }
+		`);
+		expect(plain.plan.join('\n')).not.toContain('Strong mode');
+	});
+
 	it('reports class components as bridgeable with mandatory rewrites', () => {
 		const report = bridgeReportFromSource(`
 			import React from 'react';
@@ -266,6 +319,14 @@ describe('bridgeReportFromSource', () => {
 		expect(report.existingBinding).toBe('@octanejs/tanstack-query');
 		expect(report.vanillaCore).toBe('@tanstack/query-core');
 		expect(report.plan[0]).toContain('@octanejs/tanstack-query');
+	});
+
+	it('surfaces an Octane adapter published by the upstream library', () => {
+		const report = bridgeReportFromSource(`export {};`, {
+			packageName: '@tanstack/react-pacer',
+		});
+		expect(report.existingBinding).toBe('@tanstack/octane-pacer');
+		expect(report.plan[0]).toContain('@tanstack/octane-pacer');
 	});
 
 	it('routes the React Monaco adapter to its framework-neutral editor core', () => {
@@ -298,6 +359,10 @@ describe('KNOWN_BINDINGS', () => {
 		expect(KNOWN_BINDINGS['react-textarea-autosize']).toBe('@octanejs/textarea-autosize');
 	});
 
+	it('maps react-select to the exact Octane binding', () => {
+		expect(KNOWN_BINDINGS['react-select']).toBe('@octanejs/select');
+	});
+
 	it('maps react-window to its exact official Octane binding', () => {
 		expect(KNOWN_BINDINGS['react-window']).toBe('@octanejs/window');
 	});
@@ -305,6 +370,11 @@ describe('KNOWN_BINDINGS', () => {
 	it('maps TanStack React DB to the Octane binding and framework-neutral core', () => {
 		expect(KNOWN_BINDINGS['@tanstack/react-db']).toBe('@octanejs/tanstack-db');
 		expect(KNOWN_VANILLA_CORES['@tanstack/react-db']).toBe('@tanstack/db');
+	});
+
+	it('maps XYFlow React to the Octane binding and framework-neutral system core', () => {
+		expect(KNOWN_BINDINGS['@xyflow/react']).toBe('@octanejs/xyflow');
+		expect(KNOWN_VANILLA_CORES['@xyflow/react']).toBe('@xyflow/system');
 	});
 
 	it('maps Streamdown and every official plugin package to the consolidated binding', () => {

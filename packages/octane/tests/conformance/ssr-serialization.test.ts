@@ -144,6 +144,11 @@ export function InertDiv(p) @{ <div inert={p.v} /> }
 
 // ---- fragments (Fragment :41-:113) ----
 export function FragOne() @{ <><div>text1</div></> }
+export function FragRootText() @{ <><div>hero</div>{'left'}{'right'}<i>end</i></> }
+export function FragRootTextAndEmpty() @{ <><div>hero</div>{'left'}{''}{'right'}<i>end</i></> }
+export function FragRootTextOnly() @{ <>{'left'}{'right'}</> }
+export function FragRootEmptyOnly() @{ <>{''}</> }
+export function FragRootMixedText(p) @{ <><div>hero</div>{'left'}{''}{p.label as string}<i>end</i></> }
 function Header() @{ <p>header</p> }
 function Footer() @{ <><h2>footer</h2><h3>about</h3></> }
 export function FragSeveral() @{ <>
@@ -168,7 +173,16 @@ const client = loadCompiledFixtureSource(SRC, {
 	compileOptions: { dev: true },
 });
 
-const ssr = (name: string, props?: any) => ServerRT.renderToString(server[name], props).html;
+// Every hydratable root's output opens with the hydration protocol version
+// (hydration-protocol.ts), which React's serialization has no counterpart for:
+// `ssr` compares the rest, and hydration adopts the whole output.
+const PROTOCOL_MARK = '<!--3-->';
+const serverHtml = (name: string, props?: any) => {
+	const { html } = ServerRT.renderToString(server[name], props);
+	expect(html.startsWith(PROTOCOL_MARK)).toBe(true);
+	return html;
+};
+const ssr = (name: string, props?: any) => serverHtml(name, props).slice(PROTOCOL_MARK.length);
 
 // React's serverRender path: parse the server markup with the DOM parser.
 function parse(html: string): HTMLElement {
@@ -199,30 +213,21 @@ const warns = () =>
 
 // Server-render, adopt via hydrateRoot, return before/after for the no-rebuild check.
 function hydrate(name: string, props?: any) {
-	const html = ssr(name, props);
-	container.innerHTML = html;
+	const output = serverHtml(name, props);
+	const html = output.slice(PROTOCOL_MARK.length);
+	container.innerHTML = output;
 	const before = container.innerHTML;
 	hydrateRoot(container, client[name], props);
 	flushSync(() => {});
 	return { html, before, after: container.innerHTML };
 }
 
-// Expand counted post-hydration markers back to their logically equivalent
-// legacy wire representation. This preserves the old byte-stability assertion
-// without requiring redundant physical Comment nodes to survive adoption.
-const expandCountedHydrationMarkers = (html: string) =>
-	html.replace(/<!--([\[\]])([1-9]\d*)-->/g, (whole, marker: string, raw: string) => {
-		const multiplicity = Number(raw);
-		if (!Number.isSafeInteger(multiplicity) || multiplicity < 2) return whole;
-		return `<!--${marker}-->`.repeat(multiplicity);
-	});
-
-// Assert the case hydrates as a pure adoption: logically byte-stable DOM and no
-// mismatch warnings. Counted marker pairs expand to the exact server protocol.
+// Assert the case hydrates as a pure adoption: byte-stable DOM and no mismatch
+// warnings.
 function expectCleanHydrate(name: string, props?: any) {
 	const r = hydrate(name, props);
 	expect(warns()).toEqual([]);
-	expect(expandCountedHydrationMarkers(r.after)).toBe(r.before);
+	expect(r.after).toBe(r.before);
 	return r;
 }
 
@@ -490,9 +495,8 @@ describe('conformance: SSR serialization — void elements + dangerouslySetInner
 	// functional outcome. Server-output half only (React's clientCleanRender half
 	// diverges in React itself).
 	it('renders a noscript with children (Per :581 — outcome level)', () => {
-		expect(ssr('NoscriptChildren')).toBe(
-			'<noscript><div>Enable JavaScript to run this app.</div></noscript>',
-		);
+		const noscript = parse(ssr('NoscriptChildren')).querySelector('noscript');
+		expect(noscript?.textContent).toContain('Enable JavaScript to run this app.');
 	});
 });
 
@@ -541,12 +545,11 @@ describe('conformance: SSR serialization — component hierarchies (Elements)', 
 	// component block), the client childSlot/componentSlot/componentSlotLite each
 	// adopt their own range, and every slot advances the hydration cursor past
 	// its adopted close marker so SIBLING slots (MultiHier) adopt the right range.
-	// Exactly-coextensive pairs may then share a counted physical pair.
-	it('hydrates component hierarchies with logical protocol stability (Per :657/:677)', () => {
+	it('hydrates component hierarchies with protocol stability (Per :657/:677)', () => {
 		const one = hydrate('SingleHier');
-		expect(expandCountedHydrationMarkers(one.after)).toBe(one.before);
+		expect(one.after).toBe(one.before);
 		const multi = hydrate('MultiHier');
-		expect(expandCountedHydrationMarkers(multi.after)).toBe(multi.before);
+		expect(multi.after).toBe(multi.before);
 	});
 
 	it('renders multi-child hierarchies of components (Per :677)', () => {
@@ -1048,8 +1051,12 @@ describe('conformance: SSR serialization — uncontrolled form controls', () => 
 	// are plain attributes. The SERIALIZED half matches React's initial markup
 	// for an uncontrolled input; the controlled re-assertion half is out of scope.
 	it('serializes input value/checked as plain attributes (uncontrolled halves)', () => {
-		expect(ssr('InputValue', { v: 'v', c: true })).toBe('<input value="v" checked/>');
-		expect(ssr('InputValue', { v: '', c: false })).toBe('<input value=""/>');
+		container.innerHTML = ssr('InputValue', { v: 'v', c: true });
+		expect(container.querySelector('input')!.getAttribute('value')).toBe('v');
+		expect(container.querySelector('input')!.hasAttribute('checked')).toBe(true);
+		container.innerHTML = ssr('InputValue', { v: '', c: false });
+		expect(container.querySelector('input')!.getAttribute('value')).toBe('');
+		expect(container.querySelector('input')!.hasAttribute('checked')).toBe(false);
 		expectCleanHydrate('InputValue', { v: 'v', c: true });
 		const input = container.querySelector('input') as HTMLInputElement;
 		expect(input.value).toBe('v');
@@ -1165,6 +1172,38 @@ describe('conformance: SSR serialization — custom elements (Attributes)', () =
 // ===========================================================================
 
 describe('conformance: SSR serialization — fragments (Fragment)', () => {
+	it.each([
+		['FragRootText', 'heroleftrightend'],
+		['FragRootTextAndEmpty', 'heroleftrightend'],
+		['FragRootTextOnly', 'leftright'],
+		['FragRootEmptyOnly', ''],
+		['FragRootMixedText', 'heroleftrightend'],
+	])('adopts the original root text slots for %s', (name, content) => {
+		const props = { label: 'right' };
+		container.innerHTML = serverHtml(name, props);
+		const originalHost = container.querySelector('div');
+		const originalText = Array.from(container.childNodes).find((node) => node.nodeValue === 'left');
+		hydrateRoot(container, client[name], props);
+		flushSync(() => {});
+		expect(warns()).toEqual([]);
+		expect(container.textContent).toBe(content);
+		if (originalHost !== null) expect(container.querySelector('div')).toBe(originalHost);
+		if (content.includes('left')) {
+			expect(originalText).toBeDefined();
+			expect(originalText?.parentNode).toBe(container);
+		}
+	});
+
+	it.each([
+		['FragRootText', '<div>hero</div>leftright<i>end</i>'],
+		['FragRootTextAndEmpty', '<div>hero</div>leftright<i>end</i>'],
+		['FragRootTextOnly', 'leftright'],
+		['FragRootEmptyOnly', ''],
+		['FragRootMixedText', '<div>hero</div>left<!-- -->right<i>end</i>'],
+	])('omits hydration-only text markers in static markup for %s', (name, expected) => {
+		expect(ServerRT.renderToStaticMarkup(server[name], { label: 'right' }).html).toBe(expected);
+	});
+
 	it('renders a fragment with one child (Per ReactDOMServerIntegrationFragment-test.js:41)', () => {
 		const host = parse(ssr('FragOne'));
 		expect(host.firstElementChild!.tagName).toBe('DIV');

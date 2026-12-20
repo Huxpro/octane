@@ -1,0 +1,299 @@
+diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upstream/src/internals/useRenderElement.test.tsx
+--- a/tests/upstream/src/internals/useRenderElement.test.tsx
++++ b/tests/upstream/src/internals/useRenderElement.test.tsx
+@@ -5,16 +5,18 @@ import * as React from 'octane';
+ import { createRenderer } from '#test-utils';
+ import { reactMajor } from '@mui/internal-test-utils';
+ import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
++import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ import type { BaseUIComponentProps, ComponentRenderFn, HTMLProps } from './types';
+ import { useRenderElement } from './useRenderElement';
+ 
+ describe('useRenderElement', () => {
+   const { render } = createRenderer();
+ 
+-  const TestComponent = React.forwardRef(function TestComponent(
+-    componentProps: BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean },
+-    forwardedRef: React.ForwardedRef<HTMLDivElement>,
++  const TestComponent = function TestComponent(
++    componentProps: (BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean }) & { ref?: React.Ref<HTMLDivElement> },
+   ) {
++  const forwardedRef = componentProps.ref ?? null;
+     const { className, render: renderProp, active, style, ...elementProps } = componentProps;
+ 
+     const state = { active };
+@@ -26,12 +28,12 @@ describe('useRenderElement', () => {
+     });
+ 
+     return element;
+-  });
++  };
+ 
+-  const DirectPropsTestComponent = React.forwardRef(function DirectPropsTestComponent(
+-    componentProps: BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean },
+-    forwardedRef: React.ForwardedRef<HTMLDivElement>,
++  const DirectPropsTestComponent = function DirectPropsTestComponent(
++    componentProps: (BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean }) & { ref?: React.Ref<HTMLDivElement> },
+   ) {
++  const forwardedRef = componentProps.ref ?? null;
+     const { className, render: renderProp, active, style, ...elementProps } = componentProps;
+ 
+     return useRenderElement('div', componentProps, {
+@@ -39,12 +41,12 @@ describe('useRenderElement', () => {
+       ref: forwardedRef,
+       props: elementProps,
+     });
+-  });
++  };
+ 
+-  const ArrayPropsTestComponent = React.forwardRef(function ArrayPropsTestComponent(
+-    componentProps: BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean },
+-    forwardedRef: React.ForwardedRef<HTMLDivElement>,
++  const ArrayPropsTestComponent = function ArrayPropsTestComponent(
++    componentProps: (BaseUIComponentProps<'div', { active?: boolean }> & { active?: boolean }) & { ref?: React.Ref<HTMLDivElement> },
+   ) {
++  const forwardedRef = componentProps.ref ?? null;
+     const { className, render: renderProp, active, style, ...elementProps } = componentProps;
+ 
+     return useRenderElement('div', componentProps, {
+@@ -52,7 +54,7 @@ describe('useRenderElement', () => {
+       ref: forwardedRef,
+       props: [elementProps, { className: 'test-component' }],
+     });
+-  });
++  };
+ 
+   function DisabledPropsTestComponent(props: {
+     propsGetter: () => React.ComponentPropsWithRef<'div'>;
+@@ -210,7 +212,7 @@ describe('useRenderElement', () => {
+   });
+ 
+   it('handles enabled toggles across rerenders', async () => {
+-    const ref = React.createRef<HTMLDivElement>();
++    const ref = ({current:null} as React.RefObject<HTMLDivElement | null>);
+     const handleClick = vi.fn();
+     const { rerender } = await render(
+       <RerenderTestComponent enabled={false} refs={ref} onClick={handleClick} />,
+@@ -236,8 +238,8 @@ describe('useRenderElement', () => {
+   });
+ 
+   it('updates merged refs and event handlers when ref shape changes across rerenders', async () => {
+-    const primaryRef = React.createRef<HTMLDivElement>();
+-    const secondaryRef = React.createRef<HTMLDivElement>();
++    const primaryRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
++    const secondaryRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
+     const firstHandleClick = vi.fn();
+     const secondHandleClick = vi.fn();
+     const { rerender } = await render(
+@@ -311,8 +313,9 @@ describe('useRenderElement', () => {
+       expect(warnSpy.mock.calls[0][0]).toContain(
+         'Base UI: The `render` prop received a function named `UppercaseRenderPropWarningTestComponent` that starts with an uppercase letter.',
+       );
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the suggestion names only the function form.
+       expect(warnSpy.mock.calls[0][0]).toContain(
+-        'Use `render={<Component />}` or `render={(props) => <Component {...props} />}` instead.',
++        'Use `render={(props) => <Component {...props} />}` instead.',
+       );
+       warnSpy.mockRestore();
+     });
+@@ -391,21 +394,28 @@ describe('useRenderElement', () => {
+         return <span {...props} />;
+       }
+ 
+-      await render(<TestComponent render={<UppercaseRenderElement />} />);
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: an element throws instead of rendering.
++      await expect(render(<TestComponent render={<UppercaseRenderElement /> as any} />)).rejects.toThrow(
++        /Base UI: The `render` prop takes a function/,
++      );
+ 
+       expect(warnSpy.mock.calls.length).toBe(0);
+       warnSpy.mockRestore();
+     });
+ 
+     it('accepts render as a React element and clones it with merged props', async () => {
+-      const CustomElement = React.forwardRef<HTMLSpanElement, React.ComponentPropsWithRef<'span'>>(
+-        function CustomElement(props, ref) {
++      const CustomElement = function CustomElement(props: (React.ComponentPropsWithRef<'span'>) & { ref?: React.Ref<HTMLSpanElement> }) {
++  const ref = props.ref ?? null;
+           return <span ref={ref} {...props} />;
+-        },
+-      );
++        };
+ 
+       const { container } = await render(
+-        <TestComponent active render={<CustomElement data-active="true" />} data-testid="custom" />,
++        // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the element's props reach it through a render function.
++        <TestComponent
++          active
++          render={(props) => <CustomElement {...props} data-active="true" />}
++          data-testid="custom"
++        />,
+       );
+ 
+       const element = container.firstElementChild;
+@@ -416,14 +426,15 @@ describe('useRenderElement', () => {
+     });
+ 
+     it('forwards ref to render element', async () => {
+-      const CustomElement = React.forwardRef<HTMLDivElement, React.ComponentPropsWithRef<'div'>>(
+-        function CustomElement(props, ref) {
++      const CustomElement = function CustomElement(props: (React.ComponentPropsWithRef<'div'>) & { ref?: React.Ref<HTMLDivElement> }) {
++  const ref = props.ref ?? null;
+           return <div ref={ref} {...props} />;
+-        },
+-      );
++        };
+ 
+-      const ref = React.createRef<HTMLDivElement>();
+-      const { container } = await render(<TestComponent ref={ref} render={<CustomElement />} />);
++      const ref = ({current:null} as React.RefObject<HTMLDivElement | null>);
++      const { container } = await render(
++        <TestComponent ref={ref} render={(props) => <CustomElement {...props} />} />,
++      );
+       const element = container.firstElementChild;
+       expect(ref.current).toBe(element);
+     });
+@@ -433,7 +444,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           className="component-class"
+-          render={<div className="render-class" />}
++          render={(props) => <div {...mergeProps(props, { className: 'render-class' })} />}
+         />,
+       );
+ 
+@@ -449,7 +460,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           className={(state) => (state.active ? 'active-class' : '')}
+-          render={<div className="render-class" />}
++          render={(props) => <div {...mergeProps(props, { className: 'render-class' })} />}
+         />,
+       );
+ 
+@@ -465,7 +476,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           style={{ color: 'rgb(255, 0, 0)' }}
+-          render={<div style={{ fontSize: '16px' }} />}
++          render={(props) => <div {...mergeProps(props, { style: { fontSize: '16px' } })} />}
+         />,
+       );
+ 
+@@ -480,7 +491,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           style={(state) => ({ color: state.active ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 0)' })}
+-          render={<div style={{ fontSize: '16px' }} />}
++          render={(props) => <div {...mergeProps(props, { style: { fontSize: '16px' } })} />}
+         />,
+       );
+ 
+@@ -493,17 +504,16 @@ describe('useRenderElement', () => {
+     it('handles lazy elements', async () => {
+       const LazyComponent = React.lazy(() =>
+         Promise.resolve({
+-          default: React.forwardRef<HTMLDivElement, React.ComponentPropsWithRef<'div'>>(
+-            function LazyDiv(props, ref) {
++          default: function LazyDiv(props: (React.ComponentPropsWithRef<'div'>) & { ref?: React.Ref<HTMLDivElement> }) {
++  const ref = props.ref ?? null;
+               return <div ref={ref} data-lazy="true" {...props} />;
+             },
+-          ),
+         }),
+       );
+ 
+       const { container } = await render(
+         <React.Suspense fallback={<div>Loading…</div>}>
+-          <TestComponent active render={<LazyComponent data-testid="lazy" />} />
++          <TestComponent active render={(props) => <LazyComponent {...props} data-testid="lazy" />} />
+         </React.Suspense>,
+       );
+ 
+@@ -517,7 +527,9 @@ describe('useRenderElement', () => {
+     // The Flight client hands a Client Component a `react.lazy` wrapper in place of a
+     // render element created in a Server Component. Skipped below React 19, whose
+     // Children.toArray() is the first to unwrap lazy elements.
+-    describe.skipIf(reactMajor < 19)('lazy-wrapped render element (Flight shape)', () => {
++    // Octane has no React Server Components/Flight wire format. Native lazy
++    // element composition remains covered immediately above this disposition.
++    describe.skip('lazy-wrapped render element (Flight shape)', () => {
+       function wrapLazy(
+         element: React.ReactElement,
+         init: (payload: unknown) => unknown = (payload) => payload,
+@@ -549,8 +561,8 @@ describe('useRenderElement', () => {
+       });
+ 
+       it('attaches the render element ref', async () => {
+-        const renderRef = React.createRef<HTMLDivElement>();
+-        const componentRef = React.createRef<HTMLDivElement>();
++        const renderRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
++        const componentRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
+ 
+         const { container } = await render(
+           <TestComponent ref={componentRef} render={wrapLazy(<div ref={renderRef} />)} />,
+@@ -626,23 +638,30 @@ describe('useRenderElement', () => {
+         }
+ 
+         expect(error).not.toBe(null);
+-        expect(error?.message).toMatch(
+-          /Base UI: The `render` prop was provided an invalid React element/,
+-        );
++        // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: a value that isn't a function throws in every build.
++        expect(error?.message).toMatch(/Base UI: The `render` prop takes a function/);
+       },
+     );
+ 
+     it('handles render element with existing ref', async () => {
+-      const CustomElement = React.forwardRef<HTMLDivElement, React.ComponentPropsWithRef<'div'>>(
+-        function CustomElement(props, ref) {
++      const CustomElement = function CustomElement(props: (React.ComponentPropsWithRef<'div'>) & { ref?: React.Ref<HTMLDivElement> }) {
++  const ref = props.ref ?? null;
+           return <div ref={ref} {...props} />;
+-        },
+-      );
++        };
+ 
+-      const renderRef = React.createRef<HTMLDivElement>();
+-      const componentRef = React.createRef<HTMLDivElement>();
++      const renderRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
++      const componentRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
+ 
+-      await render(<TestComponent ref={componentRef} render={<CustomElement ref={renderRef} />} />);
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the rendered component merges its own ref
++      // with the one Base UI passes, so the merged ref stays stable across renders.
++      function OwnRefElement(props: React.ComponentPropsWithRef<'div'>) {
++        const ref = useMergedRefs(props.ref, renderRef);
++        return <CustomElement {...props} ref={ref} />;
++      }
++
++      await render(
++        <TestComponent ref={componentRef} render={(props) => <OwnRefElement {...props} />} />,
++      );
+ 
+       expect(renderRef.current).toBeInstanceOf(HTMLDivElement);
+       expect(componentRef.current).toBeInstanceOf(HTMLDivElement);
+@@ -653,10 +672,10 @@ describe('useRenderElement', () => {
+   describe('EMPTY_OBJECT mutation safety', () => {
+     // This test verifies that the hook doesn't attempt to mutate EMPTY_OBJECT
+     // which would throw a TypeError in strict mode since it's frozen.
+-    const MinimalComponent = React.forwardRef(function MinimalComponent(
+-      componentProps: BaseUIComponentProps<'div', Record<string, never>>,
+-      forwardedRef: React.ForwardedRef<HTMLDivElement>,
++    const MinimalComponent = function MinimalComponent(
++      componentProps: (BaseUIComponentProps<'div', Record<string, never>>) & { ref?: React.Ref<HTMLDivElement> },
+     ) {
++  const forwardedRef = componentProps.ref ?? null;
+       // Using EMPTY_OBJECT as state and no additional props simulates the edge case
+       // where mergeObjects might return undefined and fall back to EMPTY_OBJECT
+       const element = useRenderElement('div', componentProps, {
+@@ -666,7 +685,7 @@ describe('useRenderElement', () => {
+       });
+ 
+       return element;
+-    });
++    };
+ 
+     it('does not throw when className is provided with minimal props', async () => {
+       const { container } = await render(<MinimalComponent className="test-class" />);

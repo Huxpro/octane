@@ -115,6 +115,19 @@ a binding, or the application. The PR and commit fields intentionally remain
 | `EX-ZS-005` | Draftboard and Gridlab callback refs expected a non-public second `previous` argument to remove keyed element-map entries, even though Octane implements the React 19 cleanup-return contract. | Application API misuse — Draftboard and Gridlab ref registries. | Application-owned regressions: [`draftboard.spec.ts`](../examples/draftboard/e2e/draftboard.spec.ts) proves a deleted keyed shape is released before undo, and [`gridlab.spec.ts`](../examples/gridlab/e2e/gridlab.spec.ts) proves a virtualized cell is released before remount, using weak references and explicit browser GC. The framework contract remains covered by [`refs.test.ts`](../packages/octane/tests/conformance/refs.test.ts), [`ref-identity.test.ts`](../packages/octane/tests/ref-identity.test.ts), and [`spread-ref.test.ts`](../packages/octane/tests/spread-ref.test.ts). | Draftboard’s imperative-focus/history journey and Gridlab’s focused two-axis virtualization journey retain the full consumer behavior. | this change | Fixed in the applications in this change by returning per-element cleanup functions; no Octane change required. |
 | `EX-ZS-006` | Concurrent Hacker News JSX and TSRX client/SSR Vite processes shared one mutable optimizer cache, so one server could disappear while the other graph continued and SSR journeys then saw `ERR_CONNECTION_REFUSED`. | Application fixture tooling — Hacker News multi-process Vite orchestration. | Application-owned regression: the complete JSX and TSRX Playwright suites in [`nav.spec.ts`](../examples/hacker-news/e2e/nav.spec.ts), [`page-more-hold.spec.ts`](../examples/hacker-news/e2e/page-more-hold.spec.ts), and [`ssr.spec.ts`](../examples/hacker-news/e2e/ssr.spec.ts) exercise the independently cached client and SSR graphs. | Those suites form the production-preview release gate; `test:e2e:dev` exercises the source-serving client mode separately. | this change | Fixed in the fixture harness in this change; no Octane change required. |
 
+## Scoped styles — current change
+
+The sibling-scope style pass (`packages/octane/src/compiler/style-scopes.js`,
+RFC tsrx-org/RFCs#1) replaced the single per-component style scope. Its
+regression class is a sibling of `EX-W4-002`: the CSS of a `<style>` block is
+owned by the sibling scope the block sits in — the children list of one element
+or fragment, whose blocks share one hash — and any scope that is not the
+component render can be lost or mis-hashed independently.
+
+| ID | Consumer-visible symptom | Classification and owner | Focused owning regression | Retained application journey | Fix | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `EX-SS-001` | An element-rooted assigned template (`const card = <div><style>…</style>…</div>`, at module scope or in a component body) rendered without its CSS, or a nested `@{ … }`/control-flow scope collapsed into the component's hash so its rules matched the wrong elements between client rendering, SSR, and hydration. | Framework — Octane compiler style-scope pass and client/server emitters. | The [scoped styles conformance suite](../packages/octane/tests/scoped-styles-conformance.test.ts) runs the `element-rooted-templates` and `control-flow` cases from the shared `@tsrx/core` test harness, checking element class chains, sheet emission order, and pruning. | The Wave 4 production builds and Wayfinder’s streamed/hydrated journey in [`wayfinder.spec.ts`](../examples/wayfinder/e2e/wayfinder.spec.ts) remain the application-level gate. | this change | Fixed in Octane in this change; no example shim retained. |
+
 ## Adding future entries
 
 Place a finding in the delivery wave that introduced it, or in a named hardening
@@ -123,3 +136,16 @@ owner, use one ID only when the fixes are inseparable; otherwise use one ID per
 owning contract. Keep the wording observable enough that a future maintainer can
 decide whether an apparent workaround is still necessary without reconstructing
 the original review thread.
+
+## Signal Chat streaming lab — current change
+
+The lab exposed application wiring and framework adoption defects. A reset hides
+the previously committed Suspense content while its pending arm is visible;
+retaining those hidden nodes is expected and does not require a framework patch.
+
+| ID | Consumer-visible symptom | Classification and owner | Focused owning regression | Retained application journey | Fix | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `EX-SC-001` | Retrying a failed answer selected a healthy producer but left the mounted error arm visible. | Application — Signal Chat's error-boundary retry wiring. | Application-owned regression: [`signal-chat.spec.ts`](../examples/signal-chat/e2e/signal-chat.spec.ts), the `fail-before`, `fail-after`, and `empty` retry journeys. | The same production server-function retry journeys remain the consumer gate. | this change | Fixed in the application by resetting both the selected producer and the renderer error boundary; no Octane change required. |
+| `EX-SC-002` | Two answer generations at the same revision could change the displayed prompt and answer without a new browser observation, making exported capture data miss a submission. | Application instrumentation — Signal Chat's answer-generation identity. | Application-owned regression: [`signal-chat.spec.ts`](../examples/signal-chat/e2e/signal-chat.spec.ts), the exported superseded-generation capture journey asserts both generation/revision pairs and producer terminals. | The same downloaded browser/producer capture remains the consumer gate. | this change | Fixed and production-browser qualified by carrying generation separately from conversation and revision. |
+| `EX-SC-003` | Sending a prompt cleared the composer but left the adopted answer on its original generation without starting another request. | Framework — Octane's live signal evaluation during historical adoption. | [`signals-serialization.test.ts`](../packages/octane/tests/signals-serialization.test.ts), promise/stream query first-use adoption and early edited derived selections, each proved failing without the fix. | [`signal-chat.spec.ts`](../examples/signal-chat/e2e/signal-chat.spec.ts), the superseded-generation export and post-adoption submission journeys. | this change | Fixed in Octane by evaluating live graph computations outside historical read carriers; historical presentation and completed initial request reuse remain intact. |
+| `EX-SC-004` | A Send captured before composer activation read the early native draft, then input adoption restored the draft after the command cleared it. | Framework — Octane's independent hydration command replay lifecycle. | [`independent-island.test.ts`](../packages/octane/tests/hydration/independent-island.test.ts), dev/prod controlled command replay after ready/pending primary commits and cancellation before a removed primary commits. | [`signal-chat.spec.ts`](../examples/signal-chat/e2e/signal-chat.spec.ts), the held-script early native form submission journey. | this change | Fixed in Octane by replaying queued commands after accepted controls and primary layout work; queued events are released on replay or unmount. |

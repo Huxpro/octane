@@ -14,9 +14,11 @@
 /**
  * @typedef {Object} CompiledRoute
  * @property {Route} route
+ * @property {string} path - The compiled path; a RouterRoute compiles its prefix and `prefix/*_splat`
  * @property {string | RegExp} pattern
  * @property {string[]} paramNames
  * @property {number} specificity - Higher = more specific (static > param > catch-all)
+ * @property {number} order - Specificity-desc index; breaks equal-spec ties
  */
 
 /**
@@ -37,7 +39,7 @@ function compilePath(path) {
 	// Escape special regex characters except our param syntax
 	const regexString = path
 		.split('/')
-		.map((segment) => {
+		.map(function (segment) {
 			if (!segment) return '';
 
 			// Catch-all param: *slug
@@ -69,6 +71,53 @@ function compilePath(path) {
 }
 
 /**
+ * Last static segment of a dynamic route pattern. Positions skip empty
+ * segments so they line up with a leading-slash pathname split.
+ * A static token after a catch-all is not at a fixed index (`(.+)` can
+ * consume several segments), so those patterns stay on the linear remainder.
+ *
+ * @param {string} path
+ * @returns {{ pos: number, value: string } | null}
+ */
+function lastStaticSegment(path) {
+	const raw = path.split('/');
+	let pos = -1;
+	let value = '';
+	let index = 0;
+	let sawCatchAll = false;
+	for (let i = 0; i < raw.length; i++) {
+		const segment = raw[i];
+		if (!segment) continue;
+		const first = segment.charCodeAt(0);
+		if (first === 42 /* * */) {
+			sawCatchAll = true;
+		} else if (first !== 58 /* : */) {
+			if (sawCatchAll) return null;
+			pos = index;
+			value = segment;
+		}
+		index++;
+	}
+	if (pos === -1) return null;
+	return { pos, value };
+}
+
+/**
+ * Non-empty pathname segments, matching lastStaticSegment positions.
+ *
+ * @param {string} pathname
+ * @returns {string[]}
+ */
+function pathnameSegments(pathname) {
+	const raw = pathname.split('/');
+	const parts = [];
+	for (let i = 0; i < raw.length; i++) {
+		if (raw[i]) parts.push(raw[i]);
+	}
+	return parts;
+}
+
+/**
  * Escape special regex characters
  * @param {string} str
  * @returns {string}
@@ -78,19 +127,101 @@ function escapeRegex(str) {
 }
 
 /**
+ * @param {CompiledRoute} compiled
+ * @param {string} method
+ * @param {string} pathname
+ * @param {string | undefined} normalizedMethod
+ * @returns {RouteMatch | null}
+ */
+function matchCompiled(compiled, method, pathname, normalizedMethod) {
+	const route = compiled.route;
+	if (route.type === 'server') {
+		const methods = /** @type {ServerRoute} */ (route).methods;
+		if (normalizedMethod === undefined) normalizedMethod = method.toUpperCase();
+		if (!methods.includes(normalizedMethod)) return null;
+	}
+
+	const match = /** @type {RegExp} */ (compiled.pattern).exec(pathname);
+	if (match === null) return null;
+	const paramNames = compiled.paramNames;
+	/** @type {Record<string, string>} */
+	const params = {};
+	for (let p = 0; p < paramNames.length; p++) {
+		params[paramNames[p]] = decodeURIComponent(match[p + 1]);
+	}
+	return { route, params };
+}
+
+/**
  * Create a router from a list of routes
  * @param {Route[]} routes
  * @returns {{ match: (method: string, pathname: string) => RouteMatch | null }}
  */
 export function createRouter(routes) {
 	/** @type {CompiledRoute[]} */
-	const compiledRoutes = routes.map((route) => {
-		const { pattern, paramNames, specificity } = compilePath(route.path);
-		return { route, pattern, paramNames, specificity };
-	});
+	const compiledRoutes = [];
+	for (let i = 0; i < routes.length; i++) {
+		const route = routes[i];
+		// A route tree serves its prefix and every path below it; a bare `/*`
+		// pattern would miss the prefix itself.
+		const paths =
+			route.type === 'router'
+				? [route.path, route.path.replace(/\/$/, '') + '/*_splat']
+				: [route.path];
+		for (const path of paths) {
+			const compiled = compilePath(path);
+			compiledRoutes.push({
+				route,
+				path,
+				pattern: compiled.pattern,
+				paramNames: compiled.paramNames,
+				specificity: compiled.specificity,
+				order: compiledRoutes.length,
+			});
+		}
+	}
 
 	// Sort by specificity (higher first) for correct matching order
-	compiledRoutes.sort((a, b) => b.specificity - a.specificity);
+	compiledRoutes.sort(function (a, b) {
+		if (b.specificity !== a.specificity) return b.specificity - a.specificity;
+		return a.order - b.order;
+	});
+	for (let i = 0; i < compiledRoutes.length; i++) {
+		compiledRoutes[i].order = i;
+	}
+
+	// Exact static paths are O(1). A matching static always out-scores a param
+	// or catch-all that could match the same pathname, so the map is consulted
+	// first. After a method miss, matching falls through to the dynamic index.
+	/** @type {Map<string, CompiledRoute[]>} */
+	const staticByPath = new Map();
+	/** @type {Array<Map<string, CompiledRoute[]> | undefined>} */
+	const dynamicByPos = [];
+	/** @type {CompiledRoute[]} */
+	const dynamicNoStatic = [];
+
+	for (let i = 0; i < compiledRoutes.length; i++) {
+		const compiled = compiledRoutes[i];
+		if (typeof compiled.pattern === 'string') {
+			const existing = staticByPath.get(compiled.pattern);
+			if (existing === undefined) staticByPath.set(compiled.pattern, [compiled]);
+			else existing.push(compiled);
+			continue;
+		}
+		const last = lastStaticSegment(compiled.path);
+		if (last === null) {
+			dynamicNoStatic.push(compiled);
+			continue;
+		}
+		let bucketMap = dynamicByPos[last.pos];
+		if (bucketMap === undefined) {
+			bucketMap = new Map();
+			dynamicByPos[last.pos] = bucketMap;
+		}
+		const existing = bucketMap.get(last.value);
+		if (existing === undefined) bucketMap.set(last.value, [compiled]);
+		else existing.push(compiled);
+	}
 
 	return {
 		/**
@@ -99,31 +230,57 @@ export function createRouter(routes) {
 		 * @param {string} pathname
 		 * @returns {RouteMatch | null}
 		 */
-		match(method, pathname) {
+		match: function (method, pathname) {
 			let normalizedMethod;
-			for (const { route, pattern, paramNames } of compiledRoutes) {
-				// Check method for ServerRoute
-				if (route.type === 'server') {
-					const methods = /** @type {ServerRoute} */ (route).methods;
-					normalizedMethod ??= method.toUpperCase();
-					if (!methods.includes(normalizedMethod)) {
-						continue;
+			const staticMatches = staticByPath.get(pathname);
+			if (staticMatches !== undefined) {
+				for (let i = 0; i < staticMatches.length; i++) {
+					const route = staticMatches[i].route;
+					if (route.type === 'server') {
+						const methods = /** @type {ServerRoute} */ (route).methods;
+						if (normalizedMethod === undefined) normalizedMethod = method.toUpperCase();
+						if (!methods.includes(normalizedMethod)) continue;
 					}
+					return { route, params: {} };
 				}
+			}
 
-				if (typeof pattern === 'string') {
-					if (pathname === pattern) return { route, params: {} };
-					continue;
+			const parts = pathnameSegments(pathname);
+			/** @type {CompiledRoute | null} */
+			let first = null;
+			/** @type {CompiledRoute[] | null} */
+			let extra = null;
+			for (let p = 0; p < parts.length; p++) {
+				const bucketMap = dynamicByPos[p];
+				if (bucketMap === undefined) continue;
+				const bucket = bucketMap.get(parts[p]);
+				if (bucket === undefined) continue;
+				for (let b = 0; b < bucket.length; b++) {
+					if (first === null) first = bucket[b];
+					else if (extra === null) extra = [bucket[b]];
+					else extra.push(bucket[b]);
 				}
+			}
+			for (let r = 0; r < dynamicNoStatic.length; r++) {
+				if (first === null) first = dynamicNoStatic[r];
+				else if (extra === null) extra = [dynamicNoStatic[r]];
+				else extra.push(dynamicNoStatic[r]);
+			}
 
-				const match = pathname.match(pattern);
-				if (!match) continue;
-				/** @type {Record<string, string>} */
-				const params = {};
-				for (let i = 0; i < paramNames.length; i++) {
-					params[paramNames[i]] = decodeURIComponent(match[i + 1]);
+			if (first === null) return null;
+			if (extra === null) return matchCompiled(first, method, pathname, normalizedMethod);
+
+			const candidates = extra;
+			candidates.push(first);
+			candidates.sort(function (a, b) {
+				return a.order - b.order;
+			});
+			for (let c = 0; c < candidates.length; c++) {
+				const hit = matchCompiled(candidates[c], method, pathname, normalizedMethod);
+				if (hit !== null) return hit;
+				if (candidates[c].route.type === 'server' && normalizedMethod === undefined) {
+					normalizedMethod = method.toUpperCase();
 				}
-				return { route, params };
 			}
 			return null;
 		},

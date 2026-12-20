@@ -1,9 +1,10 @@
+import { loadCompiledFixtureSource, loadServerFixture } from '../_server-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'octane/compiler';
 import {
 	createElement,
+	createRoot,
 	flushSync,
 	hydrateRoot,
 	useContext as useClientContext,
@@ -12,9 +13,9 @@ import { createContext as createNativeContext } from '../../src/universal-native
 import * as ServerRT from 'octane/server';
 import { App } from '../_fixtures/ssr-provider.tsx';
 import { ProviderApp } from '../_fixtures/jsx-context-children.tsx';
-import { hydrationMarkerSummary } from './_marker-summary.js';
+import { LateProviderApp } from './_fixtures/late-provider.tsrx';
 
-// Round-trip SSR→hydrate for `.tsx` `<Ctx.Provider>` with descriptor children.
+// Round-trip SSR→hydrate for `.tsx` `<Ctx>` with descriptor children.
 // Regression for two server bugs:
 //   1. ProviderBody only rendered children when they were a render FUNCTION, so a
 //      `.tsx` `createElement(Provider, {}, <child/>)` (descriptor children) SSR'd empty.
@@ -22,20 +23,17 @@ import { hydrationMarkerSummary } from './_marker-summary.js';
 //      `createElement` descriptor (the de-opt return path) SSR'd as `[object Object]`.
 
 function serverModule(file: string): Record<string, any> {
-	let { code } = compile(readFileSync(join(process.cwd(), file), 'utf8'), file.split('/').pop()!, {
+	return loadCompiledFixtureSource(readFileSync(join(process.cwd(), file), 'utf8'), {
+		id: file.split('/').pop()!,
 		mode: 'server',
+		compileOptions: {
+			mode: 'server',
+		},
 	});
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export function (\w+)/g, '__exports.$1 = function $1');
-	return new Function('__rt', '__exports', code + '\nreturn __exports;')(ServerRT, {});
 }
 const server = serverModule('packages/octane/tests/_fixtures/ssr-provider.tsx');
 
-describe('hydration — .tsx <Context.Provider> descriptor children', () => {
+describe('hydration — .tsx <Context> descriptor children', () => {
 	let container: HTMLElement;
 	beforeEach(() => {
 		container = document.createElement('div');
@@ -49,16 +47,12 @@ describe('hydration — .tsx <Context.Provider> descriptor children', () => {
 		expect(html).toContain('provided'); // children NOT dropped (bug 1)
 		container.innerHTML = html;
 		const leaf = container.querySelector('.leaf')!;
-		const before = hydrationMarkerSummary(container);
 		const root = hydrateRoot(container, App as any, {});
 		flushSync(() => {});
 		expect(container.querySelector('.leaf')).toBe(leaf); // adopted, not rebuilt
 		expect(leaf.textContent).toBe('provided');
-		const after = hydrationMarkerSummary(container);
-		expect(after.logicalPairs).toBe(before.logicalPairs);
-		expect(after.physicalPairs).toBeLessThan(before.physicalPairs);
-		expect(after.countedPairs).toBeGreaterThanOrEqual(1);
 		root.unmount();
+		expect(container.childNodes).toHaveLength(0);
 	});
 
 	it('renders a renderer-local provider on the server and hydrates the same context identity', () => {
@@ -71,7 +65,7 @@ describe('hydration — .tsx <Context.Provider> descriptor children', () => {
 			);
 		const ServerProvider = () =>
 			ServerRT.createElement(
-				Theme.Provider as any,
+				Theme as any,
 				{ value: 'server-provided' },
 				ServerRT.createElement(ServerReader as any, null),
 			);
@@ -87,11 +81,7 @@ describe('hydration — .tsx <Context.Provider> descriptor children', () => {
 				useClientContext(Theme as any),
 			);
 		const ClientProvider = () =>
-			createElement(
-				Theme.Provider as any,
-				{ value: 'server-provided' },
-				createElement(ClientReader, null),
-			);
+			createElement(Theme as any, { value: 'server-provided' }, createElement(ClientReader, null));
 		const root = hydrateRoot(container, ClientProvider as any);
 		try {
 			flushSync(() => {});
@@ -107,15 +97,13 @@ describe('hydration — .tsx <Context.Provider> descriptor children', () => {
 	// `hostElementBody` → `childSlot` → the de-opt keyed list, which ADOPTS markers on
 	// hydration. The client now adopts the server host node (instead of building fresh),
 	// and the server emits the matching childSlot/forSlot/component block nesting
-	// (`ssrDeoptBlockChildren`) — so this round-trips without rebuilding hosts;
-	// hydration may compact exactly-coextensive protocol ranges afterward.
+	// (`ssrDeoptBlockChildren`) — so this round-trips without rebuilding hosts.
 	it('hydrates a de-opt host with a component-list child without mismatch', async () => {
 		const dserver = serverModule('packages/octane/tests/_fixtures/jsx-context-children.tsx');
 		const { html } = await ServerRT.renderToString(dserver.ProviderApp, {});
 		container.innerHTML = html;
 		const wrap = container.querySelector('.wrap')!;
 		const leaves = [...container.querySelectorAll('.leaf')];
-		const before = hydrationMarkerSummary(container);
 		const root = hydrateRoot(container, ProviderApp as any, {});
 		flushSync(() => {});
 		expect(container.querySelector('.wrap')).toBe(wrap);
@@ -123,10 +111,85 @@ describe('hydration — .tsx <Context.Provider> descriptor children', () => {
 		for (const el of leaves) {
 			expect(el.textContent).toBe('provided');
 		}
-		const after = hydrationMarkerSummary(container);
-		expect(after.logicalPairs).toBe(before.logicalPairs);
-		expect(after.physicalPairs).toBeLessThan(before.physicalPairs);
-		expect(after.countedPairs).toBeGreaterThanOrEqual(1);
 		root.unmount();
+		expect(container.childNodes).toHaveLength(0);
 	});
+});
+
+describe('context providers with initially empty children', () => {
+	const fixture = 'packages/octane/tests/hydration/_fixtures/late-provider.tsrx';
+	const modes = [
+		{ name: 'client-only', server: null },
+		{
+			name: 'development SSR',
+			server: loadServerFixture(fixture, { compileOptions: { dev: true } }),
+		},
+		{
+			name: 'production SSR',
+			server: loadServerFixture(fixture, { compileOptions: { dev: false } }),
+		},
+	];
+	const variants = {
+		a: 'direct provider with plain late content',
+		b: 'late provider without an outer provider',
+		c: 'provider around children with a late provider',
+		d: 'provider around children with plain late content',
+	};
+
+	for (const { name, server } of modes) {
+		const hydrate = server !== null;
+		for (const [variant, label] of Object.entries(variants)) {
+			it(`${name}: ${label} survives repeated opens and closes`, async () => {
+				const container = document.createElement('div');
+				document.body.appendChild(container);
+				if (hydrate) {
+					container.innerHTML = ServerRT.renderToString(server.LateProviderApp).html;
+				}
+				const serverSections = [...container.querySelectorAll('section')];
+				const serverButtons = [...container.querySelectorAll('button')];
+				const recoveries: unknown[] = [];
+				const root = hydrate
+					? hydrateRoot(container, LateProviderApp, undefined, {
+							onRecoverableError: (error) => recoveries.push(error),
+						})
+					: createRoot(container);
+				try {
+					if (!hydrate) root.render(LateProviderApp);
+					flushSync(() => {});
+					await Promise.resolve();
+					expect(recoveries).toEqual([]);
+					if (hydrate) {
+						const sections = [...container.querySelectorAll('section')];
+						const buttons = [...container.querySelectorAll('button')];
+						expect(sections).toHaveLength(serverSections.length);
+						expect(buttons).toHaveLength(serverButtons.length);
+						sections.forEach((section, index) => expect(section).toBe(serverSections[index]));
+						buttons.forEach((button, index) => expect(button).toBe(serverButtons[index]));
+					}
+					const section = container.querySelector(`#${variant}`)!;
+					const button = section.querySelector('button')!;
+					expect(section.querySelector('.late')).toBeNull();
+					for (let cycle = 0; cycle < 3; cycle++) {
+						flushSync(() => button.click());
+						expect(section.querySelector('.late')?.textContent).toBe('late content');
+						expect(button.textContent).toBe('close');
+						expect(container.querySelectorAll('.late')).toHaveLength(1);
+						flushSync(() => button.click());
+						expect(section.querySelector('.late')).toBeNull();
+						expect(button.textContent).toBe('open');
+					}
+					flushSync(() => button.click());
+					const late = section.querySelector('.late');
+					expect(late?.textContent).toBe('late content');
+					root.unmount();
+					expect(late?.isConnected).toBe(false);
+					expect(container.innerHTML).toBe('');
+				} finally {
+					root.unmount();
+					expect(container.innerHTML).toBe('');
+					container.remove();
+				}
+			});
+		}
+	}
 });

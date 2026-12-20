@@ -3,8 +3,15 @@
 [TanStack Form](https://tanstack.com/form) bindings for the
 [Octane](https://github.com/octanejs/octane) UI framework.
 
-This package ports `@tanstack/react-form@1.33.2` onto Octane while reusing
-`@tanstack/form-core@1.33.2` unchanged. The runtime export surface matches the
+## Installation
+
+```sh
+npm install @octanejs/tanstack-form
+pnpm add @octanejs/tanstack-form
+```
+
+This package ports `@tanstack/react-form@1.33.5` onto Octane while reusing
+`@tanstack/form-core@1.33.5` unchanged. The runtime export surface matches the
 React adapter, so migration starts by changing the package import:
 
 ```ts
@@ -72,8 +79,9 @@ export function ProfileForm() @{
 
 The adapter includes `useForm`, `useField`, `useFormGroup`, `useFieldGroup`,
 `createFormHook`, `createFormHookContexts`, and
-`useIsomorphicLayoutEffect`. It also re-exports `@tanstack/form-core` and the
-`useSelector`/`useStore` helpers from `@octanejs/tanstack-store`.
+`useIsomorphicLayoutEffect`. It also re-exports `@tanstack/form-core` and
+`useSelector` from the official `@tanstack/octane-store` adapter, plus the
+deprecated `useStore` alias that `@tanstack/react-form` exports.
 
 Octane uses native DOM events. Text controls should call
 `field.handleChange()` from `onInput`; native `change` fires only on

@@ -11,6 +11,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('octane/compiler/bundler', () => ({
 	createOctaneCompiler: mocks.createOctaneCompiler,
+	// No data program, as with `data: false`; tests/data-contracts.test.ts builds it for real.
+	createDataProgram: () => null,
+	DATA_MANIFEST_MODULE: 'octane/data/manifest',
+	formatDataDiagnostic: () => '',
+	// No `?server` imports; tests/rspack.test.ts writes their declaration for real.
+	createServerImportTypes: () => ({ invalidate: () => false, write: () => [] }),
+	// The worker hosts' paths, which src/worker-host.js reads as it loads.
+	SHARED_WORKER_HOST_PATH: '/_octane/shared-worker.js',
+	WORKER_HOST_PATH: '/_octane/worker.js',
 }));
 
 import { OctaneRspackPlugin, octaneRspack } from '../src/index.js';
@@ -39,6 +48,7 @@ function createCompiler(target: unknown = 'node') {
 		},
 		hooks: {
 			afterResolvers: hook(),
+			finishMake: { tapPromise: vi.fn() },
 			invalid: hook(),
 			watchRun: hook(),
 			thisCompilation: hook(),
@@ -106,6 +116,7 @@ describe('OctaneRspackPlugin', () => {
 		});
 		expect(compiler.options.module.rules[1]).toEqual({
 			test: expect.any(RegExp),
+			dependency: { not: 'url' },
 			type: 'javascript/auto',
 			use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
 		});
@@ -189,6 +200,34 @@ describe('OctaneRspackPlugin', () => {
 		expect(liveCompiler.options.module.rules[0].use).toHaveLength(1);
 	});
 
+	it('uses a main-thread, non-worker loader only for opted-in production text analysis', () => {
+		const production = createCompiler('web');
+		(production.options as any).mode = 'production';
+		(production.options as any).cache = { type: 'persistent', version: 'user-cache' };
+		applyPlugin(new OctaneRspackPlugin({ textTypes: { tsconfig: 'tsconfig.json' } }), production);
+		expect(production.options.module.rules[0].use).toEqual([
+			{
+				loader: expect.any(String),
+				options: expect.objectContaining({
+					textTypes: { tsconfig: '/project/tsconfig.json' },
+				}),
+			},
+		]);
+		const ordinary = createCompiler('web');
+		(ordinary.options as any).mode = 'production';
+		(ordinary.options as any).cache = { type: 'persistent', version: 'user-cache' };
+		applyPlugin(new OctaneRspackPlugin(), ordinary);
+		expect((ordinary.options as any).cache.version).not.toBe(
+			(production.options as any).cache.version,
+		);
+		const development = createCompiler('web');
+		(development.options as any).mode = 'development';
+		applyPlugin(new OctaneRspackPlugin({ textTypes: { tsconfig: 'tsconfig.json' } }), development);
+		expect(development.options.module.rules[0].use).toHaveLength(2);
+		expect(development.options.module.rules[0].use[1].parallel).toEqual({ maxWorkers: 4 });
+		expect(development.options.module.rules[0].use[1].options).not.toHaveProperty('textTypes');
+	});
+
 	it('honors explicit client mode and serializable loader options', () => {
 		const existingHostPath = process.execPath;
 		const compiler = createCompiler('node');
@@ -268,12 +307,24 @@ describe('OctaneRspackPlugin', () => {
 
 	it.each([true, false])('forwards strong: %s to discovery and module compilation', (strong) => {
 		const compiler = createCompiler('web');
-		applyPlugin(new OctaneRspackPlugin({ strong }), compiler);
+		const knownAttributeSpreads = [
+			{ source: '@stylexjs/stylex', imported: 'attrs', fields: ['class', 'style'] },
+			{
+				source: '@stylexjs/stylex',
+				imported: 'props',
+				fields: ['className', 'style'],
+				style: 'object' as const,
+			},
+		];
+		applyPlugin(new OctaneRspackPlugin({ strong, knownAttributeSpreads }), compiler);
 
 		expect(mocks.createOctaneCompiler).toHaveBeenCalledWith(
-			expect.objectContaining({ root: '/project', strong }),
+			expect.objectContaining({ root: '/project', strong, knownAttributeSpreads }),
 		);
-		expect(compiler.options.module.rules[0].use[0].options).toMatchObject({ strong });
+		expect(compiler.options.module.rules[0].use[0].options).toMatchObject({
+			strong,
+			knownAttributeSpreads,
+		});
 	});
 
 	it('specializes compiler and runtime resolution by Rspack layer', () => {
@@ -541,6 +592,33 @@ describe('OctaneRspackPlugin', () => {
 		expect((strong.options as any).cache.version).not.toBe((dom.options as any).cache.version);
 		expect((explicitCompatibility.options as any).cache.version).toBe(
 			(dom.options as any).cache.version,
+		);
+		const knownShape = createCachedCompiler();
+		const changedShape = createCachedCompiler();
+		const sameShape = createCachedCompiler();
+		const objectStyle = createCachedCompiler();
+		for (const [compiler, fields, style] of [
+			[knownShape, ['class', 'style']],
+			[sameShape, ['class', 'style']],
+			[changedShape, ['class']],
+			[objectStyle, ['class', 'style'], 'object'],
+		] as const) {
+			applyPlugin(
+				new OctaneRspackPlugin({
+					knownAttributeSpreads: [{ source: '@stylexjs/stylex', imported: 'attrs', fields, style }],
+				}),
+				compiler,
+			);
+		}
+		expect((knownShape.options as any).cache.version).not.toBe((dom.options as any).cache.version);
+		expect((knownShape.options as any).cache.version).not.toBe(
+			(changedShape.options as any).cache.version,
+		);
+		expect((knownShape.options as any).cache.version).not.toBe(
+			(objectStyle.options as any).cache.version,
+		);
+		expect((knownShape.options as any).cache.version).toBe(
+			(sameShape.options as any).cache.version,
 		);
 	});
 

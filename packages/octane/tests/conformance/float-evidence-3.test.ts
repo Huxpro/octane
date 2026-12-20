@@ -5,15 +5,8 @@
 // gating is out of scope (documented divergence), so assertions target tag
 // placement, identity, options pass-through, and dedupe — never load timing.
 import { describe, it, expect, afterEach } from 'vitest';
-import {
-	act,
-	createRoot,
-	hydrateRoot,
-	flushSync,
-	preinit,
-	preload,
-	resetFloatResourceState,
-} from '../../src/index.js';
+import { act, createRoot, hydrateRoot, flushSync, preinit, preload } from '../../src/index.js';
+import { resetFloatResourceState } from '../../src/internal/client.js';
 import * as Server from 'octane/server';
 import { collectPipeableStream } from '../_server-stream.js';
 import { loadServerFixture } from '../_server-fixture.js';
@@ -34,6 +27,7 @@ import {
 	NonceStyle,
 	PlainLinkPage,
 	TitleUpdate,
+	TitleSpread,
 } from '../_fixtures/float-evidence-3.tsrx';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -240,7 +234,9 @@ describe('Float evidence (slice 3) — classification contexts', () => {
 		expect(svgTitle.textContent).toBe('svg inline title');
 		expect(document.head.querySelector('title')).toBeNull();
 		// <foreignObject> content is back under HTML rules: resource + hoist.
-		const hoisted = document.head.querySelector('link[href="/fe3-fo-sheet.css"]')!;
+		const hoisted = document.head.querySelector(
+			'link[rel="stylesheet"][href="/fe3-fo-sheet.css"]',
+		)!;
 		expect(hoisted).not.toBeNull();
 		expect(hoisted.getAttribute('data-precedence')).toBe('default');
 		expect(document.head.querySelector('meta[name="fe3-fo-meta"]')).not.toBeNull();
@@ -330,7 +326,7 @@ describe('Float evidence (slice 3) — style-resource nonce and hoistable lifecy
 	it('hoists non-stylesheet link tags on the server and hydrates them on the client', async () => {
 		// Per ReactDOMFloat-test.js:8937
 		const r = await Server.renderToString(srv.PlainLinkPage, {});
-		const bodyStart = r.html.indexOf('<main');
+		const bodyStart = r.html.indexOf('<!--3-->');
 		expect(bodyStart).toBeGreaterThan(-1);
 		document.head.innerHTML = r.html.slice(0, bodyStart);
 		const c = document.createElement('div');
@@ -367,6 +363,66 @@ describe('Float evidence (slice 3) — style-resource nonce and hoistable lifecy
 
 		m.unmount();
 		expect(title.isConnected).toBe(false);
+	});
+
+	it('removes attributes omitted by a retained hoisted title', () => {
+		const m = mount(TitleSpread as any, {
+			text: 'Original',
+			attrs: { title: 'hint', 'data-old': 'old' },
+		});
+		const title = document.head.querySelector('title')!;
+		try {
+			expect(title.getAttribute('title')).toBe('hint');
+			expect(title.getAttribute('data-old')).toBe('old');
+			m.update(TitleSpread as any, { text: 'Changed', attrs: { 'data-new': 'new' } });
+			expect(document.head.querySelector('title')).toBe(title);
+			expect(title.textContent).toBe('Changed');
+			expect(title.hasAttribute('title')).toBe(false);
+			expect(title.hasAttribute('data-old')).toBe(false);
+			expect(title.getAttribute('data-new')).toBe('new');
+			m.update(TitleSpread as any, { text: 'Empty', attrs: {} });
+			expect(title.hasAttribute('data-new')).toBe(false);
+			m.update(TitleSpread as any, { text: null, attrs: {} });
+			expect(title.textContent).toBe('');
+		} finally {
+			m.unmount();
+		}
+	});
+
+	// React 19 does not hydrate a hoisted title in place: it adopts the head's
+	// title and sets the client's props on it, leaving attributes only the
+	// server rendered (ReactFiberConfigDOM hydrateHoistable, setInitialProperties).
+	it('adopts a hoisted title, writes the client attributes, and keeps server-only ones', async () => {
+		const result = await Server.renderToString(srv.TitleSpread, {
+			text: 'Owned',
+			attrs: { 'data-server-only': 'stale' },
+		});
+		const bodyStart = result.html.indexOf('<!--3-->');
+		document.head.innerHTML = result.html.slice(0, bodyStart);
+		const c = document.createElement('div');
+		document.body.appendChild(c);
+		containers.push(c);
+		c.innerHTML = result.html.slice(bodyStart);
+		const title = document.head.querySelector('title')!;
+		const root = hydrateRoot(c, TitleSpread as any, {
+			text: 'Owned',
+			attrs: { 'data-client-only': 'current' },
+		});
+		try {
+			flushSync(() => {});
+			expect(document.head.querySelector('title')).toBe(title);
+			expect(title.textContent).toBe('Owned');
+			expect(title.getAttribute('data-server-only')).toBe('stale');
+			expect(title.getAttribute('data-client-only')).toBe('current');
+
+			flushSync(() =>
+				root.render(TitleSpread as any, { text: 'Owned', attrs: { 'data-client-only': 'next' } }),
+			);
+			expect(document.head.querySelector('title')).toBe(title);
+			expect(title.getAttribute('data-client-only')).toBe('next');
+		} finally {
+			root.unmount();
+		}
 	});
 
 	// Per ReactDOMFloat-test.js:9085 — 'prioritizes ordering for certain

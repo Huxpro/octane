@@ -38,10 +38,8 @@ function Leaf(props: { wall: string }) @{
 	// No body increment — see the probe-contract note above. The comma
 	// expression increments the probe on every re-run of the reactive text
 	// expression (once at creation, once per theme bump).
-	const theme = ((props.wall === 'A' ? ThemeA : ThemeB)).get() as () => string;
-	<span class="leaf">
-		{((window as any).__renders['leaf' + props.wall]++, theme())}
-	</span>
+	const theme = (props.wall === 'A' ? ThemeA : ThemeB).get() as () => string;
+	<span class="leaf">{((window as any).__renders['leaf' + props.wall]++, theme())}</span>
 }
 
 function Inner(props: { value: number; wall: string }) @{
@@ -61,7 +59,9 @@ function Row(props: {
 }) @{
 	(window as any).__renders['row' + props.wall]++;
 	<div class="item">
-		<span class="id" onClick={props.onSelect}>{props.id}</span>
+		<span class="id" onClick={props.onSelect}>
+			{props.id}
+		</span>
 		<span class="label">{props.label}</span>
 		<Inner value={props.value} wall={props.wall} />
 	</div>
@@ -77,31 +77,31 @@ function Wall(props: {
 		setTheme: (v: string) => void;
 	}) => void;
 }) @{
-	let &[items] = track<Item[]>(props.initialItems);
-	let &[tick] = track(0);
-	let &[theme] = track('t0');
+	const items = track<Item[]>(props.initialItems);
+	const tick = track(0);
+	const theme = track('t0');
 	props.bind({
 		setItems: (v: Item[]) => {
-			items = v;
+			items.value = v;
 		},
 		setTick: (v: number) => {
-			tick = v;
+			tick.value = v;
 		},
 		setTheme: (v: string) => {
-			theme = v;
+			theme.value = v;
 		},
 	});
 	// A stable accessor over the tracked theme: leaf text expressions calling
 	// it subscribe individually (the context VALUE never changes identity).
-	((props.wall === 'A' ? ThemeA : ThemeB)).set(() => theme);
+	(props.wall === 'A' ? ThemeA : ThemeB).set(() => theme.value);
 
 	<section class="wall" id={'wall-' + props.wall.toLowerCase()}>
 		<h2>
 			{props.title}
-			<span class="tick">{tick}</span>
+			<span class="tick">{tick.value}</span>
 		</h2>
 		<div class="rows">
-			@for (const it of items; key it) {
+			@for (const it of items.value; key it) {
 				<Row id={it.id} label={it.label} value={it.value} wall={props.wall} onSelect={selectRow} />
 			}
 		</div>

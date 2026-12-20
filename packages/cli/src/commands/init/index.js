@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import semver from 'semver';
 import { defineCommand } from '../../kernel/command.js';
-import { setCompilerOption } from '../../kernel/edit.js';
-import { CliError, EXIT } from '../../kernel/errors.js';
+import { setCompilerOption, setRootProperty } from '../../kernel/edit.js';
+import { CliError, EXIT, usageError } from '../../kernel/errors.js';
 import { PACKAGE_MANAGERS, PNPM_ALLOWED_BUILDS, installPackages } from '../../kernel/install.js';
+import { readInstalled } from '../../kernel/project.js';
 import {
 	MODES,
 	PRETTIER_CONFIG_FILES,
@@ -11,18 +13,86 @@ import {
 	SSR_MARKERS,
 	VITE_SCRIPTS,
 	appComponent,
+	booksComponent,
+	booksContracts,
+	booksHandler,
 	clientEntry,
 	counterComponent,
+	dataClientModule,
+	dataModule,
+	dataStore,
 	globalStyles,
 	healthRoute,
 	indexHtml,
 	integrationFor,
+	isFullstack,
 	layoutComponent,
 	octaneConfig,
 	prettierConfig,
 	tsconfig,
 	viteConfig,
 } from './templates.js';
+
+const CLASSIC_TYPESCRIPT_RANGE = '^5.9.3 || ^6.0.0';
+const NATIVE_TYPESCRIPT_RANGE = '>=7.1.0-0 <7.2.0-0';
+const DEFAULT_TYPESCRIPT_PEER_RANGE = '^5.9.3 || ^6.0.0 || ^7.1.0-dev.20260923.1';
+const TSRX_CONTENT_MAPPER = {
+	package: '@tsrx/content-mapper',
+	extensions: ['.tsrx'],
+	options: { compiler: 'octane/compiler/volar' },
+};
+
+/**
+ * @param {string | null} peerRange
+ * @returns {string}
+ */
+function classicTypescriptRange(peerRange) {
+	if (!peerRange) return CLASSIC_TYPESCRIPT_RANGE;
+	return (
+		['^5.9.3', '^6.0.0']
+			.filter((range) => semver.intersects(range, peerRange, { includePrerelease: true }))
+			.join(' || ') || CLASSIC_TYPESCRIPT_RANGE
+	);
+}
+
+/**
+ * @param {string} specifier
+ * @returns {string | null}
+ */
+function typescriptRange(specifier) {
+	return specifier === 'next' ? NATIVE_TYPESCRIPT_RANGE : semver.validRange(specifier);
+}
+
+/**
+ * @param {string | undefined} specifier
+ * @returns {boolean}
+ */
+function needsContentMapper(specifier) {
+	const range = specifier && typescriptRange(specifier);
+	return Boolean(
+		range && semver.intersects(range, NATIVE_TYPESCRIPT_RANGE, { includePrerelease: true }),
+	);
+}
+
+/**
+ * @param {string} specifier
+ * @param {string | null} peerRange
+ */
+function validateTypescriptSpecifier(specifier, peerRange) {
+	const range = typescriptRange(specifier);
+	if (!range) {
+		throw usageError(
+			`--typescript expects a valid version or semver range, or "next". Got "${specifier}".`,
+		);
+	}
+	const supportedRange = peerRange ?? DEFAULT_TYPESCRIPT_PEER_RANGE;
+	if (!semver.intersects(range, supportedRange, { includePrerelease: true })) {
+		throw usageError(
+			`TypeScript "${specifier}" is outside @tsrx/typescript-plugin's peer range "${supportedRange}".`,
+			'Choose a version or range allowed by the installed plugin.',
+		);
+	}
+}
 
 /**
  * @typedef {Object} Change
@@ -90,15 +160,11 @@ function prettierSettings(root, files, fromManifest) {
 }
 
 /**
- * The TypeScript range `tsrx-tsc` will start under, read from the plugin that
- * ships it once that plugin is on disk.
+ * The TypeScript peer range, read from the plugin that ships `tsrx-tsc`.
  *
- * It is a required peer there, not a dependency, so nothing carries a compiler
- * of its own. npm and pnpm install a required peer themselves; yarn does not,
- * and leaves a project whose `typecheck` script dies on `Cannot find module
- * 'typescript'`. Naming the package with no range is not the fix either: that
- * takes the newest major, which `tsrx-tsc` cannot start under. So the range
- * comes from the toolchain's own declaration, never from a guess here.
+ * The peer is optional, so init installs TypeScript explicitly. Its default
+ * stays on the stable 5.9/6 line instead of resolving the plugin's full range
+ * to a nightly; the selected value is checked against this peer range.
  *
  * @param {string} root
  * @returns {string | null} null when the plugin is not installed yet
@@ -116,12 +182,29 @@ function toolchainTypescriptRange(root) {
 }
 
 /**
+ * The `run.tasks` object of a Vite+ config, as source, or '' when there is
+ * none. Vite+ refuses a package.json script named like one of these tasks.
+ *
+ * @param {string} config
+ */
+function vitePlusTasks(config) {
+	const start = /['"]vite-plus['"]/.test(config) ? /\btasks\s*:\s*\{/.exec(config) : null;
+	if (!start) return '';
+	for (let depth = 0, at = start.index + start[0].length - 1; at < config.length; at++) {
+		if (config[at] === '{') depth++;
+		else if (config[at] === '}' && --depth === 0) return config.slice(start.index, at + 1);
+	}
+	return '';
+}
+
+/**
  * @param {import('../../kernel/project.js').Project} project
  * @param {keyof typeof MODES} mode
  * @param {ReturnType<typeof integrationFor>} integration
+ * @param {boolean} nativeTypeScript
  * @returns {{ changes: Change[], manual: string[] }}
  */
-function plan(project, mode, integration) {
+function plan(project, mode, integration, nativeTypeScript) {
 	const { root } = project;
 	/** @type {Change[]} */
 	const changes = [];
@@ -132,8 +215,16 @@ function plan(project, mode, integration) {
 	if (!project.tsconfig) {
 		changes.push({
 			file: 'tsconfig.json',
-			summary: 'create, configured for .tsrx',
-			apply: writeFile(at('tsconfig.json'), tsconfig),
+			summary: nativeTypeScript
+				? 'create, configured for .tsrx and TypeScript 7.1'
+				: 'create, configured for .tsrx',
+			apply() {
+				const edited = nativeTypeScript
+					? setRootProperty(tsconfig, 'contentMappers', [TSRX_CONTENT_MAPPER])
+					: { text: tsconfig };
+				if (!edited) throw new CliError('Could not configure tsconfig.json safely.');
+				writeFileSync(at('tsconfig.json'), edited.text);
+			},
 		});
 	} else {
 		const file = project.tsconfig.path;
@@ -141,6 +232,10 @@ function plan(project, mode, integration) {
 		/** @type {[string, unknown][]} */
 		const needed = [];
 		if (options.jsxImportSource !== 'octane') needed.push(['jsxImportSource', 'octane']);
+		// TypeScript reports TS2876 for every relative `.tsrx` import it is asked
+		// to rewrite. The bundler emits this app, so turning it off loses nothing.
+		if (options.rewriteRelativeImportExtensions === true)
+			needed.push(['rewriteRelativeImportExtensions', false]);
 		if (!Array.isArray(options.plugins))
 			needed.push(['plugins', [{ name: '@tsrx/typescript-plugin' }]]);
 		else if (
@@ -163,6 +258,37 @@ function plan(project, mode, integration) {
 					writeFileSync(file, text);
 				},
 			});
+		}
+
+		if (nativeTypeScript) {
+			const mappers = project.tsconfig.config.contentMappers;
+			const configured =
+				Array.isArray(mappers) &&
+				mappers.some(
+					(/** @type {any} */ mapper) =>
+						mapper?.package === TSRX_CONTENT_MAPPER.package &&
+						mapper.extensions?.includes('.tsrx') &&
+						mapper.options?.compiler === TSRX_CONTENT_MAPPER.options.compiler,
+				);
+			if (
+				!configured &&
+				(mappers === undefined || (Array.isArray(mappers) && mappers.length === 0))
+			) {
+				changes.push({
+					file: path.relative(root, file),
+					summary: 'add the TypeScript 7.1 .tsrx content mapper',
+					apply() {
+						const source = readFileSync(file, 'utf8');
+						const edited = setRootProperty(source, 'contentMappers', [TSRX_CONTENT_MAPPER]);
+						if (!edited) throw new CliError(`Could not edit ${path.basename(file)} safely.`);
+						writeFileSync(file, edited.text);
+					},
+				});
+			} else if (!configured) {
+				manual.push(
+					`In ${path.relative(root, file)}, add { "package": "@tsrx/content-mapper", "extensions": [".tsrx"], "options": { "compiler": "octane/compiler/volar" } } to the top-level contentMappers array.`,
+				);
+			}
 		}
 	}
 
@@ -191,19 +317,45 @@ function plan(project, mode, integration) {
 	}
 
 	const bundlerConfigPath = project.bundlerConfigPath ?? at('vite.config.ts');
+	const bundlerConfig = project.bundlerConfigPath ? readFileSync(bundlerConfigPath, 'utf8') : '';
+	const configFile = path.relative(root, bundlerConfigPath);
 	if (!project.bundlerConfigPath) {
 		changes.push({
 			file: 'vite.config.ts',
 			summary: `create, registering ${integration.specifier}`,
 			apply: writeFile(bundlerConfigPath, viteConfig(mode)),
 		});
-	} else if (!readFileSync(bundlerConfigPath, 'utf8').includes(integration.specifier)) {
+	} else if (!bundlerConfig.includes(integration.specifier)) {
 		// Rewriting an arbitrary bundler config is guesswork; state the exact
 		// edit instead of attempting it. The specifier is the one for THIS
 		// project's bundler, not the Vite plugin init would otherwise scaffold.
+		// React's plugin compiles the same JSX for React, so it has to go.
+		const react = /import\s+(\w+)\s+from\s+['"](@vitejs\/plugin-react(?:-swc|-oxc)?)['"]/.exec(
+			bundlerConfig,
+		);
 		manual.push(
-			`In ${path.relative(root, bundlerConfigPath)}, add: import { octane } from '${integration.specifier}';`,
-			'then include octane() in the plugins array.',
+			`In ${configFile}, add: import { octane } from '${integration.specifier}';`,
+			react
+				? `then replace ${react[1]}() from ${react[2]} with octane() in the plugins array.`
+				: 'then include octane() in the plugins array.',
+		);
+	}
+	// The data worker is built from the data client only once the plugin is told where it is.
+	if (mode === 'data' && project.bundlerConfigPath && !bundlerConfig.includes('dataClient')) {
+		manual.push(
+			`In ${configFile}, pass dataClient: "src/data.client.ts" to octane(): the build makes the data worker from it.`,
+		);
+	}
+	// TanStack's generator lists only .ts/.tsx/.js/.jsx route files, so the
+	// route tree it writes would drop every .tsrx route. Start's own generator
+	// reads .tsrx; a plain app keeps the tree it has.
+	if (
+		project.tsrxFiles.length > 0 &&
+		/@tanstack\/router-(?:vite-)?plugin/.test(bundlerConfig) &&
+		!bundlerConfig.includes('enableRouteGeneration')
+	) {
+		manual.push(
+			`In ${configFile}, pass enableRouteGeneration: false to the TanStack Router plugin: it finds no .tsrx route, so it would regenerate the route tree without them. Update routeTree.gen.ts by hand, or move to @octanejs/tanstack-start, whose generator reads .tsrx.`,
 		);
 	}
 
@@ -215,18 +367,21 @@ function plan(project, mode, integration) {
 	// it is the low-level integration where the app owns its own shell.
 	const scaffoldsVite = project.bundler === null || project.bundler === 'vite';
 
-	if (mode === 'fullstack' && !scaffoldsVite) {
+	if (isFullstack(mode) && !scaffoldsVite) {
 		manual.push(
 			`Add an octane.config.ts for ${project.bundler}: see https://octanejs.dev/docs/build-tools`,
 		);
 	}
 
 	if (scaffoldsVite) {
-		if (mode === 'fullstack' && !project.octaneConfigPath) {
+		if (isFullstack(mode) && !project.octaneConfigPath) {
 			changes.push({
 				file: 'octane.config.ts',
-				summary: 'create, with routes for /, /counter, and GET /api/health',
-				apply: writeFile(at('octane.config.ts'), octaneConfig),
+				summary:
+					mode === 'data'
+						? 'create, with routes for /, /counter, /books (and its form posts), and GET /api/health, inside src/store.ts’s data store'
+						: 'create, with routes for /, /counter, and GET /api/health',
+				apply: writeFile(at('octane.config.ts'), octaneConfig(mode)),
 			});
 		}
 
@@ -245,8 +400,9 @@ function plan(project, mode, integration) {
 		if (writesShell) {
 			changes.push({
 				file: 'index.html',
-				summary:
-					mode === 'fullstack' ? 'create, carrying the SSR markers' : 'create, loading src/main.ts',
+				summary: isFullstack(mode)
+					? 'create, carrying the SSR markers'
+					: 'create, loading src/main.ts',
 				apply: writeFile(at('index.html'), indexHtml(mode)),
 			});
 			if (writesClientEntry) {
@@ -256,7 +412,7 @@ function plan(project, mode, integration) {
 					apply: writeFile(at('src/main.ts'), clientEntry),
 				});
 			}
-		} else if (mode === 'fullstack') {
+		} else if (isFullstack(mode)) {
 			// Their index.html is theirs to edit, and splicing markers into
 			// arbitrary HTML is the same guesswork as rewriting a bundler config.
 			const html = readFileSync(at('index.html'), 'utf8');
@@ -274,18 +430,21 @@ function plan(project, mode, integration) {
 		// behind them were never declared. A missing entry in someone's own config
 		// is a real problem, but it is `octane doctor`'s to report, not this
 		// command's to paper over with a page they did not ask for.
-		const scaffoldsRoutes = mode === 'fullstack' && !project.octaneConfigPath;
+		const scaffoldsRoutes = isFullstack(mode) && !project.octaneConfigPath;
 		// spa needs the component only alongside the entry that imports it, so a
 		// project with its own page does not collect an orphan component. That is
 		// the entry this run writes, not the shell: keeping someone's src/main.ts
 		// means keeping whatever it imports, which is not this file.
 		const writesApp = (scaffoldsRoutes || writesClientEntry) && !existsSync(at('src/App.tsrx'));
 		const writesCounter = scaffoldsRoutes && !existsSync(at('src/Counter.tsrx'));
+		const writesBooks = scaffoldsRoutes && mode === 'data' && !existsSync(at('src/Books.tsrx'));
 		// Both fullstack pages import the layout, so it follows whichever of them
 		// this run writes: writing one of those pages without it would scaffold an
 		// app whose own import does not resolve.
 		const writesLayout =
-			mode === 'fullstack' && (writesApp || writesCounter) && !existsSync(at('src/Layout.tsrx'));
+			isFullstack(mode) &&
+			(writesApp || writesCounter || writesBooks) &&
+			!existsSync(at('src/Layout.tsrx'));
 
 		// The components this run scaffolds, in the order the app reads: the entry,
 		// the frame it renders through, then the second page. Collected as a list
@@ -297,18 +456,17 @@ function plan(project, mode, integration) {
 		if (writesApp) {
 			pages.push({
 				file: 'src/App.tsrx',
-				summary:
-					mode === 'fullstack'
-						? 'create the route entry referenced by octane.config.ts'
-						: 'create the entry component',
+				summary: isFullstack(mode)
+					? 'create the route entry referenced by octane.config.ts'
+					: 'create the entry component',
 				body: appComponent(mode),
 			});
 		}
 		if (writesLayout) {
 			pages.push({
 				file: 'src/Layout.tsrx',
-				summary: 'create the frame both pages share',
-				body: layoutComponent,
+				summary: 'create the frame the pages share',
+				body: layoutComponent(mode),
 			});
 		}
 		if (writesCounter) {
@@ -316,6 +474,13 @@ function plan(project, mode, integration) {
 				file: 'src/Counter.tsrx',
 				summary: 'create the route entry for /counter',
 				body: counterComponent,
+			});
+		}
+		if (writesBooks) {
+			pages.push({
+				file: 'src/Books.tsrx',
+				summary: 'create the route entry for /books, reading and adding books',
+				body: booksComponent,
 			});
 		}
 		for (const page of pages) {
@@ -328,6 +493,25 @@ function plan(project, mode, integration) {
 
 		// Not a page: it renders nothing and reads no tokens, so it is deliberately
 		// outside the list above.
+		// The config's data module and what it imports: the contracts, their handler, and
+		// the data client the build makes the data worker from. They follow the config
+		// that names `/src/store.ts`, not the page, since every route renders inside it.
+		if (scaffoldsRoutes && mode === 'data') {
+			for (const [file, body, summary] of [
+				['src/books.data.ts', booksContracts, 'create the reading list’s contracts'],
+				['src/server/data.ts', booksHandler, 'create the handler that serves them'],
+				['src/data.tsrx', dataModule, 'create the module server function the store calls'],
+				[
+					'src/data.client.ts',
+					dataClientModule,
+					'create the data client the data worker is built from',
+				],
+				['src/store.ts', dataStore, 'create the data module every route renders inside'],
+			]) {
+				if (!existsSync(at(file)))
+					changes.push({ file, summary, apply: writeFile(at(file), body) });
+			}
+		}
 		if (scaffoldsRoutes && !existsSync(at('src/server/health.ts'))) {
 			changes.push({
 				file: 'src/server/health.ts',
@@ -362,7 +546,17 @@ function plan(project, mode, integration) {
 
 	const scripts = project.manifest.scripts ?? {};
 	const applicable = scaffoldsVite ? { ...VITE_SCRIPTS, ...SCRIPTS } : SCRIPTS;
-	const missing = Object.entries(applicable).filter(([name]) => !scripts[name]);
+	const tasks = vitePlusTasks(bundlerConfig);
+	/** @type {[string, string][]} */
+	const missing = [];
+	for (const [name, command] of Object.entries(applicable)) {
+		if (scripts[name]) continue;
+		if (new RegExp(`(?:^|[{,\\s])["']?${name}["']?\\s*:`).test(tasks)) {
+			manual.push(
+				`In ${configFile}, Vite+ runs the ${name} task in place of a package.json script, so init adds none: make that task run \`${command}\`.`,
+			);
+		} else missing.push([name, command]);
+	}
 	if (missing.length > 0) {
 		changes.push({
 			file: 'package.json',
@@ -389,8 +583,8 @@ function plan(project, mode, integration) {
  *
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {import('../../kernel/project.js').Project} project
- * @param {{ title: string, mode?: string, modeFlag?: string, install?: boolean,
- *   packageManager?: string }} options
+ * @param {{ title: string, mode?: string, modeFlag?: string, typescript?: string,
+ *   install?: boolean, packageManager?: string }} options
  * @returns {Promise<{ exitCode?: number, json: Record<string, unknown> }>}
  */
 export async function applyInit(ctx, project, options) {
@@ -420,15 +614,57 @@ export async function applyInit(ctx, project, options) {
 					packageManager: /** @type {typeof project.packageManager} */ (options.packageManager),
 				};
 
-	const integration = integrationFor(project.bundler, mode);
-	const { changes, manual } = plan(project, mode, integration);
 	const declared = project.declaredDependencies;
+	const installedPeerRange = toolchainTypescriptRange(project.root);
+	const defaultTypescriptRange = classicTypescriptRange(installedPeerRange);
+	const typescriptChoice =
+		options.typescript ??
+		(declared.typescript
+			? undefined
+			: ctx.ui.canPrompt
+				? await ctx.ui.select({
+						message: 'Which TypeScript line do you want?',
+						flag: '--typescript',
+						initial: defaultTypescriptRange,
+						options: [
+							{
+								value: defaultTypescriptRange,
+								label: 'TypeScript 5.9 or 6 (stable)',
+								hint: 'The classic compiler used by tsrx-tsc',
+							},
+							{
+								value: 'next',
+								label: 'TypeScript 7.1 nightly',
+								hint: 'Uses the native compiler and .tsrx content mapper',
+							},
+						],
+					})
+				: defaultTypescriptRange);
+	if (typescriptChoice !== undefined) {
+		validateTypescriptSpecifier(typescriptChoice, installedPeerRange);
+	}
+	const installedTypescript = readInstalled(project.root, 'typescript');
+	// A declared range can include 7.1 even while the installed compiler is 5.9 or 6.
+	const nativeTypeScript = needsContentMapper(typescriptChoice ?? installedTypescript?.version);
+	const needsTypeScript = typescriptChoice !== undefined || !declared.typescript;
+	const integration = integrationFor(project.bundler, mode);
+	const { changes, manual } = plan(project, mode, integration, nativeTypeScript);
 	const dependencies = integration.dependencies.filter((name) => !declared[name]);
 	const devDependencies = integration.devDependencies.filter((name) => !declared[name]);
+	if (nativeTypeScript && !declared['@tsrx/content-mapper']) {
+		devDependencies.push('@tsrx/content-mapper');
+	}
+	const needsParser = !declared['@tsrx/oxc'];
 
 	ctx.ui.intro(options.title);
 
-	if (changes.length === 0 && dependencies.length === 0 && devDependencies.length === 0) {
+	if (
+		changes.length === 0 &&
+		dependencies.length === 0 &&
+		devDependencies.length === 0 &&
+		!needsParser &&
+		!needsTypeScript
+	) {
 		ctx.ui.outro('Already set up. Run `octane doctor` to confirm.');
 		return { json: { ok: true, mode, changes: [], installed: [] } };
 	}
@@ -439,10 +675,16 @@ export async function applyInit(ctx, project, options) {
 			? changes.map((c) => `${c.file}  ${ctx.ui.colors.dim(c.summary)}`)
 			: ['nothing'],
 	);
-	if (dependencies.length + devDependencies.length > 0) {
+	if (dependencies.length + devDependencies.length > 0 || needsParser || needsTypeScript) {
 		ctx.ui.note('Will install', [
 			...dependencies,
 			...devDependencies.map((name) => `${name} (dev)`),
+			...(needsTypeScript
+				? [
+						`typescript@${typescriptChoice ?? toolchainTypescriptRange(project.root) ?? 'peer range'} (dev)`,
+					]
+				: []),
+			...(needsParser ? ['@tsrx/oxc (dev)'] : []),
 		]);
 	}
 
@@ -463,7 +705,10 @@ export async function applyInit(ctx, project, options) {
 	const warn = (/** @type {string[]} */ lines) => {
 		for (const line of lines) if (!manual.includes(line)) manual.push(line);
 	};
-	if (options.install !== false && dependencies.length + devDependencies.length > 0) {
+	if (
+		options.install !== false &&
+		(dependencies.length + devDependencies.length > 0 || needsParser || needsTypeScript)
+	) {
 		const spinner = ctx.ui.spinner(`Installing with ${installing.packageManager ?? 'npm'}`);
 		try {
 			for (const [names, dev] of [
@@ -479,21 +724,52 @@ export async function applyInit(ctx, project, options) {
 				installed.push(.../** @type {string[]} */ (names));
 			}
 
-			// Now that the plugin is on disk it can say which TypeScript it runs
-			// under. A package manager that installs required peers has already
-			// put one there and this pins the same range explicitly; one that does
-			// not, like yarn, would otherwise leave `typecheck` unable to start.
-			if (!declared.typescript) {
+			if (needsParser) {
+				const octane = readInstalled(project.root, 'octane');
+				const range =
+					octane?.manifest.peerDependencies?.['@tsrx/oxc'] ??
+					octane?.manifest.dependencies?.['@tsrx/oxc'];
+				if (typeof range !== 'string' || range === '' || range.startsWith('catalog:')) {
+					manual.push('Install @tsrx/oxc at the range declared by octane.');
+				} else {
+					const ran = await installPackages(ctx, installing, [`@tsrx/oxc@${range}`], {
+						dev: true,
+						allowBuilds: PNPM_ALLOWED_BUILDS,
+					});
+					warn(ran.warnings);
+					installed.push('@tsrx/oxc');
+				}
+			}
+
+			// The plugin owns the supported range. Its full peer range includes a
+			// TypeScript 7.1 nightly, so the unattended default stays on stable 5.9/6.
+			if (needsTypeScript) {
 				const range = toolchainTypescriptRange(project.root);
 				if (range === null) {
-					manual.push('Install typescript, at the range @tsrx/typescript-plugin declares.');
+					manual.push(
+						`Install typescript@${typescriptChoice ?? 'the classic supported range'} after @tsrx/typescript-plugin is installed.`,
+					);
 				} else {
-					const ran = await installPackages(ctx, installing, [`typescript@${range}`], {
+					const specifier =
+						options.typescript === undefined && typescriptChoice === defaultTypescriptRange
+							? classicTypescriptRange(range)
+							: (typescriptChoice ?? classicTypescriptRange(range));
+					validateTypescriptSpecifier(specifier, range);
+					const ran = await installPackages(ctx, installing, [`typescript@${specifier}`], {
 						dev: true,
 						allowBuilds: PNPM_ALLOWED_BUILDS,
 					});
 					warn(ran.warnings);
 					installed.push('typescript');
+					const resolved = readInstalled(project.root, 'typescript');
+					if (resolved && !semver.satisfies(resolved.version, range, { includePrerelease: true })) {
+						throw new CliError(
+							`Installed TypeScript ${resolved.version} is outside @tsrx/typescript-plugin's peer range "${range}".`,
+							{
+								hint: 'Choose a compatible --typescript version or range and run octane init again.',
+							},
+						);
+					}
 				}
 			}
 		} catch (error) {
@@ -501,14 +777,19 @@ export async function applyInit(ctx, project, options) {
 			throw error;
 		}
 		spinner.stop(`Installed ${installed.length} package(s)`);
-	} else if (dependencies.length + devDependencies.length > 0) {
+	} else if (dependencies.length + devDependencies.length > 0 || needsParser || needsTypeScript) {
 		// The range lives in the plugin, which is not installed yet, so it cannot
 		// be quoted here. Naming the package without one would send people to the
 		// newest major, which `tsrx-tsc` cannot start under.
-		manual.push(
-			`Install: ${[...dependencies, ...devDependencies].join(' ')}`,
-			'then typescript, at the range @tsrx/typescript-plugin declares as its peer.',
-		);
+		if (dependencies.length + devDependencies.length > 0) {
+			manual.push(`Install: ${[...dependencies, ...devDependencies].join(' ')}`);
+		}
+		if (needsTypeScript) {
+			manual.push(
+				`Then install typescript@${typescriptChoice ?? CLASSIC_TYPESCRIPT_RANGE} as a dev dependency, after checking @tsrx/typescript-plugin's peer range.`,
+			);
+		}
+		if (needsParser) manual.push('Install @tsrx/oxc at the range declared by octane.');
 	}
 
 	if (manual.length > 0) ctx.ui.note('Do this by hand', manual);
@@ -527,7 +808,8 @@ export default defineCommand({
 			type: 'string',
 			choices: Object.keys(MODES),
 			placeholder: '<mode>',
-			description: 'spa for a client-only app, fullstack for routing and SSR.',
+			description:
+				'spa for a client-only app, fullstack for routing and SSR, data for fullstack with octane/data.',
 		},
 		install: {
 			type: 'boolean',
@@ -539,6 +821,12 @@ export default defineCommand({
 			choices: PACKAGE_MANAGERS,
 			placeholder: '<name>',
 			description: 'Install with this one instead of the project’s own.',
+		},
+		typescript: {
+			type: 'string',
+			placeholder: '<version-or-range>',
+			description:
+				'Choose a supported TypeScript version or range; use "next" for the 7.1 nightly.',
 		},
 		force: { type: 'boolean', description: 'Proceed even with uncommitted changes.' },
 	},
@@ -553,6 +841,7 @@ export default defineCommand({
 		return applyInit(ctx, ctx.project(), {
 			title: 'octane init',
 			mode: input.flags.mode,
+			typescript: input.flags.typescript,
 			install: input.flags.install,
 			packageManager: input.flags['package-manager'],
 		});

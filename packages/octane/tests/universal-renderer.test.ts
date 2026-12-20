@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { compile } from '../src/compiler/compile.js';
 import { lowerUniversalRendererRegionAst } from '../src/compiler/compile-universal.js';
 import { normalizeRendererConfig } from '../src/compiler/renderers.js';
+import * as NativeUniversalRuntime from '../src/universal-native.js';
 import * as UniversalRuntime from '../src/universal.js';
 import { act } from '../src/index.js';
 import {
@@ -33,6 +34,8 @@ import {
 import { mount } from './_helpers.js';
 import { UniversalBoundaryFixture, UniversalTheme } from './_fixtures/universal-boundary.tsrx';
 import { CompiledUniversalScene } from './_fixtures/compiled-universal.object.tsrx';
+import { UniversalPropScene } from './_fixtures/universal-jsx-prop.object.tsrx';
+import { ModuleJsxScene } from './_fixtures/universal-module-jsx.object.tsrx';
 import { inspectProfileOutput } from './_profile-output.js';
 
 const renderer = {
@@ -123,6 +126,40 @@ function lowerUniversalRendererRegion(
 	return { ...lowered, prelude, expression };
 }
 
+function lowerUniversalRendererAuthoredRanges(
+	authoredSource: string,
+	validationRanges: ReadonlyArray<{ start: unknown; end: unknown }>,
+	validationExclusions: ReadonlyArray<{ start: unknown; end: unknown }> = [],
+	authoredAst: any = parseModule(authoredSource, '/src/ValidationRanges.native.tsx'),
+) {
+	const wrapped = parseModule('const __region = <view />;', '/src/ValidationRanges.native.tsx');
+	const regionExpression = wrapped.body[0]?.declarations?.[0]?.init;
+	if (!regionExpression) throw new Error('test validation region did not parse');
+	const lowered = lowerUniversalRendererRegionAst(
+		regionExpression,
+		'/src/ValidationRanges.native.tsx',
+		'dom',
+		validationRenderer,
+		0,
+		{
+			authoredAst,
+			authoredSource,
+			hmr: false,
+			validationExclusions,
+			validationRanges,
+		},
+	);
+	const code = esrapPrint(
+		{
+			type: 'Program',
+			sourceType: 'module',
+			body: [...lowered.statements, b.stmt(lowered.expression)],
+		},
+		esrapTsx(),
+	).code;
+	return { ...lowered, code };
+}
+
 const itemPlan = universalPlan('object', {
 	kind: 'range',
 	children: [
@@ -173,6 +210,7 @@ type HmrAccept = (module: HmrModule | undefined) => void;
 interface HmrContext {
 	data: Record<string, unknown> | undefined;
 	dispose(callback: HmrDispose): void;
+	prune?(callback: HmrDispose): void;
 	accept(callback?: HmrAccept): void;
 	invalidate(): void;
 }
@@ -300,6 +338,259 @@ function comparableCompiledAst(node: any): unknown {
 			.map(([key, value]) => [key, comparableCompiledAst(value)]),
 	);
 }
+
+describe('universal scoped styles', () => {
+	it.each(['vite', 'webpack'] as const)(
+		'cleans sibling renderer regions with %s disposal',
+		(hmr) => {
+			const owned = new Map<string, readonly UniversalRuntime.UniversalStyleSheet[]>();
+			const registerUniversalStyles = UniversalRuntime.createUniversalStyleRegistry(
+				(id, sheets) => {
+					if (sheets.length) owned.set(id, sheets);
+					else owned.delete(id);
+				},
+			);
+			const lowered = [0, 1].map((index) => {
+				const child = `function Child${index}() @{ const theme = <style>.row { color: red }</style>; <view class={theme.row} /> }`;
+				return lowerUniversalRendererRegion(
+					`<Child${index} />`,
+					'/src/Regions.tsrx',
+					'dom',
+					{ ...renderer, capabilities: ['scoped-styles'] },
+					index,
+					'children',
+					{ hmr, authoredSource: child, components: [{ code: child }] },
+				);
+			});
+			let disposals: HmrDispose[] = [];
+			let prune: HmrDispose = () => {};
+			const data = {};
+			const hot: HmrContext = {
+				data,
+				dispose(fn) {
+					if (hmr === 'vite') disposals = [fn];
+					else disposals.push(fn);
+				},
+				prune(fn) {
+					prune = fn;
+				},
+				accept() {},
+				invalidate() {},
+			};
+			evaluateUniversalHmrModule(lowered.map((region) => region.prelude).join('\n'), hot, {
+				'octane/universal': { ...UniversalRuntime, registerUniversalStyles },
+			});
+			expect(owned.size).toBe(2);
+			expect([...owned.values()].flat().every((sheet) => sheet.css.includes('red'))).toBe(true);
+			if (hmr === 'vite') {
+				prune(data);
+				expect(owned.size).toBe(0);
+			}
+			for (const dispose of disposals) dispose(data);
+			expect(owned.size).toBe(0);
+		},
+	);
+
+	it.each(['vite', 'webpack'] as const)('cleans CSS after failed %s evaluation', (hmr) => {
+		const owned = new Map<string, readonly UniversalRuntime.UniversalStyleSheet[]>();
+		let failHost = true;
+		const registerUniversalStyles = UniversalRuntime.createUniversalStyleRegistry((id, sheets) => {
+			if (failHost) throw new Error('host registration failed');
+			if (sheets.length) owned.set(id, sheets);
+			else owned.delete(id);
+		});
+		let disposals: HmrDispose[] = [];
+		const data = {};
+		const hot: HmrContext = {
+			data,
+			dispose(fn) {
+				disposals.push(fn);
+			},
+			accept() {},
+			invalidate() {},
+		};
+		const code = compile(
+			`export const theme = <style>view { color: red }</style>;
+			throw new Error('authored evaluation failed');`,
+			'/src/Failed.object.tsrx',
+			{
+				renderer: { ...renderer, capabilities: ['scoped-styles'] },
+				hmr,
+			},
+		).code;
+		const evaluate = () =>
+			evaluateUniversalHmrModule(code, hot, {
+				'octane/universal': { ...UniversalRuntime, registerUniversalStyles },
+			});
+		expect(evaluate).toThrow('host registration failed');
+		for (const dispose of disposals) dispose(data);
+		expect(owned.size).toBe(0);
+		disposals = [];
+		failHost = false;
+		expect(evaluate).toThrow('authored evaluation failed');
+		expect(owned.size).toBe(1);
+		for (const dispose of disposals) dispose(data);
+		expect(owned.size).toBe(0);
+	});
+
+	it('applies imported themes with CSS owned by their declaring module', () => {
+		const owned = new Map<string, readonly UniversalRuntime.UniversalStyleSheet[]>();
+		const registerUniversalStyles = UniversalRuntime.createUniversalStyleRegistry((id, sheets) => {
+			owned.set(id, sheets);
+		});
+		const modules: Record<string, unknown> = {
+			'octane/universal': { ...UniversalRuntime, registerUniversalStyles },
+		};
+		const hot = { data: {}, dispose() {}, accept() {}, invalidate() {} };
+		const options = { renderer: { ...renderer, capabilities: ['scoped-styles'] }, hmr: false };
+		const theme = evaluateUniversalHmrModule(
+			compile(
+				'export const theme = <style>.row { color: purple }</style>;',
+				'/src/theme.object.tsrx',
+				options,
+			).code,
+			hot,
+			modules,
+		);
+		modules['./theme.object.tsrx'] = theme;
+		const module = evaluateUniversalHmrModule(
+			compile(
+				`import { theme } from './theme.object.tsrx';
+			export function Scene() @{ <><style apply={theme}/><view class="row" /></> }`,
+				'/src/Imported.object.tsrx',
+				options,
+			).code,
+			hot,
+			modules,
+		);
+		const container = createObjectContainer('object');
+		const root = createUniversalRoot(container, createObjectDriver('object'));
+		root.render(module.Scene, {});
+		expect(container.children[0].props.class).toContain(theme.theme.$class);
+		expect([...owned.keys()]).toEqual(['/src/theme.object.tsrx']);
+		root.unmount();
+	});
+	it('preserves theme maps, apply chains, nested scope boundaries, and lexical CSS order', () => {
+		let sheets: readonly UniversalRuntime.UniversalStyleSheet[] = [];
+		const registerUniversalStyles = UniversalRuntime.createUniversalStyleRegistry((_id, next) => {
+			sheets = next;
+		});
+		const source = `
+			export const theme = <style>.unused { color: purple }</style>;
+			export const bundle = <style apply={theme} />;
+			export function Scene() @{
+				<view id="container"><style apply={bundle}>view { color: red }</style>
+					<view id="sibling" class={theme.unused} />
+					<view id="nested"><style>view { color: green }</style><view id="leaf" /></view>
+				</view>
+			}`;
+		const module = evaluateUniversalHmrModule(
+			compile(source, '/src/Themes.object.tsrx', {
+				renderer: { ...renderer, capabilities: ['scoped-styles'] },
+				hmr: false,
+			}).code,
+			{ data: {}, dispose() {}, accept() {}, invalidate() {} },
+			{
+				'octane/universal': { ...UniversalRuntime, registerUniversalStyles },
+			},
+		);
+		expect(sheets.map((sheet) => sheet.css)).toEqual([
+			expect.stringContaining('purple'),
+			expect.stringContaining('red'),
+			expect.stringContaining('green'),
+		]);
+		expect(module.bundle.$class).toBe(module.theme.$class);
+		const container = createObjectContainer('object');
+		const root = createUniversalRoot(container, createObjectDriver('object'));
+		root.render(module.Scene, {});
+		const outer = container.children[0];
+		expect(outer.props.class).toBeUndefined();
+		expect(outer.children[0].props.class).toContain(module.theme.$class);
+		expect(outer.children[0].props.class).toContain(module.theme.unused);
+		expect(outer.children[0].props.class).toContain(sheets[1].id);
+		expect(outer.children[1].props.class).not.toContain(sheets[2].id);
+		expect(outer.children[1].children[0].props.class).toContain(`${sheets[1].id} ${sheets[2].id}`);
+		root.unmount();
+	});
+	it.each([false, 'vite', 'webpack'] as const)(
+		'registers module CSS and cleans up HMR (%s)',
+		(hmr) => {
+			const owned = new Map<string, readonly { id: string; css: string }[]>();
+			const registerUniversalStyles = UniversalRuntime.createUniversalStyleRegistry(
+				(id, sheets) => {
+					if (sheets.length) owned.set(id, sheets);
+					else owned.delete(id);
+				},
+			);
+			let disposals: ((data: Record<string, unknown>) => void)[] = [];
+			const data = {};
+			const hot = {
+				data,
+				dispose(fn: (data: Record<string, unknown>) => void) {
+					if (hmr === 'webpack') disposals.push(fn);
+					else disposals = [fn];
+				},
+				accept() {},
+				invalidate() {},
+			};
+			const evaluate = (style: string | null, prefix = '', additionalBlock = '') =>
+				evaluateUniversalHmrModule(
+					compile(
+						`${prefix}
+			export function Scene({ active }) @{
+				<>${style === null ? '' : `<style>${style}</style>`}${additionalBlock}<view className={['row', active && 'active']} /></>
+			}`,
+						'/src/Scoped.object.tsrx',
+						{
+							renderer: { ...renderer, capabilities: ['scoped-styles', 'class-name-alias'] },
+							hmr,
+						},
+					).code,
+					hot,
+					{ 'octane/universal': { ...UniversalRuntime, registerUniversalStyles } },
+				);
+			const module = evaluate(
+				'.row { color: red } absent { color: blue }',
+				'',
+				'<style>.active { opacity: 0.5 }</style>',
+			);
+			expect([...owned.values()][0][0].css).toContain('opacity');
+			const sheets = [...owned.values()][0];
+			expect(sheets).toHaveLength(1);
+			expect(sheets[0].css).toContain('red');
+			expect(sheets[0].css).toContain('(unused)');
+			const container = createObjectContainer('object');
+			const root = createUniversalRoot(container, createObjectDriver('object'));
+			root.render(module.Scene, { active: true });
+			expect(container.children[0].props.class).toContain(sheets[0].id);
+			expect(container.children[0].props.class).toContain('row active');
+			root.render(module.Scene, { active: false });
+			expect([...owned.values()][0]).toBe(sheets);
+			const secondRoot = createUniversalRoot(
+				createObjectContainer('object'),
+				createObjectDriver('object'),
+			);
+			secondRoot.render(module.Scene, { active: true });
+			expect([...owned.values()][0]).toBe(sheets);
+			secondRoot.unmount();
+			root.unmount();
+			expect(owned.size).toBe(1);
+			if (hmr) {
+				for (const dispose of disposals) dispose(data);
+				expect(owned.size).toBe(0);
+				disposals = [];
+				evaluate('.row { color: green }', '// move scope\n');
+				expect([...owned.values()][0][0].id).not.toBe(sheets[0].id);
+				expect([...owned.values()][0][0].css).toContain('green');
+				expect([...owned.values()][0][0].css).not.toContain('opacity');
+				for (const dispose of disposals) dispose(data);
+				disposals = [];
+				evaluate(null);
+				expect(owned.size).toBe(0);
+			}
+		},
+	);
+});
 
 describe('universal compiler target', () => {
 	it('leaves the DOM compiler byte-identical when renderer selection stays DOM', () => {
@@ -612,7 +903,7 @@ export const capturedDeclarationValue = setupCapturedDeclaration();`;
 		});
 		const executable = result.code
 			.replace(
-				/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/,
+				/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/,
 				(_statement, specifiers: string) =>
 					`const { ${specifiers.replace(/\s+as\s+/g, ': ')} } = runtime;`,
 			)
@@ -878,7 +1169,7 @@ function onTap(value) {
 		);
 		const executable = lowered.prelude
 			.replace(
-				/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/,
+				/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/,
 				(_statement, specifiers: string) =>
 					`const { ${specifiers.replace(/\s+as\s+/g, ': ')} } = runtime;`,
 			)
@@ -1691,6 +1982,34 @@ export function Scene() @{
 			}),
 		).toThrow(/forbids unbound global "document".*Default\.native\.tsrx:1:30/);
 
+		// Inside an enum, a member's name is in scope for the later initializers.
+		const enumMember = `enum Target {
+  document = 1,
+  next = document + 1,
+}
+export function Scene() @{
+  <view id={String(Target.next) as string} />
+}`;
+		expect(() =>
+			compile(enumMember, '/src/EnumMember.native.tsrx', {
+				hmr: false,
+				renderer: validationRenderer,
+			}),
+		).not.toThrow();
+		const enumGlobal = `enum Target {
+  first = 1,
+  next = document.title.length,
+}
+export function Scene() @{
+  <view id={String(Target.next) as string} />
+}`;
+		expect(() =>
+			compile(enumGlobal, '/src/EnumGlobal.native.tsrx', {
+				hmr: false,
+				renderer: validationRenderer,
+			}),
+		).toThrow(/forbids unbound global "document".*EnumGlobal\.native\.tsrx:3:9/);
+
 		expect(() =>
 			compile(`import value = window.module;`, '/src/Qualified.native.ts', {
 				hmr: false,
@@ -1858,6 +2177,99 @@ export function Scene() @{ <view><Frame content={<>Allowed</>} /></view> }
 		expect(Object.isFrozen(lowered.metadata.universalRuntime)).toBe(true);
 	});
 
+	it('preserves exact authored validation range containment', () => {
+		const authoredSource = 'const selected = <view onClick={() => undefined} />;';
+		const authoredAst = parseModule(authoredSource, '/src/ValidationRanges.native.tsx');
+		const statement: any = authoredAst.body[0];
+		const attribute = statement.declarations[0].init.openingElement.attributes[0];
+		const selectedAttribute = { start: attribute.start, end: attribute.end };
+		const selectedElement = {
+			start: statement.declarations[0].init.start,
+			end: statement.declarations[0].init.end,
+		};
+		const expected =
+			'Octane universal compiler: renderer "object" does not allow static attribute "onClick" on <view>. at /src/ValidationRanges.native.tsx:1:23';
+		const validate =
+			(
+				ranges: ReadonlyArray<{ start: unknown; end: unknown }>,
+				exclusions: ReadonlyArray<{ start: unknown; end: unknown }> = [],
+				ast: any = authoredAst,
+			) =>
+			() =>
+				lowerUniversalRendererAuthoredRanges(authoredSource, ranges, exclusions, ast);
+
+		for (const ranges of [
+			[selectedAttribute, selectedElement],
+			[selectedElement, selectedAttribute],
+		]) {
+			expect(validate(ranges)).toThrow(expected);
+		}
+
+		expect(validate([selectedElement], [selectedAttribute])).not.toThrow();
+
+		const split = attribute.start + Math.floor((attribute.end - attribute.start) / 2);
+		expect(
+			validate([
+				{ start: attribute.start, end: split },
+				{ start: split, end: attribute.end },
+			]),
+		).not.toThrow();
+
+		expect(
+			validate([
+				selectedAttribute,
+				{ start: attribute.start, end: attribute.start },
+				selectedAttribute,
+			]),
+		).toThrow(expected);
+		expect(validate([{ start: attribute.start, end: attribute.start }])).not.toThrow();
+
+		expect(
+			validate([
+				{ start: '0', end: authoredSource.length },
+				{ start: attribute.end, end: attribute.start },
+				{ start: Number.NaN, end: Number.NaN },
+			]),
+		).not.toThrow();
+
+		const locationlessAst: any = structuredClone(authoredAst);
+		const locationlessAttribute =
+			locationlessAst.body[0].declarations[0].init.openingElement.attributes[0];
+		delete locationlessAttribute.start;
+		delete locationlessAttribute.end;
+		delete locationlessAttribute.loc;
+		expect(validate([{ start: 0, end: authoredSource.length }], [], locationlessAst)).not.toThrow();
+
+		const importSource = "import runtime from 'browser-only';";
+		const importAst = parseModule(importSource, '/src/ValidationRanges.native.tsx');
+		const sourceLiteral: any = importAst.body[0]?.source;
+		expect(() =>
+			lowerUniversalRendererAuthoredRanges(
+				importSource,
+				[{ start: sourceLiteral.start, end: sourceLiteral.end }],
+				[],
+				importAst,
+			),
+		).not.toThrow();
+	});
+
+	it('keeps validation-free lowered output independent of authored range order', () => {
+		const authoredSource = 'const selected = <view id="safe" />;';
+		const authoredAst = parseModule(authoredSource, '/src/ValidationRanges.native.tsx');
+		const statement: any = authoredAst.body[0];
+		const element = statement.declarations[0].init;
+		const ranges = [
+			{ start: statement.start, end: statement.end },
+			{ start: element.start, end: element.end },
+		];
+		const lowered = [ranges, ranges.toReversed()].map((orderedRanges) =>
+			lowerUniversalRendererAuthoredRanges(authoredSource, orderedRanges, [], authoredAst),
+		);
+
+		expect(lowered[0].code).toBe(lowered[1].code);
+		expect(lowered[0].metadata).toEqual(lowered[1].metadata);
+	});
+
 	it('keeps owning and lowered renderer validation scoped to their authored regions', () => {
 		const config = normalizeRendererConfig({
 			registry: {
@@ -1867,6 +2279,7 @@ export function Scene() @{ <view><Frame content={<>Allowed</>} /></view> }
 					validation: {
 						forbiddenGlobals: ['document'],
 						forbiddenImports: ['browser-only'],
+						forbiddenModuleBlocks: ['server'],
 						textParents: ['view'],
 					},
 				},
@@ -1935,6 +2348,24 @@ export function Scene() @{
   <group id={runtime.value}><Native><view>Inner</view></Native></group>
 }`;
 		expect(() => compile(ownerOnlyImport, '/src/OwnerImport.native.tsrx', options)).not.toThrow();
+
+		// A module block belongs to the file's owner, not to a lowered region.
+		const ownerModuleBlock = `
+module server { export function load() { return 1; } }
+import { Native } from '@scene/bridge';
+export function Scene() @{ <group><Native><view>Inner</view></Native></group> }`;
+		expect(() => compile(ownerModuleBlock, '/src/OwnerBlock.native.tsrx', options)).not.toThrow();
+		expect(() =>
+			compile(ownerModuleBlock, '/src/OwnerForbidsBlock.native.tsrx', {
+				...options,
+				renderer: {
+					...options.renderer,
+					validation: { ...options.renderer.validation, forbiddenModuleBlocks: ['server'] },
+				},
+			}),
+		).toThrow(
+			/renderer "outer" forbids `module server` blocks.*OwnerForbidsBlock\.native\.tsrx:2:/,
+		);
 
 		const childLocalForbidden = `
 import { Native } from '@scene/bridge';
@@ -2142,7 +2573,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		expect(hmrOutput).not.toMatch(/,\s*null,\s*true/);
 
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -2220,6 +2651,50 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		root.unmount();
 	});
 
+	it('renders unkeyed host loops keyed by position', () => {
+		const source = `
+			export function Scene({items}) @{
+				@for (const item of items) {
+					<node name={item.name} />
+				}
+			}
+		`;
+		let output = compile(source, '/src/UnkeyedList.object.tsrx', {
+			renderer,
+			hmr: false,
+		}).code;
+		expect(output).toMatch(/__octaneUniversalFor\(\s*items/);
+		output = output.replace(
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
+			(_match, specifiers: string) =>
+				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
+		);
+		output = output.replace('export const Scene =', 'const Scene =');
+		const UnkeyedList = new Function('__universal', `${output}\nreturn Scene;`)(
+			UniversalRuntime,
+		) as (props: unknown) => unknown;
+		const { container, root } = objectRoot(true);
+
+		root.render(UnkeyedList as any, { items: [{ name: 'A' }, { name: 'B' }] });
+		const a = container.children[0];
+		const b = container.children[1];
+		expect(container.children.map((child) => child.props.name)).toEqual(['A', 'B']);
+
+		// Positional keys: a reorder re-props the records in place rather than
+		// moving host identity with the item.
+		root.render(UnkeyedList as any, { items: [{ name: 'B' }, { name: 'A' }] });
+		expect(container.children).toEqual([a, b]);
+		expect(container.children.map((child) => child.props.name)).toEqual(['B', 'A']);
+
+		root.render(UnkeyedList as any, { items: [{ name: 'C' }] });
+		expect(container.children).toEqual([a]);
+		expect(container.children[0].props.name).toBe('C');
+
+		root.render(UnkeyedList as any, { items: [] });
+		expect(container.children).toEqual([]);
+		root.unmount();
+	});
+
 	it('preserves keyed state reached through data property getters', () => {
 		const source = `
 			export function Scene({items}) @{
@@ -2233,7 +2708,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 			hmr: false,
 		}).code;
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -2292,7 +2767,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		).not.toMatch(/,\s*null,\s*false,\s*false,\s*true\s*\)/);
 
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -2304,6 +2779,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		const base = createObjectDriver();
 		const root = createUniversalRoot(container, {
 			...base,
+			templates: UniversalRuntime.universalHostTemplates,
 			capabilities: { ...base.capabilities, templateProgramMount: true },
 			events: {
 				classify(name) {
@@ -2439,7 +2915,39 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		root.unmount();
 	});
 
-	it('expands compact leaves nested below an ordinary host and across an empty transition', () => {
+	it('publishes the retried result of a lazy keyed row that updates during render', () => {
+		const { container, root } = objectRoot(true);
+		const plan = universalPlan('object', {
+			kind: 'host',
+			type: 'retried-row',
+			bindings: [['value', 0]],
+		});
+		const Scene = defineUniversalComponent('object', ({ ids }: { ids: string[] }) =>
+			universalFor(
+				ids,
+				(id) => id,
+				(id) => {
+					const [value, setValue] = useUniversalState(0, 'value');
+					if (value === 0) setValue(1);
+					return universalValue(plan, [`${id}:${value}`]);
+				},
+				null,
+				true,
+				true,
+			),
+		);
+		try {
+			root.render(Scene, { ids: ['a', 'b'] });
+			const original = [...container.children];
+			expect(original.map((child) => child.props['value'])).toEqual(['a:1', 'b:1']);
+			root.render(Scene, { ids: ['b', 'a'] });
+			expect(container.children).toEqual([original[1], original[0]]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('preserves nested leaves across ordinary, compact, aborted, and empty renders', () => {
 		const container = createObjectContainer();
 		const baseDriver = createObjectDriver();
 		const root = createUniversalRoot(container, {
@@ -2456,30 +2964,87 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 			type: 'scene',
 			children: [{ kind: 'slot', slot: 0 }],
 		});
-		const Scene = defineUniversalComponent('object', (props: { values: readonly number[] }) =>
-			universalValue(parentPlan, [
-				universalFor(
-					props.values,
-					(_value, index) => index,
-					(value) => universalValue(leafPlan, [value]),
-					null,
-					true,
-					true,
-				),
-			]),
+		const Scene = defineUniversalComponent(
+			'object',
+			(props: { values: readonly number[]; compact: boolean }) =>
+				universalValue(parentPlan, [
+					props.compact
+						? universalFor(
+								props.values,
+								(_value, index) => index,
+								(value) => universalValue(leafPlan, [value]),
+								null,
+								true,
+								true,
+							)
+						: props.values.map((value, index) =>
+								universalKey(index, universalValue(leafPlan, [value])),
+							),
+				]),
 		);
 
-		root.render(Scene, { values: [1, 2] });
+		root.render(Scene, { values: [1, 2], compact: true });
 		const parent = container.children[0];
 		const leaves = [...parent.children];
-		root.render(Scene, { values: [3, 4] });
+		root.render(Scene, { values: [3, 4], compact: false });
 		expect(container.children[0]).toBe(parent);
 		expect(parent.children).toEqual(leaves);
 		expect(parent.children.map((child) => child.props.value)).toEqual([3, 4]);
 
-		root.render(Scene, { values: [] });
+		root.prepare(Scene, { values: [5, 6], compact: true }).abort();
+		expect(parent.children).toEqual(leaves);
+		expect(parent.children.map((child) => child.props.value)).toEqual([3, 4]);
+		root.render(Scene, { values: [7, 8], compact: false });
+		root.render(Scene, { values: [9, 10], compact: true });
+		expect(parent.children).toEqual(leaves);
+		expect(parent.children.map((child) => child.props.value)).toEqual([9, 10]);
+
+		root.render(Scene, { values: [], compact: true });
 		expect(container.children[0]).toBe(parent);
 		expect(parent.children).toEqual([]);
+		root.render(Scene, { values: [11, 12], compact: true });
+		expect(container.children[0]).toBe(parent);
+		expect(parent.children.map((child) => child.props.value)).toEqual([11, 12]);
+		root.unmount();
+	});
+
+	it('preserves compact leaf updates owned by a child component', () => {
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		const root = createUniversalRoot(container, {
+			...baseDriver,
+			capabilities: { ...baseDriver.capabilities, compilerLeafProps: true },
+		});
+		const leafPlan = universalPlan('object', {
+			kind: 'host',
+			type: 'node',
+			bindings: [['value', 0]],
+		});
+		let update!: (value: number[]) => void;
+		const Child = defineUniversalComponent('object', () => {
+			const [values, setValues] = useUniversalState([1, 2], 'compact-values');
+			update = setValues;
+			return universalFor(
+				values,
+				(_value, index) => index,
+				(value) => universalValue(leafPlan, [value]),
+				null,
+				true,
+				true,
+			);
+		});
+		const Scene = defineUniversalComponent('object', () =>
+			UniversalRuntime.universalComponent('object', Child, {}),
+		);
+		root.render(Scene, undefined);
+		const leaves = [...container.children];
+		UniversalRuntime.flushUniversalSync(() => update([3, 4]));
+		expect(container.children).toEqual(leaves);
+		expect(container.children.map((child) => child.props.value)).toEqual([3, 4]);
+		UniversalRuntime.flushUniversalSync(() => update([]));
+		expect(container.children).toEqual([]);
+		UniversalRuntime.flushUniversalSync(() => update([5]));
+		expect(container.children.map((child) => child.props.value)).toEqual([5]);
 		root.unmount();
 	});
 
@@ -2558,6 +3123,112 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		root.unmount();
 	});
 
+	it('commits frozen updates for only the changed leaves of a compact list', () => {
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		const root = createUniversalRoot(container, {
+			...baseDriver,
+			capabilities: { ...baseDriver.capabilities, compilerLeafProps: true },
+		});
+		const plan = universalPlan('object', {
+			kind: 'host',
+			type: 'node',
+			bindings: [
+				['name', 0],
+				['value', 1],
+			],
+		});
+		const Scene = defineUniversalComponent('object', (props: { values: readonly number[] }) =>
+			universalFor(
+				['a', 'b', 'c'],
+				(name) => name,
+				(name, index) => universalValue(plan, [name, props.values[index]]),
+				null,
+				true,
+				true,
+			),
+		);
+
+		root.render(Scene, { values: [1, 2, 3] });
+		const [a, b, c] = container.children;
+		const commits = container.commits.length;
+		root.render(Scene, { values: [1, 20, 30] });
+
+		expect(container.commits).toHaveLength(commits + 1);
+		const batch = container.commits[commits];
+		expect(batch.commands).toEqual([
+			{ op: 'update', id: b.id, props: { name: 'b', value: 20 } },
+			{ op: 'update', id: c.id, props: { name: 'c', value: 30 } },
+		]);
+		expect(Object.isFrozen(batch)).toBe(true);
+		expect(Object.isFrozen(batch.commands)).toBe(true);
+		for (const command of batch.commands) {
+			expect(Object.isFrozen(command)).toBe(true);
+			if (command.op === 'update') expect(Object.isFrozen(command.props)).toBe(true);
+		}
+		expect(container.children[0]).toBe(a);
+		expect(container.children[1]).toBe(b);
+		expect(container.children[2]).toBe(c);
+		expect(container.children.map((child) => child.props.value)).toEqual([1, 20, 30]);
+		root.unmount();
+	});
+
+	it('replaces keyed hosts whose type or children a compact leaf no longer matches', () => {
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		const root = createUniversalRoot(container, {
+			...baseDriver,
+			capabilities: { ...baseDriver.capabilities, compilerLeafProps: true },
+		});
+		const parent = universalPlan('object', {
+			kind: 'host',
+			type: 'node',
+			bindings: [['value', 0]],
+			children: [{ kind: 'host', type: 'child' }],
+		});
+		const node = universalPlan('object', { kind: 'host', type: 'node', bindings: [['value', 0]] });
+		const other = universalPlan('object', {
+			kind: 'host',
+			type: 'other',
+			bindings: [['value', 0]],
+		});
+		const Scene = defineUniversalComponent(
+			'object',
+			(props: { plan: typeof node; compact: boolean; value: number }) =>
+				props.compact
+					? universalFor(
+							['a', 'b'],
+							(name) => name,
+							() => universalValue(props.plan, [props.value]),
+							null,
+							true,
+							true,
+						)
+					: universalList(['a', 'b'], (name) =>
+							universalKey(name, universalValue(props.plan, [props.value])),
+						),
+		);
+		const hosts = () =>
+			container.children.map((child) => [child.type, child.props.value, child.children.length]);
+
+		root.render(Scene, { plan: parent, compact: false, value: 1 });
+		expect(hosts()).toEqual([
+			['node', 1, 1],
+			['node', 1, 1],
+		]);
+		root.render(Scene, { plan: node, compact: true, value: 2 });
+		expect(hosts()).toEqual([
+			['node', 2, 0],
+			['node', 2, 0],
+		]);
+		root.render(Scene, { plan: other, compact: true, value: 3 });
+		expect(hosts()).toEqual([
+			['other', 3, 0],
+			['other', 3, 0],
+		]);
+		root.unmount();
+	});
+
 	it('preserves lazy keyed-loop evaluation when eliding item owners', () => {
 		const source = `
 			export function Scene({items}) @{
@@ -2572,7 +3243,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		}).code;
 		expect(output).toMatch(/,\s*null,\s*true,\s*true,\s*void 0,\s*\w+\s*\)/);
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -2865,6 +3536,74 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		expect(output).not.toContain('"key":');
 	});
 
+	it.each([
+		['a', 'a'],
+		['b', 'b'],
+		['c', 'c'],
+		['z', 'fallback'],
+	] as const)('renders the %s arm of an @if/@else if/@else chain', (mode, expected) => {
+		// An `@else if` arm parses to an IfStatement alternate, not a
+		// JSXIfExpression. The else thunk must return the chained universalIf
+		// value; dropping it renders an empty range for every arm but the first.
+		const source = `
+			export function Scene({mode}) @{
+				<scene>
+					@if (mode === 'a') { <leaf value="a" /> }
+					@else if (mode === 'b') { <leaf value="b" /> }
+					@else if (mode === 'c') { <leaf value="c" /> }
+					@else { <leaf value="fallback" /> }
+				</scene>
+			}
+		`;
+		const module = evaluateUniversalHmrModule(
+			compile(source, '/src/ElseIf.object.tsrx', { renderer, hmr: false }).code,
+			{ data: {}, dispose() {}, accept() {}, invalidate() {} },
+		);
+		const { root, container } = objectRoot();
+		try {
+			root.render(module.Scene, { mode });
+			expect(container.children[0].children.map((child) => child.props.value)).toEqual([expected]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['x', 'p', 'x'],
+		['y', 'p', 'y-p'],
+		['y', 'q', 'y-q'],
+		['y', 'z', null],
+		['w', 'p', 'fallback'],
+	] as const)(
+		'renders the %s/%s arm of an @else if chain nested in an @else if arm',
+		(outer, inner, expected) => {
+			const source = `
+				export function Scene({outer, inner}) @{
+					<scene>
+						@if (outer === 'x') { <leaf value="x" /> }
+						@else if (outer === 'y') {
+							@if (inner === 'p') { <leaf value="y-p" /> }
+							@else if (inner === 'q') { <leaf value="y-q" /> }
+						}
+						@else { <leaf value="fallback" /> }
+					</scene>
+				}
+			`;
+			const module = evaluateUniversalHmrModule(
+				compile(source, '/src/NestedElseIf.object.tsrx', { renderer, hmr: false }).code,
+				{ data: {}, dispose() {}, accept() {}, invalidate() {} },
+			);
+			const { root, container } = objectRoot();
+			try {
+				root.render(module.Scene, { outer, inner });
+				const values = container.children[0].children.map((child) => child.props.value);
+				expect(values).toEqual(expected === null ? [] : [expected]);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
 	it('keeps HMR, profiling, and parallel-use planning on universal components', () => {
 		const source = `
 			import { use } from 'octane';
@@ -2885,7 +3624,7 @@ export function Scene() @{ <><Shared0 /><Native><Shared0 /></Native></> }
 		expect(output).toContain('__profileComponent as __octaneProfileComponent');
 		expect(output).toContain('useBatch as _$useBatch');
 		expect(output).toContain('_$useBatch([__pu$0, __pu$1])');
-		expect(output).toContain('__warm:');
+		expect(output).toContain('_$markWarm(');
 		expect(output).toContain('import.meta.hot.accept');
 		expect(inspectProfileOutput(output).hooks.map(({ metadata }) => metadata)).toEqual(
 			expect.arrayContaining([
@@ -3051,6 +3790,177 @@ export default function Default() @{ <scene version={1} /> }`);
 		},
 	);
 
+	// Importers keep the bindings of the evaluation they linked against, so a
+	// value exported beside hot-updated components must propagate the update.
+	// The region case clones a local hook into a generated export, which is
+	// neither a value importers read nor stable across evaluations.
+	it.each(['universal', 'dom'] as const)(
+		'propagates an update to the importers of a value exported beside %s-owned components',
+		async (owner) => {
+			const bridge = '@test/hmr-value-bridge';
+			const config = normalizeRendererConfig({
+				registry: { object: { module: 'octane/universal', text: 'host' } },
+				boundaries: {
+					[bridge]: {
+						Canvas: { ownerRenderer: 'dom', childRenderer: 'object', prop: 'children' },
+					},
+				},
+			});
+			const domRuntime = await import('../src/index.js');
+			const internalClient = await import('../src/internal/client.js');
+			const modules =
+				owner === 'universal'
+					? undefined
+					: {
+							octane: domRuntime,
+							'octane/internal/client': internalClient,
+							'octane/universal': UniversalRuntime,
+							[bridge]: { Canvas: UniversalRuntime.createUniversalHostBoundary('object') },
+						};
+			const evaluate = (
+				label: string,
+				exported: boolean,
+				hmr: 'vite' | 'webpack',
+				hot: HmrContext,
+			) => {
+				const value = `${exported ? 'export ' : ''}const label = '${label}';`;
+				const output =
+					owner === 'universal'
+						? compile(
+								`interface Props { label: string }\nexport { Props };\n${value}\nexport function Scene() @{ <scene label={label} /> }`,
+								'/src/Values.object.tsrx',
+								{ renderer, hmr },
+							).code
+						: compile(
+								`import { Canvas } from '${bridge}';\n${value}\nfunction useLabel() { return label; }\nfunction Scene() @{ <scene label={useLabel()} /> }\nexport function App() @{ <main><Canvas><Scene /></Canvas></main> }`,
+								'/src/Values.tsrx',
+								{ hmr, rendererBoundaries: config.boundaries, rendererRegistry: config.registry },
+							).code;
+				return evaluateUniversalHmrModule(output, hot, modules);
+			};
+
+			// Vite hands the previous evaluation's callbacks the next namespace.
+			let accept: HmrAccept[] = [];
+			const vite: HmrContext = {
+				data: {},
+				dispose() {},
+				accept(callback = () => {}) {
+					accept.push(callback);
+				},
+				invalidate: vi.fn(),
+			};
+			const update = (label: string) => {
+				const previousAccept = accept;
+				accept = [];
+				const next = evaluate(label, true, 'vite', vite);
+				for (const callback of previousAccept) callback(next);
+			};
+			update('v1');
+			update('v1');
+			expect(vite.invalidate).not.toHaveBeenCalled();
+			update('v2');
+			expect(vite.invalidate).toHaveBeenCalled();
+
+			// A webpack replacement cannot see what its importers last read.
+			const accepts = (exported: boolean) => {
+				let accepted = false;
+				evaluate('v1', exported, 'webpack', {
+					data: undefined,
+					dispose() {},
+					accept() {
+						accepted = true;
+					},
+					invalidate: vi.fn(),
+				});
+				return accepted;
+			};
+			expect(accepts(true)).toBe(false);
+			expect(accepts(false)).toBe(true);
+		},
+	);
+
+	// `export default (function Counter() @{…})` binds `Counter` only inside the
+	// component, so the rest of the module may bind or read `Counter` on its own.
+	// The component still renders itself by that name and hot-updates as
+	// `default`, and module code keeps seeing what it saw before compilation.
+	it.each([
+		['a module binding of its name', false, `const Counter = 'module binding';`, 'module binding'],
+		['a module binding of its name', 'vite', `const Counter = 'module binding';`, 'module binding'],
+		[
+			'a module binding of its name',
+			'webpack',
+			`const Counter = 'module binding';`,
+			'module binding',
+		],
+		['an unbound module read of its name', false, '', 'undefined'],
+		['an unbound module read of its name', 'vite', '', 'undefined'],
+	] as const)(
+		'keeps a named default component expression apart from %s (hmr: %s)',
+		async (_label, hmr, prelude, outer) => {
+			const source = (version: number) => `${prelude}
+export const outer = () => (typeof Counter === 'string' ? Counter : typeof Counter);
+export default (function Counter({ depth }) @{
+	<node depth={depth} version={${version}}>
+		@if (depth > 0) {
+			<Counter depth={depth - 1} />
+		}
+	</node>
+})`;
+			const hotData: Record<string, unknown> = {};
+			let dispose: HmrDispose[] = [];
+			let accept: HmrAccept[] = [];
+			const evaluate = (version: number, data: Record<string, unknown> | undefined) =>
+				evaluateUniversalHmrModule(
+					compile(source(version), '/src/NamedDefault.object.tsrx', { renderer, hmr }).code,
+					{
+						data,
+						dispose(callback) {
+							dispose.push(callback);
+						},
+						accept(callback = () => {}) {
+							accept.push(callback);
+						},
+						invalidate: vi.fn(),
+					},
+				);
+			const levels = (container: ReturnType<typeof objectRoot>['container']) => {
+				const output: unknown[][] = [];
+				for (let node = container.children[0]; node; node = node.children[0]) {
+					output.push([node.props.depth, node.props.version]);
+				}
+				return output;
+			};
+			const first = evaluate(1, hmr === 'webpack' ? undefined : hotData);
+			expect(first.outer()).toBe(outer);
+			const { root, container } = objectRoot();
+			try {
+				root.render(first.default, { depth: 2 });
+				expect(levels(container)).toEqual([
+					[2, 1],
+					[1, 1],
+					[0, 1],
+				]);
+				if (hmr === false) return;
+				const data = hmr === 'webpack' ? {} : hotData;
+				const previousAccept = accept;
+				for (const callback of dispose) callback(data);
+				dispose = [];
+				accept = [];
+				const next = evaluate(2, data);
+				for (const callback of previousAccept) callback(next);
+				await Promise.resolve();
+				expect(next.outer()).toBe(outer);
+				expect(levels(container)).toEqual([
+					[2, 2],
+					[1, 2],
+					[0, 2],
+				]);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
 	it('keeps mounted universal output when Vite reports a failed module evaluation', () => {
 		let accept: HmrAccept = () => {};
 		const hot: HmrContext = {
@@ -3083,67 +3993,79 @@ export default function Default() @{ <scene version={1} /> }`);
 		}
 	});
 
-	it('preserves thread cleanup across Vite edits to mixed renderer modules', async () => {
-		const domRuntime = await import('../src/index.js');
-		const definitions = new Map<string, (...args: any[]) => unknown>();
-		let failRegistration = false;
-		const bridgeModule = '@test/hmr-renderer-bridge';
-		const config = normalizeRendererConfig({
-			registry: {
-				object: {
-					module: 'octane/universal',
-					text: 'host',
-					capabilities: ['thread-functions'],
+	// The owner and both regions each emit HMR scaffolding into one module, and
+	// the owner and first region each own a thread site. That gives webpack's
+	// owner and first region a readiness flag each, and gives Vite's single
+	// dispose handler two units' thread cleanup to run.
+	it.each(['vite', 'webpack'] as const)(
+		'preserves thread cleanup across %s edits to mixed renderer modules',
+		async (hmr) => {
+			const domRuntime = await import('../src/index.js');
+			const internalClient = await import('../src/internal/client.js');
+			const definitions = new Map<string, (...args: any[]) => unknown>();
+			let failRegistration = false;
+			const bridgeModule = '@test/hmr-renderer-bridge';
+			const config = normalizeRendererConfig({
+				registry: {
+					object: {
+						module: 'octane/universal',
+						text: 'host',
+						capabilities: ['thread-functions'],
+					},
 				},
-			},
-			boundaries: {
+				boundaries: {
+					[bridgeModule]: {
+						Canvas: { ownerRenderer: 'dom', childRenderer: 'object', prop: 'children' },
+						Html: { ownerRenderer: 'object', childRenderer: 'dom', prop: 'children' },
+					},
+				},
+			});
+			const modules = {
+				octane: domRuntime,
+				'octane/internal/client': internalClient,
+				'octane/universal': {
+					...UniversalRuntime,
+					registerThreadFunction(
+						_kind: string,
+						id: string,
+						implementation: (...args: any[]) => unknown,
+					) {
+						definitions.set(id, implementation);
+						if (failRegistration) throw new Error('module initialization failed');
+					},
+					unregisterThreadFunction(_kind: string, id: string) {
+						definitions.delete(id);
+					},
+				},
 				[bridgeModule]: {
-					Canvas: { ownerRenderer: 'dom', childRenderer: 'object', prop: 'children' },
-					Html: { ownerRenderer: 'object', childRenderer: 'dom', prop: 'children' },
+					Canvas: UniversalRuntime.createUniversalHostBoundary('object'),
+					Html: defineUniversalComponent('object', () => null),
 				},
-			},
-		});
-		const modules = {
-			octane: domRuntime,
-			'octane/internal/client': domRuntime,
-			'octane/universal': {
-				...UniversalRuntime,
-				registerThreadFunction(
-					_kind: string,
-					id: string,
-					implementation: (...args: any[]) => unknown,
-				) {
-					definitions.set(id, implementation);
-					if (failRegistration) throw new Error('module initialization failed');
+			};
+			const data: Record<string, unknown> = {};
+			let dispose: HmrDispose[] = [];
+			let accept: HmrAccept[] = [];
+			const hot: HmrContext = {
+				data,
+				// Vite keeps one dispose handler per module; webpack runs every one.
+				dispose(callback) {
+					dispose = hmr === 'vite' ? [callback] : [...dispose, callback];
 				},
-				unregisterThreadFunction(_kind: string, id: string) {
-					definitions.delete(id);
+				accept(callback = () => {}) {
+					accept.push(callback);
 				},
-			},
-			[bridgeModule]: {
-				Canvas: UniversalRuntime.createUniversalHostBoundary('object'),
-				Html: defineUniversalComponent('object', () => null),
-			},
-		};
-		const data: Record<string, unknown> = {};
-		let dispose: HmrDispose | undefined;
-		let accept: HmrAccept[] = [];
-		const hot: HmrContext = {
-			data,
-			dispose(callback) {
-				dispose = callback;
-			},
-			accept(callback = () => {}) {
-				accept.push(callback);
-			},
-			invalidate: vi.fn(),
-		};
-		const evaluate = (version: number, fail = false) => {
-			failRegistration = fail;
-			const source = `
+				invalidate: vi.fn(),
+			};
+			const disposeModule = () => {
+				for (const callback of dispose) callback(data);
+				dispose = [];
+			};
+			const evaluate = (version: number, fail = false) => {
+				failRegistration = fail;
+				const source = `
 import { Canvas, Html } from '${bridgeModule}';
 export function App() @{
-  <group>
+  <group main-thread:bindtap={() => { 'main thread'; return ${version}; }}>
     <Html>
       <main data-version={${version}}>
         <Canvas><scene main-thread:bindtap={() => { 'main thread'; return ${version}; }} /></Canvas>
@@ -3152,34 +4074,35 @@ export function App() @{
     </Html>
   </group>
 }`;
-			const output = compile(source, '/src/MixedHmr.object.tsrx', {
-				hmr: true,
-				renderer: { ...renderer, capabilities: ['thread-functions'] },
-				rendererBoundaries: config.boundaries,
-				rendererRegistry: config.registry,
-				universalRuntime: { runtime: 'object', thread: 'main-thread' },
-			}).code;
-			return evaluateUniversalHmrModule(output, hot, modules);
-		};
-		let previousAccept: HmrAccept[] = [];
-		for (const version of [1, 2]) {
-			accept = [];
-			const module = evaluate(version);
-			for (const callback of previousAccept) callback(module);
+				const output = compile(source, '/src/MixedHmr.object.tsrx', {
+					hmr,
+					renderer: { ...renderer, capabilities: ['thread-functions'] },
+					rendererBoundaries: config.boundaries,
+					rendererRegistry: config.registry,
+					universalRuntime: { runtime: 'object', thread: 'main-thread' },
+				}).code;
+				return evaluateUniversalHmrModule(output, hot, modules);
+			};
+			let previousAccept: HmrAccept[] = [];
+			for (const version of [1, 2]) {
+				accept = [];
+				const module = evaluate(version);
+				for (const callback of previousAccept) callback(module);
+				expect(
+					[...definitions.values()].map((implementation) => implementation([], undefined, [])),
+				).toEqual([version, version]);
+				disposeModule();
+				expect(definitions.size).toBe(0);
+				previousAccept = accept;
+			}
+			expect(() => evaluate(3, true)).toThrow('module initialization failed');
 			expect(
 				[...definitions.values()].map((implementation) => implementation([], undefined, [])),
-			).toEqual([version]);
-			dispose?.(data);
+			).toEqual([3]);
+			disposeModule();
 			expect(definitions.size).toBe(0);
-			previousAccept = accept;
-		}
-		expect(() => evaluate(3, true)).toThrow('module initialization failed');
-		expect(
-			[...definitions.values()].map((implementation) => implementation([], undefined, [])),
-		).toEqual([3]);
-		dispose?.(data);
-		expect(definitions.size).toBe(0);
-	});
+		},
+	);
 
 	it('warms adjacent universal component trees from a parent with no use()', async () => {
 		const source = `
@@ -3209,7 +4132,7 @@ export function App() @{
 			hmr: false,
 		}).code;
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -3289,7 +4212,7 @@ export function App() @{
 			hmr: false,
 		}).code;
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -3377,7 +4300,7 @@ export function App() @{
 			hmr: false,
 		}).code;
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -3436,7 +4359,7 @@ export function App() @{
 			hmr: false,
 		}).code;
 		output = output.replace(
-			/import\s*\{([\s\S]*?)\}\s*from\s*["']octane\/universal["'];/g,
+			/import\s*\{([^}]*)\}\s*from\s*["']octane\/universal["'];/g,
 			(_match, specifiers: string) =>
 				`const {${specifiers.replace(/\s+as\s+/g, ': ')}} = __universal;`,
 		);
@@ -3762,6 +4685,95 @@ export function App() @{
 		).toThrow(/Activity requires an explicit renderer visibility capability/);
 	});
 
+	it('renders JSX passed as a component prop through the object driver', () => {
+		// `card={<UniversalPropCard/>}` is a renderable value in the universal
+		// model, not a DOM descriptor: the universal module exports no
+		// `createScopedValue`/`createElementFromConfig`, so a bundle-time import
+		// of the descriptor runtime is the reported failure. The hole in
+		// UniversalPropHost must mount the same content the callee authored.
+		const { container, root } = objectRoot();
+
+		root.render(UniversalPropScene, { title: 'first' });
+		expect(container.children[0]).toMatchObject({ type: 'frame' });
+		expect(container.children[0].children[0]).toMatchObject({ type: 'label' });
+		expect(container.children[0].children[0].children[0].props.value).toBe('first');
+
+		root.render(UniversalPropScene, { title: 'second' });
+		expect(container.children[0].children[0].children[0].props.value).toBe('second');
+	});
+
+	it.each([
+		['a registry callback', `export const tabs = [{ id: 'home', render: () => <view /> }];`, 0],
+		['an object callback', 'export const screen = { render: () => <view /> };', 0],
+		['a registration callback', `registerScreen('settings', () => <view />);`, 0],
+		['a chained callback', 'defineRoute(options).screen((props) => <view />);', 0],
+		['a module value', 'const el = <view />;', 0],
+		[
+			'a factory declaration',
+			'function makeScreen() { function Screen() { return <view /> } return Screen; }',
+			1,
+		],
+		[
+			'a factory arrow',
+			'const makeScreen = () => { const Screen = () => <view />; return Screen; };',
+			1,
+		],
+		['a test callback', `it('screen', () => { function Screen() { return <view /> } });`, 1],
+		['a multi-declarator component', 'const Home = () => <view />, x = 1;', 1],
+		[
+			'a multi-declarator named export',
+			'export const Home = (props) => (props.ok ? <view /> : null), x = 1;',
+			1,
+		],
+		[
+			'a multi-declarator rendered binding',
+			'const Home = (props) => (props.ok ? <view /> : null), x = 1;\nexport function App() { return <Home ok /> }',
+			2,
+		],
+	])('lowers JSX in %s without a DOM fallback (#2213)', (_name, source, components) => {
+		const output = compile(source, '/src/Placement.object.tsrx', { renderer, hmr: false });
+		expect(output.code).not.toMatch(/<[A-Za-z{]/);
+		expect(output.code).toContain('universalValue as __octaneUniversalValue');
+		// Callbacks stay ordinary functions; declared components are branded.
+		expect(
+			(callsByImportedName(output.code, 'octane/universal').get('defineUniversalComponent') ?? [])
+				.length,
+		).toBe(components);
+	});
+
+	it('renders JSX authored outside a component through the object driver', async () => {
+		// #2213: module values, registry and registration callbacks, a factory's
+		// nested component, and a multi-declarator component all lower like JSX
+		// inside a component instead of rejecting the module.
+		const { container, root } = objectRoot();
+
+		root.render(ModuleJsxScene, { tone: 'warm' });
+		const scene = container.children[0];
+		expect(scene.children.map((child) => child.type)).toEqual([
+			'banner',
+			'tab',
+			'screen',
+			'counter',
+			'badge',
+			'footer',
+			'label',
+		]);
+		expect(scene.children[1].props).toMatchObject({ id: 'home', tone: 'warm' });
+		expect(scene.children[3].props).toMatchObject({ label: 'module', count: 0 });
+		expect(scene.children[4].props.tone).toBe('bright');
+		expect(scene.children[6].children[0].props.value).toBe('end');
+
+		scene.children[3].props.increment();
+		await Promise.resolve();
+		expect(scene.children[3].props.count).toBe(1);
+
+		root.render(ModuleJsxScene, { tone: 'cool' });
+		expect(scene.children[1].props.tone).toBe('cool');
+		expect(scene.children[3].props.count).toBe(1);
+		root.unmount();
+		expect(container.children).toEqual([]);
+	});
+
 	it('executes a compiler-produced static plan through the object driver', () => {
 		const { container, root } = objectRoot();
 		const log: string[] = [];
@@ -3997,6 +5009,77 @@ describe('universal logical topology and transactions', () => {
 		expect(events.at(-1)).toBe(null);
 		expect(objectRef.current).toBe(null);
 		expect(container.children).toEqual([]);
+	});
+
+	it.each([
+		['universal', UniversalRuntime],
+		['universal/native', NativeUniversalRuntime],
+	] as const)('preserves imperative handle attachment and cleanup in %s', (_, runtime) => {
+		type Ref = { current: number | null } | ((value: number | null) => void) | null;
+		const container = runtime.createObjectContainer();
+		const root = runtime.createUniversalRoot(container, runtime.createObjectDriver());
+		const plan = runtime.universalPlan('object', { kind: 'host', type: 'node' });
+		const calls: Array<string | number | null> = [];
+		let created = 0;
+		const Component = runtime.defineUniversalComponent(
+			'object',
+			({ target, deps }: { target: Ref; deps?: readonly number[] | null }) => {
+				runtime.useImperativeHandle(
+					target,
+					() => {
+						expect(container.children).toHaveLength(1);
+						return ++created;
+					},
+					deps,
+					'imperative-handle',
+				);
+				return runtime.universalValue(plan);
+			},
+		);
+		const a = { current: null as number | null };
+		const b = { current: null as number | null };
+		const callback = (value: number | null) => {
+			calls.push(value);
+			return () => {
+				calls.push('returned cleanup');
+			};
+		};
+		const fallback = (value: number | null) => {
+			calls.push(value);
+		};
+		try {
+			root.render(Component, { target: null, deps: [0] });
+			expect(created).toBe(0);
+
+			root.render(Component, { target: a, deps: [0] });
+			expect(a.current).toBe(1);
+			root.render(Component, { target: a, deps: [0] });
+			expect(a.current).toBe(1);
+
+			root.render(Component, { target: b, deps: [0] });
+			expect([a.current, b.current]).toEqual([null, 2]);
+			const changedDeps = [1];
+			changedDeps[Symbol.iterator] = () => [0].values();
+			root.render(Component, { target: b, deps: changedDeps });
+			expect(b.current).toBe(3);
+
+			root.render(Component, { target: callback, deps: [1] });
+			expect(b.current).toBeNull();
+			root.render(Component, { target: fallback, deps: [1] });
+			expect(calls).toEqual([4, 'returned cleanup', 5]);
+
+			root.render(Component, { target: a });
+			expect(calls).toEqual([4, 'returned cleanup', 5, null]);
+			root.render(Component, { target: a });
+			expect(a.current).toBe(7);
+
+			root.render(Component, { target: a, deps: null });
+			root.render(Component, { target: a, deps: null });
+			expect(a.current).toBe(9);
+		} finally {
+			root.unmount();
+		}
+		expect(a.current).toBeNull();
 	});
 
 	it('orders insertion, ref, layout, and passive work around one host batch', async () => {
@@ -4717,13 +5800,16 @@ describe('mixed DOM and universal ownership', () => {
 			// owner. A later context update proves its bridge still points live.
 			for (const callback of scheduled.splice(0)) callback();
 			mounted.update(UniversalBoundaryFixture, { ...props, theme: 'light' });
-			expect(container.children).toEqual([host]);
+			expect(container.children).toHaveLength(1);
+			expect(container.children[0]).toBe(host);
 			expect(host.props).toMatchObject({ theme: 'light', value: 'ready' });
 		} finally {
 			mounted.unmount();
 			root.unmount();
 		}
+		for (const callback of scheduled.splice(0)) callback();
 		expect(container.children).toEqual([]);
+		expect(container.instanceCount).toBe(0);
 	});
 
 	it('does not transfer abandoned root suspension ownership to replacement props', async () => {
@@ -4833,6 +5919,10 @@ describe('universal nested boundary ownership', () => {
 		root.render(SceneWithEvent, { handler: (payload) => log.push(`first:${payload}`) });
 		const mesh = container.children[0];
 		const firstCommand = container.commits[0].commands.find((command) => command.op === 'event');
+		if (firstCommand?.op !== 'event' || firstCommand.listener === null) {
+			throw new Error('Expected the initial event listener.');
+		}
+		const listener = firstCommand.listener.id;
 		expect(firstCommand).toMatchObject({
 			op: 'event',
 			type: 'pointerdown',
@@ -4845,7 +5935,7 @@ describe('universal nested boundary ownership', () => {
 		// re-announcement is emitted — yet dispatch must reach the new closure.
 		const replacement = container.commits[1].commands.find((command) => command.op === 'event');
 		expect(replacement).toBeUndefined();
-		container.dispatchEvent(mesh.id, 'pointerdown', 'two');
+		root.dispatchEvent(listener, 'two');
 
 		root.render(SceneWithEvent, { handler: null });
 		expect(container.commits[2].commands).toContainEqual({
@@ -4856,6 +5946,9 @@ describe('universal nested boundary ownership', () => {
 		});
 		expect(() => container.dispatchEvent(mesh, 'pointerdown', 'three')).toThrow(
 			/no "pointerdown" listener/,
+		);
+		expect(() => root.dispatchEvent(listener, 'three')).toThrow(
+			/Unknown or inactive universal event listener/,
 		);
 		expect(log).toEqual(['first:one', 'second:two']);
 

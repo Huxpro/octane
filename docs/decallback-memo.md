@@ -12,9 +12,9 @@ bisection. The public hook API and explicit dependency semantics do not change.
 ## Tier A — authored and auto-generated useMemo/useCallback
 
 Memo calls in proven render-scope bodies (the `localHookSlots` numeric-slot
-proof) become inline regions over a per-body flat cell array stored as a non-index property
-on `__s.slots` (`_k$N` — same trick as autoMemo's `_m$N`; named properties
-leave the slots array's packed elements kind alone). Layout per site:
+proof) become inline regions over a per-body flat cell array held in the scope's lazy
+compiler memo record. Its fixed `auto` and `hooks` fields hold this body's
+cells independently of the dense DOM/control slots. Layout per site:
 `[initFlag, dep0..depK-1, value]`; the array is pre-sized and `.fill`ed so
 conditional sites can't punch elements-kind holes. Expression bodies and
 single-return factories also lower in nested expressions, destructuring and
@@ -99,7 +99,12 @@ production transforms use one TypeScript-preserving Program print and return a
 real source map. Manually slotted modules get memo-only lowering: no new slots,
 inferred dependencies, or custom-hook wrappers. Modules with imported `use()`
 or unsupported specialization/printing shapes retain the existing surgical
-slotting path. `octane-no-slot` remains a hard opt-out.
+slotting path. A printing shape is unsupported when esrap has no visitor for it,
+or when its visitor would print different code, such as `declare global`, a
+cast assignment target, or a non-null assertion that continues an optional
+chain. Syntax that a parent's visitor prints, such as template literals, switch
+cases, catch clauses, and default or namespace imports, takes the inline path.
+`octane-no-slot` remains a hard opt-out.
 
 Both authored tiers require a known literal dependency array (no spreads or
 holes), or explicit `null`. `useMemo` requires a synchronous, zero-parameter

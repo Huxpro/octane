@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compile } from 'octane/compiler';
-import { injectStyle } from '../src/index.js';
+import { injectStyle } from '../src/internal/client.js';
 import * as RT from 'octane/server';
+import * as RTInternal from 'octane/internal/server';
 import { prerender } from 'octane/static';
+import { loadCompiledFixtureSource } from './_server-fixture';
 
 // SSR Phase 3 — control flow (@if/@for/@switch/@try) + component children +
 // portals emitted to HTML strings with block markers, plus scoped-CSS de-dup.
@@ -19,7 +21,7 @@ function evalServer(source: string, file: string): Record<string, any> {
 	);
 	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
 	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(RT, {});
+	return fn({ ...RTInternal, ...RT }, {});
 }
 const m = evalServer(readFileSync(join(FIXTURES, 'ssr-control.tsrx'), 'utf8'), 'ssr-control.tsrx');
 
@@ -43,10 +45,10 @@ describe('SSR Phase 3 — control flow with block markers', () => {
 
 	it('@for uses direct host roots as item boundaries; @empty still uses the list range', async () => {
 		expect((await RT.renderToString(m.List, { items: ['a', 'b'] })).html).toBe(
-			`<ul>${FOR_ITEMS_OPEN}<li>a</li><li>b</li>${CLOSE}</ul>`,
+			`<!--3--><ul>${FOR_ITEMS_OPEN}<li>a</li><li>b</li>${CLOSE}</ul>`,
 		);
 		expect((await RT.renderToString(m.List, { items: [] })).html).toBe(
-			`<ul>${FOR_EMPTY_OPEN}<li class="empty">none</li>${CLOSE}</ul>`,
+			`<!--3--><ul>${FOR_EMPTY_OPEN}<li class="empty">none</li>${CLOSE}</ul>`,
 		);
 	});
 
@@ -60,7 +62,7 @@ describe('SSR Phase 3 — control flow with block markers', () => {
 		expect(code).not.toContain('() => _$ssrBlock(__sitem');
 	});
 
-	it('@for retains per-item async identity when an item can suspend', () => {
+	it('@for keeps async values with their item keys across a retry that reorders the list', async () => {
 		const source = `
 			import { use } from 'octane';
 			export function List(props) @{
@@ -71,8 +73,26 @@ describe('SSR Phase 3 — control flow with block markers', () => {
 				</ul>
 			}
 		`;
-		const code = compile(source, 'suspending-list.tsrx', { mode: 'server' }).code;
-		expect(code).toContain('__html += _$ssrArm');
+		const { List } = loadCompiledFixtureSource(source, {
+			id: 'suspending-list.tsrx',
+			mode: 'server',
+		});
+		let resolveFirst!: (value: string) => void;
+		const items = [
+			{
+				id: 'a',
+				value: new Promise<string>((resolve) => {
+					resolveFirst = resolve;
+				}),
+			},
+			{ id: 'b', value: Promise.resolve('B') },
+		];
+		const pending = prerender(List, { items });
+		items.reverse();
+		resolveFirst('A');
+		const container = document.createElement('div');
+		container.innerHTML = (await pending).html;
+		expect([...container.querySelectorAll('li')].map((row) => row.textContent)).toEqual(['B', 'A']);
 	});
 
 	it('@for retains per-item pairs for multi-root item bodies', () => {
@@ -102,50 +122,97 @@ describe('SSR Phase 3 — control flow with block markers', () => {
 		}
 	});
 
-	it('@try renders the resolved success arm (awaiting use), @catch on error', async () => {
+	it('@try renders success after awaiting use and @catch on error', async () => {
 		// Nested ranges: outer = try-slot, inner = the resolved arm. Sync body →
 		// success arm, no suspension, no seed script.
-		expect((await RT.renderToString(m.Boundary, { read: () => 'hi' })).html).toBe(
-			`<div>${OPEN}${OPEN}<span class="ok">hi</span>${CLOSE}${CLOSE}</div>`,
-		);
+		expect(
+			(await RT.renderToString(m.Boundary, { read: () => 'hi' })).html.replace(
+				/<!--[\s\S]*?-->/g,
+				'',
+			),
+		).toBe('<div><span class="ok">hi</span></div>');
 		// use(thenable): prerender awaits it and re-renders the SUCCESS arm (Phase 4,
 		// not the @pending fallback), appending the resolved value as an inline seed
 		// <script> for the client to adopt on hydration.
 		const resolved = await prerender(m.Boundary, { read: () => RT.use(Promise.resolve('x')) });
-		expect(resolved.html).toBe(
-			`<div>${OPEN}${OPEN}<span class="ok">x</span>${CLOSE}${CLOSE}</div>` +
-				`<script type="application/json" data-octane-suspense>["x"]</script>`,
-		);
-		// A thrown error renders the @catch arm with the error.
-		const caught = (
-			await RT.renderToString(m.Boundary, {
+		const resolvedDocument = new DOMParser().parseFromString(resolved.html, 'text/html');
+		expect(resolvedDocument.querySelector('div > span.ok')?.textContent).toBe('x');
+		expect(resolvedDocument.querySelector('.pending, .error')).toBeNull();
+		// OCTANE DIVERGENCE: an authored error arm handles server render errors.
+		const boom = new Error('boom');
+		const onError = vi.fn();
+		const failed = document.createElement('div');
+		failed.innerHTML = RT.renderToString(
+			m.Boundary,
+			{
 				read: () => {
-					throw new Error('boom');
+					throw boom;
 				},
-			})
+			},
+			{ onError },
 		).html;
-		expect(caught).toBe(`<div>${OPEN}${OPEN}<span class="error">boom</span>${CLOSE}${CLOSE}</div>`);
+		expect(failed.querySelector('div > .error')?.textContent).toBe('boom');
+		expect(failed.querySelector('.loading, .ok')).toBeNull();
+		expect(onError).not.toHaveBeenCalled();
 	});
 
-	it('@catch exposes a callable server reset function', async () => {
+	it('a catch-only @try renders its fallback on the server', async () => {
 		const boundary = evalServer(
 			`
 				export const Boundary = () => @{
-					@try {
-						throw new Error('boom');
-						<span>{'unreachable'}</span>
-					} @catch (error, reset) {
-						reset();
-						<span data-reset={typeof reset}>{error.message as string}</span>
-					}
+					<main>
+						@try {
+							throw new Error('boom');
+							<span>{'unreachable'}</span>
+						} @catch (error, reset) {
+							reset();
+							<span data-reset={typeof reset}>{error.message as string}</span>
+						}
+					</main>
 				}
 			`,
-			'ssr-catch-reset.tsrx',
+			'ssr-catch-only.tsrx',
 		);
 
-		expect((await RT.renderToString(boundary.Boundary)).html).toBe(
-			`${OPEN}${OPEN}<span data-reset="function">boom</span>${CLOSE}${CLOSE}`,
+		for (const { html } of [
+			RT.renderToString(boundary.Boundary),
+			await prerender(boundary.Boundary),
+		]) {
+			const rendered = new DOMParser().parseFromString(html, 'text/html');
+			expect(rendered.querySelector('main > span[data-reset="function"]')?.textContent).toBe(
+				'boom',
+			);
+		}
+	});
+
+	it('a pending-only @try passes server errors to an outer catch or the root', () => {
+		const { Caught, Uncaught } = loadCompiledFixtureSource(
+			`
+				function PendingOnly() @{
+					@try {
+						throw new Error('boom');
+						<span>unreachable</span>
+					} @pending {
+						<span>loading</span>
+					}
+				}
+				export function Caught() @{
+					@try { <PendingOnly /> } @catch (error) {
+						<strong>{error.message as string}</strong>
+					}
+				}
+				export function Uncaught() @{ <PendingOnly /> }
+			`,
+			{ id: 'ssr-pending-only-error.tsrx', mode: 'server' },
 		);
+		const onError = vi.fn();
+		const rendered = new DOMParser().parseFromString(
+			RT.renderToString(Caught, {}, { onError }).html,
+			'text/html',
+		);
+		expect(rendered.body.textContent).toBe('boom');
+		expect(onError).not.toHaveBeenCalled();
+		expect(() => RT.renderToString(Uncaught)).toThrow('boom');
 	});
 });
 
@@ -163,7 +230,7 @@ describe('SSR Phase 3 — component children (context Provider)', () => {
 describe('SSR Phase 3 — portals', () => {
 	it('emits a site marker for a portal and renders sibling content inline', async () => {
 		const body = (await RT.renderToString(m.WithPortal)).html;
-		expect(body).toBe('<div id="host"><!----><span>inline</span></div>');
+		expect(body).toBe('<!--3--><div id="host"><!----><span>inline</span></div>');
 	});
 });
 
@@ -189,5 +256,120 @@ describe('SSR Phase 3 — scoped CSS across the boundary', () => {
 
 		expect(head.querySelectorAll('style[data-octane="tsrx-dedup"]').length).toBe(1);
 		existing.remove();
+	});
+
+	it('client injectStyle applies an optional per-style CSP nonce', () => {
+		injectStyle('tsrx-client-nonce', '.nonce{color:green}', 'client-csp');
+		const style = document.head.querySelector<HTMLStyleElement>(
+			'style[data-octane="tsrx-client-nonce"]',
+		);
+		expect(style?.nonce).toBe('client-csp');
+		style?.remove();
+	});
+
+	it('server injectStyle applies and escapes a per-style nonce ahead of the render nonce', () => {
+		const PerStyleNonce = () => {
+			RTInternal.injectStyle('tsrx-server-nonce', '.nonce{color:green}', 'style-"csp');
+			return null;
+		};
+		const out = RT.renderToString(PerStyleNonce, undefined, { nonce: 'render-csp' });
+		expect(out.css).toBe(
+			'<style data-octane="tsrx-server-nonce" nonce="style-&quot;csp">.nonce{color:green}</style>',
+		);
+	});
+
+	it.each(['hydratable', 'static'])(
+		'keeps the final CSS and nonce for repeated styles in %s output',
+		(mode) => {
+			const { createElement: h } = RT;
+			const Sheet = ({ id, css, nonce }: { id: string; css: string; nonce?: string }) => {
+				RTInternal.injectStyle(id, css, nonce);
+				return h('span', null, id);
+			};
+			const App = () =>
+				h(
+					'main',
+					null,
+					h(Sheet, { id: 'shared', css: '.shared{color:red}', nonce: 'first' }),
+					h(Sheet, { id: 'other', css: '.other{color:blue}' }),
+					h(Sheet, { id: 'shared', css: '.shared{color:red}', nonce: 'first' }),
+					h(Sheet, { id: 'shared', css: '.shared{color:green}', nonce: 'first' }),
+					h(Sheet, { id: 'shared', css: '.shared{color:green}', nonce: 'second' }),
+					h(Sheet, { id: 'shared', css: '.shared{color:green}' }),
+				);
+			const render = mode === 'static' ? RT.renderToStaticMarkup : RT.renderToString;
+			const result = render(App, undefined, { nonce: 'request' });
+			expect(result.css).toBe(
+				'<style data-octane="shared" nonce="request">.shared{color:green}</style>' +
+					'<style data-octane="other" nonce="request">.other{color:blue}</style>',
+			);
+			const container = document.createElement('div');
+			container.innerHTML = result.html;
+			expect(Array.from(container.querySelectorAll('span'), (node) => node.textContent)).toEqual([
+				'shared',
+				'other',
+				'shared',
+				'shared',
+				'shared',
+				'shared',
+			]);
+			expect(render(App, undefined, { nonce: 'request' })).toEqual(result);
+		},
+	);
+
+	it('restores repeated styles and nonces after render-phase retries and nested requests', () => {
+		const { App } = loadCompiledFixtureSource(
+			`
+			import { renderToString, useState } from 'octane/server';
+			import { injectStyle } from 'octane/internal/server';
+			function Repeated(p) @{
+				injectStyle('shared', p.css, p.nonce);
+				<span>repeated</span>
+			}
+			function Changed() @{
+				injectStyle('shared', '.shared{color:green}', 'accepted');
+				<i>changed</i>
+			}
+			function Retry(p) @{
+				const [phase, setPhase] = useState(0);
+				if (phase < 2) {
+					injectStyle('shared', '.shared{color:blue}', 'discarded');
+					injectStyle('discarded', '.discarded{color:blue}');
+					p.nested.push(renderToString(() => {
+						injectStyle('shared', '.shared{color:purple}', 'nested');
+						return null;
+					}));
+					setPhase(phase + 1);
+				}
+				<b>{phase as string}</b>
+			}
+			export function App(p) @{
+				injectStyle('shared', '.shared{color:red}', 'kept');
+				<main>
+					<Repeated css=".shared{color:red}" nonce="kept"/>
+					<Repeated css=".shared{color:red}" nonce="kept"/>
+					<Changed/>
+					<Repeated css=".shared{color:green}" nonce="accepted"/>
+					<Retry nested={p.nested}/>
+				</main>
+			}
+			`,
+			{ id: 'repeated-styles-retry.tsrx', mode: 'server' },
+		);
+		const nested: RT.RenderResult[] = [];
+		const result = RT.renderToString(App, { nested });
+		expect(result.css).toBe(
+			'<style data-octane="shared" nonce="accepted">.shared{color:green}</style>',
+		);
+		const container = document.createElement('div');
+		container.innerHTML = result.html;
+		expect(container.querySelector('b')?.textContent).toBe('2');
+		expect(container.querySelector('main')?.textContent).toBe('repeatedrepeatedchangedrepeated2');
+		expect(nested.length).toBeGreaterThan(0);
+		for (const output of nested) {
+			expect(output.css).toBe(
+				'<style data-octane="shared" nonce="nested">.shared{color:purple}</style>',
+			);
+		}
 	});
 });

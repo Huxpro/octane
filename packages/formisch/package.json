@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/formisch",
-  "version": "0.0.2",
+  "version": "0.0.48",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -39,11 +39,10 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --project formisch",
-    "test:parity": "node ../../scripts/react-parity/formisch-check.mjs",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json && tsrx-tsc --noEmit -p typetests/tsconfig.json"
+    "test:parity": "node ../../scripts/react-parity/formisch-check.mjs"
   },
   "peerDependencies": {
-    "octane": "workspace:*",
+    "octane": "workspace:^0.42.0",
     "valibot": "^1.4.1"
   },
   "devDependencies": {

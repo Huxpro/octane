@@ -1,9 +1,14 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "project": "base-ui-differential",
   "roots": ["packages/base-ui/tests/differential"],
   "files": ["packages/base-ui/tests/differential/parity.test.ts"],
   "tests": [
+    {
+      "id": "runtime:ab7b10869107a937",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Accordion: opening one panel without motion, then the other"
+    },
     {
       "id": "runtime:f8ae4ec16456ee3c",
       "file": "packages/base-ui/tests/differential/parity.test.ts",
@@ -83,6 +88,21 @@
       "id": "runtime:ef99c44ae0c1cc65",
       "file": "packages/base-ui/tests/differential/parity.test.ts",
       "fullName": "differential: @octanejs/base-ui vs real Base UI on React CheckboxGroup: shared value — child derives checked; click updates the group"
+    },
+    {
+      "id": "runtime:a8f314e296ea397c",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: a panel without motion opens straight to idle, and closes"
+    },
+    {
+      "id": "runtime:5896a253feaf785d",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens after the close settles"
+    },
+    {
+      "id": "runtime:b0d3562ee54a8c01",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens before the close settles"
     },
     {
       "id": "runtime:c9637eb84620755e",
@@ -494,5 +514,6 @@
       "file": "packages/base-ui/tests/differential/parity.test.ts",
       "fullName": "differential: @octanejs/base-ui vs real Base UI on React useRender: render-prop function form"
     }
-  ]
+  ],
+  "skippedTests": []
 }

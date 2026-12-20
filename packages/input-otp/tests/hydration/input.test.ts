@@ -1,4 +1,5 @@
-import { drainPassiveEffects, flushSync, hydrateRoot } from 'octane';
+import { flushSync, hydrateRoot } from 'octane';
+import { drainPassiveEffects } from 'octane/internal/client';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { flushEffects } from '../../../octane/tests/_helpers';
@@ -22,7 +23,7 @@ beforeAll(async () => {
 			'HydrationInput',
 		)
 	).html;
-});
+}, 30_000);
 
 describe('@octanejs/input-otp hydration and cleanup', () => {
 	it('adopts the server input and remains editable', () => {

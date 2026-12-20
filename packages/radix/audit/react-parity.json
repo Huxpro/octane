@@ -11,16 +11,9 @@
     "integrity": "sha256:034b075b204bcd82bc7d52c82954e5204e7aa5493d34f3b534bc0440c785e571",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/radix/src"],
-      "include": ["\\.ts$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/radix/src"], "include": ["\\.ts$"], "exclude": [] },
     "tests": {
       "roots": ["packages/radix/tests/differential", "packages/radix/tests/parity"],
       "include": ["\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
     }
   },
   "lanes": [
@@ -70,8 +63,8 @@
             },
             {
               "id": "differential:radix-collapsible",
-              "testName": "Collapsible: closed \u2192 open \u2192 closed, byte-identical",
-              "fullName": "differential: @octanejs/radix vs real Radix on React Collapsible: closed \u2192 open \u2192 closed, byte-identical"
+              "testName": "Collapsible: closed → open → closed, byte-identical",
+              "fullName": "differential: @octanejs/radix vs real Radix on React Collapsible: closed → open → closed, byte-identical"
             },
             {
               "id": "differential:radix-accordion-single",
@@ -148,12 +141,12 @@
         {
           "path": "packages/radix/tests/_fixtures/radix-diff.tsrx",
           "role": "support",
-          "sha256": "0bab8d77b6897d720fcdfd227a2fc215226aef193870f92597feebf684d2bad7"
+          "sha256": "105ab192bd4600c6f98010ebbfe8e3911b73f6bb9b640a5c8eb592bc820179a5"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/radix/audit/upstream.lock.json",
@@ -163,7 +156,7 @@
         {
           "path": "packages/radix/audit/test-classifications.json",
           "role": "support",
-          "sha256": "f79be73ada5b4f08dd8131fc8ab9a1bc4c6a2a35dad6743e83e65b4f20bc6caa"
+          "sha256": "9cc9c539a3a1e98cbc838603f910c3c96404c2dac3f0fb196f00cabf6d7ca76e"
         },
         {
           "path": "packages/radix/scripts/check-upstream-ledger.mjs",
@@ -178,7 +171,7 @@
         {
           "path": "packages/radix/audit/export-crosswalk.json",
           "role": "support",
-          "sha256": "5115fa8235e1a41a7cdcd30e6a756971770fc1b5ee2d1e208e40d9374fde0030"
+          "sha256": "cbc4dc8eb34ed05d56f59fcfee5b00fa36c8d21d4352b5473419e0c137309561"
         }
       ]
     },

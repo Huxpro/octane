@@ -43,14 +43,14 @@ export function CustomElementChildren() @{
 function NestedUse(props) @{
 	const c = use(props.c);
 	const d = use(props.d);
-	<span id="nested-use-values">{c + d as string}</span>
+	<span id="nested-use-values">{(c + d) as string}</span>
 }
 
 function ParentUse(props) @{
 	const a = use(props.a);
 	const b = use(props.b);
 	<div id="parent-use-values">
-		{a + b as string}
+		{(a + b) as string}
 		<NestedUse c={props.c} d={props.d} />
 	</div>
 }
@@ -136,16 +136,14 @@ function ReadRecoveryContext(props) @{
 
 export function ContextErrorRecovery(props) @{
 	<>
-		<RecoveryContext.Provider value="outer">
-			@try {
-				<RecoveryContext.Provider value="inner">
+		<RecoveryContext value="outer">
+			<Suspense fallback={<b id="context-fallback">{'Loading'}</b>}>
+				<RecoveryContext value="inner">
 					<ThrowContextError error={props.error} />
-				</RecoveryContext.Provider>
-			} @catch (error) {
-				<b id="context-error">{error.message as string}</b>
-			}
+				</RecoveryContext>
+			</Suspense>
 			<ReadRecoveryContext id="context-after-error" />
-		</RecoveryContext.Provider>
+		</RecoveryContext>
 		<ReadRecoveryContext id="context-outside-provider" />
 	</>
 }
@@ -157,8 +155,9 @@ export function ActionStateRenderReplay(props) @{
 	<section id="action-state-replay">
 		@try {
 			const label = use(props.promise);
-			<strong id="action-state-value">{label + ':' + actionState + ':' +
-				localState as string}</strong>
+			<strong id="action-state-value">
+				{(label + ':' + actionState + ':' + localState) as string}
+			</strong>
 		} @pending {
 			<i id="action-state-fallback">{'loading'}</i>
 		}

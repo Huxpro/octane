@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/alien-signals",
-  "version": "0.0.13",
+  "version": "0.1.32",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -43,11 +43,9 @@
     "upstream:verify": "node ../../scripts/react-port/materialize.mjs run --check --package-dir .",
     "parity:inventory": "node ../../scripts/react-parity/alien-signals-runtime-inventory.mjs"
   },
-  "dependencies": {
-    "alien-signals": "catalog:default"
-  },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "alien-signals": "^3.2.1",
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "20.11.2",
@@ -57,10 +55,11 @@
     "@types/node": "catalog:default",
     "@types/react": "catalog:default",
     "@types/react-dom": "catalog:default",
+    "alien-signals": "catalog:default",
     "bun": "1.3.14",
     "octane": "workspace:*",
-    "react": "catalog:default",
-    "react-dom": "catalog:default",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
     "vitest": "catalog:default"
   }
 }

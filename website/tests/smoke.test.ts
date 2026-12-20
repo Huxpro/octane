@@ -3,7 +3,7 @@
 // boundaries; detailed copy and visual behavior belong to focused tests.
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, waitFor, cleanup } from '@octanejs/testing-library';
-import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router';
+import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router/compiled';
 import bundleSizeBaseline from '../../benchmarks/baselines/local/bundle-size.json';
 import threeRendererBaseline from '../../benchmarks/baselines/local/three-renderer.json';
 import weatherAppLighthouseBaseline from '../../benchmarks/baselines/local/weather-app-lighthouse.json';
@@ -14,8 +14,8 @@ import { BINDING_CATEGORIES, BINDING_COUNT } from '../src/content/bindings.ts';
 import {
 	FRAMEWORK_INTEGRATIONS,
 	FRAMEWORK_INTEGRATION_COUNT,
-	frameworkIntegrationRepositoryHref,
 } from '../src/content/framework-integrations.ts';
+import { ecosystemPackageGuideHref } from '../src/lib/ecosystem-presentation.ts';
 import {
 	FRAMEWORK_CARDS,
 	HOME_SUMMARY,
@@ -75,16 +75,22 @@ function expectedBarCount(card: BenchCard): number {
 }
 
 function atStableChartPrecision(card: BenchCard) {
+	const stable = (value: unknown) =>
+		typeof value === 'number' ? Number(value.toPrecision(15)) : value;
 	return {
 		...card,
 		rows: card.rows.map((row) =>
+			Object.fromEntries(Object.entries(row).map(([key, value]) => [key, stable(value)])),
+		),
+		// Range ends are geometric means too, so they carry the same libc ULP noise.
+		ceilings:
+			card.ceilings &&
 			Object.fromEntries(
-				Object.entries(row).map(([key, value]) => [
-					key,
-					typeof value === 'number' ? Number(value.toPrecision(15)) : value,
+				Object.entries(card.ceilings).map(([op, ends]) => [
+					op,
+					Object.fromEntries(Object.entries(ends).map(([key, value]) => [key, stable(value)])),
 				]),
 			),
-		),
 	};
 }
 
@@ -182,13 +188,20 @@ describe('website routes', () => {
 		for (const card of FRAMEWORK_CARDS) {
 			const keys = card.series.map((series) => series.key);
 			if (card.id === 'svg-dashboard') {
-				expect(keys).toEqual(['octane-tsrx', 'react', 'solid', 'svelte']);
+				expect(keys).toEqual(['octane-tsrx', 'react', 'solid', 'svelte', 'inferno']);
 			} else if (card.id === 'spa-navigation') {
-				expect(keys).toEqual(['octane-tsrx', 'octane-jsx', 'react', 'solid', 'vue-vapor']);
+				expect(keys).toEqual([
+					'octane-tsrx',
+					'octane-jsx',
+					'react',
+					'solid',
+					'vue-vapor',
+					'inferno',
+				]);
 			} else {
 				expect(keys, card.id).toContain('preact');
 			}
-			if (card.id === 'streaming-ssr' || card.id === 'spa-navigation') {
+			if (card.id === 'streaming-ssr' || card.id === 'spa-navigation' || card.id === 'uibench') {
 				expect(keys, card.id).not.toContain('svelte');
 			} else {
 				expect(keys, card.id).toContain('svelte');
@@ -198,15 +211,38 @@ describe('website routes', () => {
 				if (card.id !== 'svg-dashboard' && card.id !== 'spa-navigation') {
 					expect(typeof row.preact, `${card.id}/${row.op}/preact`).toBe('number');
 				}
-				if (card.id !== 'streaming-ssr' && card.id !== 'spa-navigation') {
+				if (card.id !== 'streaming-ssr' && card.id !== 'spa-navigation' && card.id !== 'uibench') {
 					expect(typeof row.svelte, `${card.id}/${row.op}/svelte`).toBe('number');
 				}
 			}
 		}
 
 		const summaryKeys = HOME_SUMMARY.series.map((series) => series.key);
-		expect(summaryKeys).toEqual(expect.arrayContaining(['react', 'preact', 'svelte']));
+		expect(summaryKeys).toEqual(expect.arrayContaining(['react', 'preact', 'svelte', 'inferno']));
 		expect(summaryKeys).not.toContain('react-uncompiled');
+
+		const uibench = FRAMEWORK_CARDS.find((card) => card.id === 'uibench')!;
+		expect(uibench.series.map((series) => series.key)).toEqual([
+			'octane-tsrx',
+			'react',
+			'preact',
+			'solid',
+			'ripple',
+			'vue-vapor',
+			'inferno',
+		]);
+		expect(uibench.rows).toHaveLength(96);
+		for (const diagnostic of ['cases', 'elements_largest', 'identity_shared']) {
+			expect(
+				uibench.rows.some((row) => row.op === diagnostic),
+				diagnostic,
+			).toBe(false);
+		}
+		for (const row of uibench.rows) {
+			for (const series of uibench.series) {
+				expect(typeof row[series.key], `${uibench.id}/${row.op}/${series.key}`).toBe('number');
+			}
+		}
 
 		const memoWall = FRAMEWORK_CARDS.find((card) => card.id === 'memo-wall')!;
 		expect(memoWall.series.map((series) => series.key)).toEqual(
@@ -289,8 +325,9 @@ describe('website routes', () => {
 		);
 		expect(whyQuestions).toEqual([
 			'What does moving a React app to Octane look like?',
-			'Why not build Octane on signals?',
+			'What does Strong mode add?',
 		]);
+		expect(findLink(why, '/docs/strong-mode')).toBeTruthy();
 		expect(why.querySelector('.why-coda')?.textContent?.trim()).toBeTruthy();
 		expect(findLink(why, '/docs/tsrx-vs-tsx')).toBeTruthy();
 		const bindingLinks = Array.from(why.querySelectorAll<HTMLAnchorElement>('.why-rail-tile'));
@@ -503,6 +540,7 @@ describe('website routes', () => {
 		expect(container.querySelector('.prose h1')?.textContent?.trim()).toBe(doc.title);
 		expect(container.querySelectorAll('.prose .doc-hero')).toHaveLength(1);
 		expect(container.querySelector('.prose .doc-lede')?.textContent?.trim()).toBeTruthy();
+		expect(container.querySelector('.prose p.doc-lede p')).toBeNull();
 		expect(doc.sections?.length).toBeGreaterThan(0);
 		const toc = container.querySelector('nav[aria-label="On this page"]')!;
 		const sidebar = container.querySelector('.sidebar-nav')!;
@@ -582,18 +620,55 @@ describe('website routes', () => {
 		const packages = BINDING_CATEGORIES.flatMap((category) => category.packages);
 
 		const packageLinks = Array.from(
-			container.querySelectorAll<HTMLAnchorElement>('.binding-directory a[href*="/packages/"]'),
+			container.querySelectorAll<HTMLAnchorElement>(
+				'.ecosystem-entity[id^="binding-"] a[href*="/packages/"]',
+			),
 		);
 		expect(packageLinks).toHaveLength(BINDING_COUNT);
 		expect(container.querySelector('.doc-eyebrow')?.textContent).toBe(
-			`${BINDING_COUNT} first-party bindings`,
+			`${FRAMEWORK_INTEGRATION_COUNT} integrations · ${BINDING_COUNT} bindings`,
 		);
-		for (const packageName of packages) {
+		for (const binding of packages) {
+			const packageName = binding.packageName;
 			const directory = packageName.slice('@octanejs/'.length);
 			const href = `https://github.com/octanejs/octane/tree/main/packages/${directory}`;
 			const link = packageLinks.find((candidate) => candidate.getAttribute('href') === href);
-			expect(link?.textContent).toBe(packageName);
+			expect(link?.textContent).toContain(packageName);
 		}
+
+		const communityHeading = container.querySelector('#community-bindings')!;
+		const communityDirectory = container.querySelector('.community-binding-directory')!;
+		expect(communityHeading).toBeTruthy();
+		expect(communityDirectory).toBeTruthy();
+		expect(
+			communityHeading.compareDocumentPosition(communityDirectory) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
+		const communityIntro = container.querySelector('#community-bindings + p')!;
+		const communityIntroText = communityIntro.textContent?.replace(/\s+/g, ' ') ?? '';
+		expect(communityIntroText).toContain('curated selection');
+		expect(communityIntroText).toContain('not exhaustive');
+		const discoveryLink = container.querySelector<HTMLAnchorElement>(
+			'a.community-binding-discovery',
+		)!;
+		expect(discoveryLink.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+			'Explore community packages that depend on Octane on GitHub. ↗',
+		);
+		const discoveryParagraph = discoveryLink.parentElement!;
+		expect(discoveryParagraph.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+			'Looking for more? Explore community packages that depend on Octane on GitHub. ↗',
+		);
+		expect(communityDirectory.contains(discoveryParagraph)).toBe(false);
+		expect(
+			communityDirectory.compareDocumentPosition(discoveryParagraph) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(discoveryLink.getAttribute('href')).toBe(
+			'https://github.com/octanejs/octane/network/dependents?dependent_type=PACKAGE',
+		);
+		expect(discoveryLink.target).toBe('_blank');
+		expect(discoveryLink.rel).toBe('noreferrer');
 	});
 
 	it('/docs/framework-integrations links every first-party framework integration', async () => {
@@ -609,13 +684,15 @@ describe('website routes', () => {
 			`${FRAMEWORK_INTEGRATION_COUNT} first-party framework integrations`,
 		);
 		for (const integration of FRAMEWORK_INTEGRATIONS) {
-			const href = frameworkIntegrationRepositoryHref(integration.packageName);
+			const href = ecosystemPackageGuideHref(integration.packageName);
 			const link = packageLinks.find((candidate) => candidate.getAttribute('href') === href);
 			expect(link?.textContent).toBe(integration.packageName);
 		}
-		expect(findLink(container, '/docs/bindings#find-a-binding')?.textContent).toContain(
-			'TanStack bindings',
+		const tanstackBindings = Array.from(container.querySelectorAll<HTMLAnchorElement>('a')).find(
+			(link) => link.textContent?.includes('TanStack bindings'),
 		);
+		expect(tanstackBindings?.getAttribute('href')).toContain('/docs/bindings?q=TanStack');
+		expect(tanstackBindings?.getAttribute('href')).toContain('kind=binding');
 	});
 
 	it('an unknown route renders the root notFoundComponent inside the layout', async () => {

@@ -1,5 +1,23 @@
 /** Pure element-value operations shared without coupling renderer runtime graphs. */
 
+// Script data keeps HTML character references literally. Only opening and
+// closing script tokens need escaping before a whole body enters HTML.
+const INLINE_SCRIPT_TOKEN = /(<\/|<)(s)(cript)/gi;
+
+export function escapeInlineScriptContent(value: string): string {
+	return value.replace(
+		INLINE_SCRIPT_TOKEN,
+		(_match, prefix: string, s: string, suffix: string) =>
+			`${prefix}${s === 's' ? '\\u0073' : '\\u0053'}${suffix}`,
+	);
+}
+
+export function parsedInlineScriptContent(value: string): string {
+	return escapeInlineScriptContent(value).replace(/\r\n?|\u0000/g, (match) =>
+		match === '\u0000' ? '\uFFFD' : '\n',
+	);
+}
+
 /** Apply component defaults to a newly allocated public element props object. */
 export function applyElementDefaultProps(type: any, props: any): void {
 	const defaults = type?.defaultProps;
@@ -46,4 +64,40 @@ export function childrenIterator(children: any): (() => Iterator<any>) | null {
 		(typeof Symbol === 'function' && (children as any)[Symbol.iterator]) ||
 		(children as any)['@@iterator'];
 	return typeof iterator === 'function' ? iterator : null;
+}
+
+/**
+ * The text one renderable `<textarea>` child contributes to its default value.
+ * Textarea content is RCDATA: the HTML parser keeps markup and comments inside
+ * it as literal text, so neither renderer can place an element or a hydration
+ * marker there. Strings and numbers render, the empty values (null, undefined,
+ * booleans) render nothing, and arrays or iterables concatenate their items.
+ * Any other value goes to `reject`, which throws the renderer's own error.
+ */
+export function textareaChildText(value: unknown, reject: (child: unknown) => never): string {
+	if (value == null || typeof value === 'boolean') return '';
+	if (typeof value === 'string') return value;
+	if (typeof value === 'number' || typeof value === 'bigint') return '' + value;
+	let items: Iterable<unknown>;
+	if (Array.isArray(value)) items = value;
+	else {
+		const iterator = childrenIterator(value);
+		if (iterator === null) return reject(value);
+		items = { [Symbol.iterator]: () => iterator.call(value) };
+	}
+	let text = '';
+	for (const item of items) text += textareaChildText(item, reject);
+	return text;
+}
+
+/** Name a non-text `<textarea>` child for its error message. */
+export function describeTextareaChild(
+	value: unknown,
+	isElement: (value: unknown) => boolean,
+): string {
+	return isElement(value)
+		? 'an element'
+		: typeof value === 'object'
+			? 'an object'
+			: 'a ' + typeof value;
 }

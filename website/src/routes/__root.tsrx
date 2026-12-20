@@ -1,7 +1,12 @@
-import { Body, Head, HeadContent, Html, Scripts, createRootRoute } from '@octanejs/tanstack-router';
+'use strong';
+
+import { trustHTML } from 'octane';
+import { Body, Head, Html, Scripts, createRootRoute } from '@octanejs/tanstack-router/compiled';
+import { SiteHeadContent } from '../components/SiteHeadContent.tsrx';
 import { MainLayout } from '../layouts/MainLayout.tsrx';
 import { NotFound } from '../pages/not-found/NotFound.tsrx';
 import { DEFAULT_TITLE } from '../hooks/use-title.ts';
+import { socialImageMeta } from '../lib/social-image.ts';
 
 const BASE_STYLES = `
 :root {
@@ -14,6 +19,7 @@ const BASE_STYLES = `
 	--accent: #ff415a;
 	--accent-hover: #ff5d72;
 	--accent-text: #ff5d72;
+	--accent-fill-hover: #ff5d72;
 	--on-accent: #16181d;
 	--border: rgba(255, 255, 255, 0.1);
 	--border-strong: rgba(255, 255, 255, 0.22);
@@ -52,7 +58,8 @@ const BASE_STYLES = `
 	--accent: #ff415a;
 	--accent-hover: #c81e37;
 	--accent-text: #d81f38;
-	--on-accent: #ffffff;
+	--accent-fill-hover: #ff5d72;
+	--on-accent: #16181d;
 	--border: rgba(0, 0, 0, 0.12);
 	--border-strong: rgba(0, 0, 0, 0.22);
 	--surface-subtle: rgba(0, 0, 0, 0.025);
@@ -108,6 +115,11 @@ a:hover {
 ::selection {
 	background: rgba(255, 65, 90, 0.45);
 }
+/* Browser link-to-text highlights should follow the site's palette, too. */
+::target-text {
+	background: var(--accent);
+	color: var(--on-accent);
+}
 pre.shiki {
 	background: var(--code-bg) !important;
 	border: 1px solid var(--border);
@@ -142,19 +154,21 @@ pre.shiki {
 // Octane never renders it — so it does not participate in hydration. Placed
 // AFTER the theme-color <meta> below so it already exists to update; still in
 // <head>, so it runs before the body paints.
-const THEME_INIT = `(function(){var s=null;try{s=localStorage.getItem('octane-theme');}catch(e){}try{var t=(s==='light'||s==='dark')?s:(window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#23272f');}catch(e){}})();`;
+const THEME_INIT = trustHTML(
+	`(function(){var s=null;try{s=localStorage.getItem('octane-theme');}catch(e){}try{var t=(s==='light'||s==='dark')?s:(window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#23272f');}catch(e){}})();`,
+);
 
 function RootDocument(props: { children?: unknown }) @{
 	<Html lang="en">
 		<Head>
-			<HeadContent />
+			<SiteHeadContent />
 			{/* theme-color is owned by the client (the pre-paint script and toggle
     mutate it), so it lives here in the shell — NOT in the route head()
     config. A router-managed tag is recreated from head() on every client
     navigation, which would reset it to the dark default; a static shell
     tag persists, so the light value survives route changes. */}
 			<meta name="theme-color" content="#23272f" />
-			<script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
+			<script dangerouslySetInnerHTML={THEME_INIT} />
 		</Head>
 		<Body>
 			{props.children}
@@ -173,7 +187,8 @@ export const Route = createRootRoute({
 			},
 			{
 				name: 'description',
-				content: 'Octane — React\'s programming model, compiled ahead of time. No VDOM, no rules of hooks.',
+				content:
+					"Octane — React's programming model, compiled ahead of time. No VDOM, no rules of hooks.",
 			},
 			{ title: DEFAULT_TITLE },
 			{
@@ -190,24 +205,12 @@ export const Route = createRootRoute({
 			},
 			{
 				property: 'og:description',
-				content: 'React\'s programming model, compiled ahead of time. No VDOM, no rules of hooks.',
+				content: "React's programming model, compiled ahead of time. No VDOM, no rules of hooks.",
 			},
-			{
-				property: 'og:image',
-				content: 'https://octanejs.dev/og-image.png',
-			},
-			{
-				property: 'og:image:width',
-				content: '1200',
-			},
-			{
-				property: 'og:image:height',
-				content: '630',
-			},
-			{
-				property: 'og:image:alt',
-				content: 'Octane — React\'s programming model, compiled ahead of time',
-			},
+			...socialImageMeta(
+				'/og-image.png',
+				"Octane — React's programming model, compiled ahead of time",
+			),
 			{
 				name: 'twitter:card',
 				content: 'summary_large_image',
