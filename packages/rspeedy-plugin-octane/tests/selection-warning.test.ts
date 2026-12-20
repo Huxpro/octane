@@ -94,6 +94,7 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 			hostKey: './src/fallback/host-key.ts',
 			hostAttribute: './src/fallback/host-attribute.ts',
 			rootEvent: './src/fallback/root-event.ts',
+			mixed: './src/fallback/mixed.ts',
 			lazy: './src/lazy.ts',
 		});
 		expect(warnings).toHaveLength(1);
@@ -109,6 +110,9 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 			),
 		]);
 		expect(entryCauses(warning, 'fragment')).toEqual([
+			expect.stringMatching(
+				/^src\/fallback\/Fragment\.tsrx {2}1 of 1 templates could not be compiled.*\[partial-program-coverage\]$/,
+			),
 			expect.stringMatching(/^src\/fallback\/Fragment\.tsrx:4:3 {2}a fragment <>…<\/>/),
 		]);
 		expect(entryCauses(warning, 'hole')).toEqual([
@@ -116,7 +120,7 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 		]);
 		expect(entryCauses(warning, 'hostKey')).toEqual([
 			expect.stringMatching(
-				/^src\/fallback\/HostKey\.tsrx {2}1 of 1 templates could not be compiled.*`key` on a host element.*\[partial-program-coverage\]$/,
+				/^src\/fallback\/HostKey\.tsrx {2}1 of 1 templates could not be compiled.*host `key`.*\[partial-program-coverage\]$/,
 			),
 		]);
 		expect(entryCauses(warning, 'hostAttribute')).toEqual([
@@ -126,10 +130,24 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 		]);
 		expect(entryCauses(warning, 'rootEvent')).toEqual([
 			expect.stringMatching(
+				/^src\/fallback\/RootEvent\.tsrx {2}1 of 2 templates could not be compiled.*\[partial-program-coverage\]$/,
+			),
+			expect.stringMatching(
 				/^src\/fallback\/RootEvent\.tsrx:3:25 {2}an event handler \(bindtap\) on a component's root element/,
 			),
 		]);
+		// A located cause elsewhere in the module does not explain an unaddressed
+		// template, so the coverage line stays beside it.
+		expect(entryCauses(warning, 'mixed')).toEqual([
+			expect.stringMatching(
+				/^src\/fallback\/Mixed\.tsrx {2}1 of 2 templates could not be compiled.*\[partial-program-coverage\]$/,
+			),
+			expect.stringMatching(/^src\/fallback\/Mixed\.tsrx:12:3 {2}<Row \/> renders a component/),
+		]);
 		expect(entryCauses(warning, 'lazy')).toEqual([
+			expect.stringMatching(
+				/^src\/LazyApp\.tsrx {2}1 of 4 templates could not be compiled.*\[partial-program-coverage\]$/,
+			),
 			expect.stringMatching(
 				/^src\/LazyApp\.tsrx:3:18 {2}`lazy` from octane \[unsupported-runtime-use\]$/,
 			),

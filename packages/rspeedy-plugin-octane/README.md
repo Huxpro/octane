@@ -243,7 +243,9 @@ template that could not be addressed is reported per module with its template
 count, because the compiler does not record which host prop declined it; the
 usual cause is a host prop the main-thread backend does not emit (on `view` and
 `text`, anything beyond `class`, `id`, events, and `main-thread:ref`, such as
-`style`, `data-*`, or `lynx-test-tag`).
+`style`, `data-*`, or `lynx-test-tag`); a host `key`, `children` prop, string
+event handler, or static string ref also declines one. That line is printed even
+when the same module has located causes, which may be unrelated to it.
 Development and watch builds never select the dedicated path and stay quiet, as
 does an explicit `core: 'universal'`. The warning is diagnostic only: it reads
 the decision after it is made and never changes which path is selected.

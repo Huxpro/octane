@@ -73,7 +73,7 @@ const DESCRIPTIONS = {
 	'opaque-runtime-access': (cause) =>
 		`opaque access to the octane runtime (${named(cause.name, 'namespace or dynamic import')})`,
 	'partial-program-coverage': (cause) =>
-		`${cause.total - cause.addressed} of ${cause.total} templates could not be compiled to resident programs: a host element carries a prop the main-thread backend does not emit (\`view\` and \`text\` take only \`class\`, \`id\`, events, and \`main-thread:ref\`, so \`style\`, \`data-*\`, or \`lynx-test-tag\` decline), or \`key\` on a host element, a string event handler, or a static string ref`,
+		`${cause.total - cause.addressed} of ${cause.total} templates could not be compiled to resident programs (on \`view\`/\`text\`, any host prop besides \`class\`, \`id\`, events, and \`main-thread:ref\`, such as \`style\`, \`data-*\`, or \`lynx-test-tag\`; or a host \`key\`, \`children\` prop, string event handler, or static string ref)`,
 	'compiled-program-unsupported-main-thread-prop': (cause) =>
 		`main-thread attribute \`${named(cause.name, 'main-thread:*')}\``,
 	'compiled-program-unsupported-template-feature': (cause) =>
@@ -107,19 +107,6 @@ export function formatLynxFallbackCause(cause, root) {
 }
 
 /**
- * A module-level template count says less than a located site in the same
- * module, which usually explains the uncompiled template itself.
- */
-function withoutExplainedCoverage(causes) {
-	const located = new Set(
-		causes.filter((cause) => Number.isSafeInteger(cause.line)).map((cause) => cause.module),
-	);
-	return causes.filter(
-		(cause) => cause.code !== 'partial-program-coverage' || !located.has(cause.module),
-	);
-}
-
-/**
  * Render the fallback, or return null when nothing fell back.
  *
  * `core` is `'fallback'` when automatic core selection chose Universal, and
@@ -147,7 +134,7 @@ export function formatLynxSelectionFallbackWarning({ core, application, entries,
 	for (const entry of entries) {
 		if (entry.causes.length === 0) continue;
 		lines.push(`  entry "${entry.name}":`);
-		for (const cause of withoutExplainedCoverage(entry.causes)) {
+		for (const cause of entry.causes) {
 			lines.push(`    - ${formatLynxFallbackCause(cause, root)}`);
 		}
 	}
