@@ -1460,6 +1460,85 @@ describe('Lynx compiled component with its own state on the Block core', () => {
 		expect(paint(block.main.commits).tree).toContain('once');
 	});
 
+	it('keeps a draft prepared beside a rejected replay consistent with the state it publishes', async () => {
+		vi.useFakeTimers();
+		try {
+			let setA!: (value: number) => void;
+			let setB!: (value: number) => void;
+			const Pair = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, function Pair() {
+				const [a, updateA, getA] = useState(0, 'a');
+				const [b, updateB, getB] = useState(0, 'b');
+				setA = updateA;
+				setB = updateB;
+				return lynxProgramValue(
+					CARD_COMPILER_PROGRAM,
+					['card', `a${a}`, 'card-meta', noop, `a${a} b${b}`],
+					[
+						{
+							kind: 'scalar',
+							purity: 'pure',
+							escape: 'component-render',
+							sources: [getA],
+							slots: [1],
+							run: () => [`a${getA()}`],
+						},
+						{
+							kind: 'scalar',
+							purity: 'pure',
+							escape: 'component-render',
+							sources: [getA, getB],
+							slots: [4],
+							run: () => [`a${getA()} b${getB()}`],
+						},
+					],
+				) as never;
+			});
+			const block = blockColumn<Record<string, never>>(
+				createLynxBlockCore({ templateRuns: () => false }),
+			);
+			await block.render(Pair as LynxComponent<Record<string, never>>, {});
+
+			setA(1);
+			await flushMicrotasks();
+			expect(block.main.commits).toHaveLength(2);
+			// Lands while the replay of `a` awaits its ACK, so it is prepared as a draft.
+			setB(1);
+			await flushMicrotasks();
+			expect(block.main.commits).toHaveLength(2);
+			const rejected = block.main.commits[1]!;
+			block.main.reject(rejected, 'injected replay rejection');
+			await block.settle(block.background.flushTransport());
+			// What main shows: every accepted frame's text values, in order.
+			const shown = () => {
+				const values = new Map<number, unknown>();
+				for (const commit of block.main.commits) {
+					if (commit === rejected) continue;
+					for (const command of (
+						commit.batch as {
+							commands: { op: string; id: number; props?: { value?: unknown } }[];
+						}
+					).commands) {
+						if ((command.op === 'create' || command.op === 'update') && command.props?.value) {
+							values.set(command.id, command.props.value);
+						}
+					}
+				}
+				return [...values.values()] as string[];
+			};
+			// The rejected frame published nothing, so whichever `a` the next frame
+			// reflects, the label and the detail that reads it must agree.
+			const [label, detail] = shown();
+			expect(detail).toBe(`${label} b1`);
+
+			setA(2);
+			await block.settle(block.background.flushTransport());
+			expect(shown()).toEqual(['a2', 'a2 b1']);
+		} finally {
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
 	it('drains a prepared scalar draft before teardown requested during acknowledgement', async () => {
 		let computationRuns = 0;
 		let setCount!: (value: number | ((previous: number) => number)) => void;

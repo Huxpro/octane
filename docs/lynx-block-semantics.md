@@ -390,17 +390,31 @@ hook journals waiting for its matching ACK. One bounded logical draft may be
 prepared beside it; newer state notifications replace that draft instead of
 adding an unbounded queue.
 
-Only compiler-proved pure scalar dirty computations may run before the sent
-version settles. When no non-empty frame occupies the commit lane, the queued
-render computes directly and allocates no detached draft. A prepared hook draft
-and its output values are detached, but they do not write a host slot, send a
-message, publish a listener/ref, or run lifecycle work. Structural regions,
-caller-driven prop renders, scoped row renders, and unknown computations retain
-the serialized path. A scalar dependency group that also writes an authored
-host-ref slot stays serialized too: refs are absent from the template value map
-and must be rebound as one complete ownership snapshot at ACK. If an accepted
-render changes the computation closure before the logical draft can apply, the
-draft is discarded and recomputed from the new accepted state.
+Only compiler-proved dirty computations may run before the sent version
+settles: pure scalar computations, and descriptor-pure structural computations
+(`@if`/`@switch` branch and keyed-range descriptors). When no non-empty frame
+occupies the commit lane, the queued render computes directly and allocates no
+detached draft. A prepared hook draft and its output values are detached, but
+they do not write a host slot, send a message, publish a listener/ref, or run
+lifecycle work. A structural draft holds only the descriptor; resolving it into
+branch templates and keyed rows (row bodies, row scopes, range diffs) happens
+when the draft is adopted, after the sent version settles. Caller-driven prop
+renders, scoped row renders, and unknown computations retain the serialized
+path. A dependency group that also writes an authored host-ref slot stays
+serialized too: refs are absent from the template value map and must be rebound
+as one complete ownership snapshot at ACK.
+
+A draft reads the state the sent version will publish, not only the accepted
+state. When the sent version is itself a dirty replay, its consumed updates are
+still queued until its ACK, so the draft re-projects those cells from the queue
+as well; at adoption their consumption rebases onto what the ACK already
+published, so no update applies twice. Outputs are selected by the draft's own
+cells only, because the sent frame already carries every output that reads
+nothing else. The draft is discarded and recomputed from the new accepted state
+when an accepted render changes the computation closure before the draft can
+apply (a full render in flight always does), or when the sent dirty frame is
+rejected, since its updates then remain queued and no frame carried their
+outputs.
 
 The linearization points are:
 
