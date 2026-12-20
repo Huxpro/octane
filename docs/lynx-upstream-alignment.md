@@ -16,7 +16,7 @@ upstream 发任何东西，也没有合并任何 PR。
    `d5175ca89` 的 tree 完全相同（`8dd18396a5`）。直接 `git merge upstream/main`
    会把整个仓库当成 add/add；先用一个 `-s ours` 的 bridge merge 接上 history，
    之后才是正常的三方合并（§3.1）。
-2. **实际距离**：从同步点算，upstream 多 2,343 个 commit（16,057 个文件），候选
+2. **实际距离**：从同步点算，upstream 多 2,343 个 commit（约 16,000 个文件，口径见 §2.1），候选
    多 695 个非 merge commit（1,288 个文件）。两边都改过的文件只有 **191 个**。
 3. **试合并**：138 个文件冲突。其中约 95 个是机械的（80 个
    `audit/react-parity.json` 的 lockfile hash、lockfile、生成文件、CI）。剩下
@@ -31,7 +31,7 @@ upstream 发任何东西，也没有合并任何 PR。
    合了一份 997 行的 plan（`docs/lynx-compiler-backend-plan.md`），**明确把
    `new-lynx` 列为 prior art**，并决定「在 `main` 上独立实现，把 fork 的代码按
    reviewed slice 移植过去」。之后只落了 Phase 1 的 benchmark 和 Phase 2 的第一
-   个 kernel slice（`owner-kernel/hooks.ts`），10 月 4 日以后没有新进展：没有
+   个 kernel slice（`owner-kernel/hooks.ts`），10 月 4 日以后实现上没有新进展：没有
    `target: 'lynx'`，没有 `compile-lynx.js`。
 6. **推荐**：在 R1 动 compiler 之前先做一次 catch-up merge，之后按固定节奏
    merge，同时让 R1/R2 的新接口直接落在 upstream plan 定的 seam 上。把握见 §5。
@@ -47,7 +47,7 @@ upstream 发任何东西，也没有合并任何 PR。
 | fork `main`（`6079a6804`）对应的 upstream commit | `8337240a58`（#723），tree 相同 |
 | `new-lynx` 最后一次同步 upstream | `5f770ce95d`「merge upstream octane v0.1.47 (d5175ca8)」，PR #229，2026-08-28 |
 | 逻辑同步点 | fork `d5175ca89` ≡ upstream `2cb7ee288`（2026-08-26），tree 都是 `8dd18396a5` |
-| upstream 从同步点到现在 | 2,343 个 commit，16,057 个文件，+2.68M / −254k 行；`octane` 0.1.47 → 0.42.0 |
+| upstream 从同步点到现在 | 2,343 个 commit；改动的文件数随 rename detection 口径不同：完整 rename detection（`diff.renameLimit=30000`）16,057，git 默认设置 16,351，不做 rename detection（`--no-renames`）16,980；+2.68M / −254k 行；`octane` 0.1.47 → 0.42.0 |
 | `new-lynx` 从同步点到现在 | 630 个非 merge commit，1,217 个文件 |
 | 候选从同步点到现在 | 695 个非 merge commit，1,288 个文件（比 `new-lynx` 多 86 个 commit） |
 | upstream 的速度 | 12 月前 20 天 446 个 commit |
@@ -162,14 +162,15 @@ upstream 的 core 没有。缺的 export 主要是：
   and remove universal-renderer dependency」，open，无 comment、无 assignee、
   无关联 PR。
 - 2026-10-04 `trueadm` 合了 5 个引用它的 commit：
-  - #1699 `docs/lynx-compiler-backend-plan.md`（997 行，状态「approved」，§10
+  - #1699 `docs/lynx-compiler-backend-plan.md`（合入时 997 行，之后 #1707 和
+    #2103（10-17）又改过，现在 1,025 行；状态「approved」，§10
     的 9 个决定全部按推荐通过）；
   - #1714 `owner-kernel/hooks.ts`（Phase 2 的 slice 1：hook cell 和 update
     queue）；
   - #1707、#1710 lynx-render 的 first screen / adoption / wire bytes 测量
     （Phase 1）；
   - #1700 dense first mount 的修复。
-- 10 月 4 日之后：`owner-kernel/` 只被 #2238、#3237 顺带改过；没有
+- 10 月 4 日之后（实现上）：`owner-kernel/` 只被 #2238、#3237 顺带改过；没有
   `compile-lynx.js`，没有 `octane/internal/lynx-abi`，没有
   `packages/lynx/src/compiled/`，compiler 的 target 还是 `dom | universal |
   valdi`。Phase 2 的剩余 6 个 slice 和 Phase 3–8 都没开始。
@@ -216,7 +217,7 @@ upstream plan 对 fork 的判断（§2.4、§10 决定 1）：
 | 方案 | 内容 | 成本 | 风险 |
 | --- | --- | --- | --- |
 | **A. catch-up merge + 定期 merge，R1/R2 落在 upstream 的 seam 上** | 先合 #413 那一组 PR；做 bridge + 一次 catch-up merge；之后每 1–2 周 merge 一次；R1 的 `compile-lynx.js`、`owner-kernel/`、ABI 常量按 upstream plan 的位置和命名来 | 第一次：估计 1–2 周的 agent 工作（`universal-core.ts` 58 个 hunk、约 490 个真 type error、transport 的两个版本合一、CI 重新接）。之后每次 merge 的成本取决于还有多少 fork 代码留在 `universal-core.ts` 和 `compile-universal.js` 里 | catch-up 期间 R1–R4 停一下；旧的 universal-derived Lynx 路径也要移植到新 core，虽然路线图打算退役它；upstream 的 runtime redesign 可能带来不冲突但行为变了的地方，要靠 lynx 的 1,239 个测试兜 |
-| **B. 把 Lynx backend 整理成一组向 upstream 提的 PR** | 按 upstream plan 的 phase 顺序：kernel slice 2–7 → 手写 spike → `compile-lynx.js` → …，fork 只做暂存 | 每个 slice 要过 upstream 的 gate（universal / Three / conformance 套件、lynx-render AB/BA 九次采样）；节奏由 upstream review 决定 | 对外动作，要 Huxpro 决定；upstream 要求 signals + Strong 才算可用，范围比 #372 大；upstream 这条线已经停了两个半月，review 带宽未知 |
+| **B. 把 Lynx backend 整理成一组向 upstream 提的 PR** | 按 upstream plan 的 phase 顺序：kernel slice 2–7 → 手写 spike → `compile-lynx.js` → …，fork 只做暂存 | 每个 slice 要过 upstream 的 gate（universal / Three / conformance 套件、lynx-render AB/BA 九次采样）；节奏由 upstream review 决定 | 对外动作，要 Huxpro 决定；upstream 要求 signals + Strong 才算可用，范围比 #372 大；upstream 这条线的实现已经停了两个半月，review 带宽未知 |
 | **C. 暂不对齐，做到里程碑 1（R1–R4）再说** | 维持现状 | 现在是零 | 距离按每天约 20 个 commit 增长；R1 要改的 `compile.js` / `compile-universal.js` 正是 upstream 改得最多的地方（573 个 commit），R1 做完再合等于重做一遍 plumbing；拿不到 signals、Strong、runtime redesign |
 | **D. 一次性 rebase** | 把 695 个 commit rebase 到 upstream | 和 A 的冲突一样多，但要按 commit 重复解 | history 被改写，40 多个 open PR 全部失效；相对 A 没有任何好处 |
 
