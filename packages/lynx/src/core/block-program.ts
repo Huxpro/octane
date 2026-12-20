@@ -36,6 +36,14 @@ export interface LynxBlockProgramContext {
 	 */
 	afterCommit(task: () => void): void;
 	/**
+	 * Release a departing semantic owner after acknowledgement, ahead of every
+	 * `afterCommit` task of the same commit. A departing scope enqueues its
+	 * insertion/layout/passive cleanups when it is released, so releasing it
+	 * first puts every departure's cleanup before the effects of the scopes that
+	 * replaced it — the order the Universal core (and React) commit them in.
+	 */
+	afterDepartureCommit(task: () => void): void;
+	/**
 	 * Queue accepted insertion-effect work ahead of every layout phase. Lynx runs
 	 * this after native acknowledgement rather than synchronously blocking paint.
 	 */

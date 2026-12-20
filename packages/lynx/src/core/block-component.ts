@@ -130,6 +130,7 @@ import {
 import type { LynxBlockProgram, LynxBlockProgramContext } from './block-program.js';
 import {
 	LYNX_BLOCK_ACTIVITY,
+	LYNX_BLOCK_DYNAMIC_REGIONS,
 	LYNX_BLOCK_EMPTY_RANGES,
 	LYNX_BLOCK_NESTED_RANGES,
 	LYNX_BLOCK_PORTALS,
@@ -141,6 +142,12 @@ import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-fea
 import { encodeLynxProgramPropValue } from './host-prop-value.js';
 import { LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
 import type { LynxBlockListener } from './block-root.js';
+import type { LynxBlockRegionKind } from './block-dynamic-region-kind.js';
+import {
+	BLOCK_REGION_TEXT_IDENTITY,
+	blockRegionKeyedList,
+	blockRegionTextValue,
+} from './block-dynamic-region.js';
 
 /**
  * The universal value tags, reproduced rather than imported.
@@ -162,6 +169,7 @@ const UNIVERSAL_PROPS: symbol = Symbol.for('octane.universal.props');
 const UNIVERSAL_COMPONENT: symbol = Symbol.for('octane.universal.component');
 const UNIVERSAL_CHILDREN: symbol = Symbol.for('octane.universal.children');
 const UNIVERSAL_CONTEXT: symbol = Symbol.for('octane.universal.context');
+const UNIVERSAL_KEYED: symbol = Symbol.for('octane.universal.keyed');
 const UNIVERSAL_ACTIVITY: symbol | null = LYNX_BLOCK_ACTIVITY
 	? Symbol.for('octane.universal.activity')
 	: null;
@@ -511,6 +519,8 @@ interface RangeDefinition {
 	readonly slot: number;
 	readonly node: number;
 	readonly before?: number | null;
+	/** Compiler-assigned dynamic region kind; absent on every structural descriptor site. */
+	readonly region?: LynxBlockRegionKind;
 }
 
 interface RangeBranchState {
@@ -520,6 +530,19 @@ interface RangeBranchState {
 	readonly component?: LynxComponent<never>;
 	readonly hasKey?: boolean;
 	readonly authoredKey?: unknown;
+}
+
+/**
+ * One accepted value of an `element`/`text` dynamic region, as the single
+ * range member it becomes. `identity` is the template (or the text member);
+ * with the authored key it decides whether the next value updates this member
+ * or replaces it, exactly as a component region keys on component plus key.
+ */
+interface RegionMember {
+	readonly identity: unknown;
+	readonly hasKey: boolean;
+	readonly key: unknown;
+	readonly value: unknown;
 }
 
 interface RangeTryState {
@@ -562,6 +585,8 @@ interface RangeState {
 	readonly node: number;
 	/** The next static child in the parent, or null at the range tail. */
 	readonly before: number | null;
+	/** Compiler-assigned dynamic region kind, or null for a structural descriptor site. */
+	readonly region: LynxBlockRegionKind | null;
 	site: LynxBlockForSlot | null;
 	readonly rowTemplate: RangeTemplateState;
 	readonly emptyTemplate: RangeTemplateState;
@@ -632,24 +657,33 @@ function nestedStatesNeedRetry(states: ReadonlyMap<unknown, NestedRangeState> | 
 }
 
 function createRangeState(definition: RangeDefinition, value: unknown): RangeState {
+	const region = definition.region ?? null;
 	return {
 		slot: definition.slot,
 		node: definition.node,
 		before: definition.before ?? null,
+		region,
 		site: null,
 		rowTemplate: createRangeTemplateState(),
 		emptyTemplate: createRangeTemplateState(),
+		// A dynamic region's shape is the compiler's decision, never the first
+		// value's: a `keyed` region that starts empty is still a keyed range, and
+		// an `element`/`text` region that starts as text is still single-member.
 		branchTemplates:
-			isBranchValue(value) ||
-			isComponentRegionValue(value) ||
-			isActivityValue(value) ||
-			isTryValue(value) ||
-			isPortalValue(value) ||
-			value === null ||
-			value === undefined ||
-			typeof value === 'boolean'
-				? new Map()
-				: null,
+			region !== null
+				? region === 'keyed'
+					? null
+					: new Map()
+				: isBranchValue(value) ||
+					  isComponentRegionValue(value) ||
+					  isActivityValue(value) ||
+					  isTryValue(value) ||
+					  isPortalValue(value) ||
+					  value === null ||
+					  value === undefined ||
+					  typeof value === 'boolean'
+					? new Map()
+					: null,
 		tryState: isTryValue(value)
 			? {
 					active: true,
@@ -726,6 +760,8 @@ const EMPTY_HANDLER_ROWS: readonly (readonly (LynxBlockListener | null)[])[] = O
 const EMPTY_REF_VALUES: readonly unknown[] = Object.freeze([]);
 const EMPTY_REF_ROWS: readonly (readonly unknown[])[] = Object.freeze([]);
 const EMPTY_RANGE_KEY = Object.freeze({});
+/** Never called: a region member's produced value is already in hand. */
+const REGION_MEMBER_RENDER = (): unknown => null;
 const EMPTY_RANGE_ITEMS: readonly unknown[] = Object.freeze([EMPTY_RANGE_KEY]);
 
 function indexProgramSites(sites: readonly { readonly slot: number }[]): ProgramSiteIndexes {
@@ -2053,7 +2089,7 @@ export function lynxBlockProgramForComponent<Props>(
 			if (survivor?.scope === prior.scope) continue;
 			const oldScope = prior.scope;
 			const oldOwner = prior.scoped;
-			context.afterCommit(() => {
+			context.afterDepartureCommit(() => {
 				if (oldOwner !== null) {
 					oldOwner.current = null;
 					oldOwner.state = null;
@@ -2735,6 +2771,7 @@ export function lynxBlockProgramForComponent<Props>(
 		contextValues: SemanticContexts,
 		parentVisible: boolean,
 		preserveKeys: readonly unknown[] = EMPTY_INDEXES,
+		member: RegionMember | null = null,
 	): RangeRender => {
 		const branches = state.branchTemplates;
 		if (branches === null) {
@@ -2787,6 +2824,20 @@ export function lynxBlockProgramForComponent<Props>(
 		let selected: readonly [identity: unknown, render: () => unknown] | null;
 		if (activity !== null) {
 			selected = [ACTIVITY_BRANCH!, activity.body];
+		} else if (member !== null) {
+			let identity: unknown = null;
+			for (const [candidateIdentity, candidate] of branches) {
+				if (
+					candidate.branchIdentity === member.identity &&
+					candidate.hasKey === member.hasKey &&
+					(!member.hasKey || Object.is(candidate.authoredKey, member.key))
+				) {
+					identity = candidateIdentity;
+					break;
+				}
+			}
+			if (identity === null) identity = Object.freeze({});
+			selected = [identity, REGION_MEMBER_RENDER];
 		} else if (componentRegion === null) {
 			selected = branch === null ? null : selectedBranch(branch as UniversalBranchValue);
 		} else {
@@ -2807,7 +2858,8 @@ export function lynxBlockProgramForComponent<Props>(
 			selected = [identity, () => componentRegion];
 		}
 		if (selected === null) return renderNothing();
-		const produced = withSemanticContexts(contextValues, selected[1]);
+		const produced =
+			member !== null ? member.value : withSemanticContexts(contextValues, selected[1]);
 		if (produced === null || produced === undefined || typeof produced === 'boolean') {
 			return renderNothing();
 		}
@@ -2839,19 +2891,28 @@ export function lynxBlockProgramForComponent<Props>(
 		}
 		let branchState = branches.get(selected[0]);
 		if (branchState === undefined) {
-			branchState = {
-				key: Object.freeze({}),
-				template: createRangeTemplateState(),
-				...(activity === null && componentRegion === null && invocation !== null
-					? { branchIdentity }
-					: null),
-				...(component === null ? null : { component }),
-				...(invocation?.hasKey === true
-					? { hasKey: true, authoredKey: invocation.key }
-					: invocation === null
-						? null
-						: { hasKey: false }),
-			};
+			branchState =
+				member !== null
+					? {
+							key: Object.freeze({}),
+							template: createRangeTemplateState(),
+							branchIdentity: member.identity,
+							hasKey: member.hasKey,
+							authoredKey: member.key,
+						}
+					: {
+							key: Object.freeze({}),
+							template: createRangeTemplateState(),
+							...(activity === null && componentRegion === null && invocation !== null
+								? { branchIdentity }
+								: null),
+							...(component === null ? null : { component }),
+							...(invocation?.hasKey === true
+								? { hasKey: true, authoredKey: invocation.key }
+								: invocation === null
+									? null
+									: { hasKey: false }),
+						};
 			branches.set(selected[0], branchState);
 		}
 		const prior = previous?.get(branchState.key) ?? null;
@@ -3368,7 +3429,7 @@ export function lynxBlockProgramForComponent<Props>(
 				if (row?.scope === null || row?.scope === undefined) continue;
 				const owner = row.scoped;
 				const scope = row.scope;
-				context.afterCommit(() => {
+				context.afterDepartureCommit(() => {
 					if (owner !== null) {
 						owner.current = null;
 						owner.state = null;
@@ -3698,6 +3759,85 @@ export function lynxBlockProgramForComponent<Props>(
 		applyNested();
 	};
 
+	/**
+	 * Render one value of a compiler-kinded dynamic region (plan #423 R-b).
+	 *
+	 * Every accepted value lowers onto a shape this core already reconciles: a
+	 * `keyed` array is the keyed range over that array, and an `element`/`text`
+	 * value is at most one branch member. Nothing here diffs an arbitrary
+	 * renderable against another; a value outside the site's kind refuses
+	 * before anything is written, so a discarded attempt leaves no half tree.
+	 */
+	const renderRegionValue = (
+		context: LynxBlockProgramContext,
+		range: RangeState,
+		value: unknown,
+		contextValues: SemanticContexts,
+		visible: boolean,
+	): RangeRender => {
+		if (range.region === 'keyed') {
+			return renderRange(context, range, blockRegionKeyedList(value), contextValues, visible);
+		}
+		let element = value;
+		let hasKey = false;
+		let key: unknown = null;
+		if (
+			element !== null &&
+			typeof element === 'object' &&
+			(element as { $$kind?: unknown }).$$kind === UNIVERSAL_KEYED
+		) {
+			hasKey = true;
+			key = (element as { key: unknown }).key;
+			element = (element as { value: unknown }).value;
+		}
+		if (element === null || element === undefined || typeof element === 'boolean') {
+			return renderBranchRange(context, range, null, contextValues, visible);
+		}
+		if (isComponentRegionValue(element)) {
+			return renderBranchRange(
+				context,
+				range,
+				hasKey ? { ...element, key, hasKey: true } : element,
+				contextValues,
+				visible,
+			);
+		}
+		let identity: unknown;
+		if (isLynxCompilerProgramValue(element)) {
+			identity = element.program;
+		} else if (
+			typeof element === 'object' &&
+			(element as { $$kind?: unknown }).$$kind === UNIVERSAL_VALUE
+		) {
+			const planValue = element as UniversalPlanValue;
+			identity = planValue.plan;
+			if (!hasKey && planValue.key !== null && planValue.key !== undefined) {
+				hasKey = true;
+				key = planValue.key;
+			}
+		} else if (
+			range.region === 'text' &&
+			(typeof element === 'string' || typeof element === 'number' || typeof element === 'bigint')
+		) {
+			identity = BLOCK_REGION_TEXT_IDENTITY;
+			element = blockRegionTextValue(String(element));
+		} else {
+			return refuse(
+				subject,
+				LYNX_BLOCK_COMPONENT_DEVELOPMENT &&
+					(range.region === 'text'
+						? 'a text dynamic region held a value that is not text, one element, or empty.'
+						: 'an element dynamic region held a value that is not one element or empty.'),
+			);
+		}
+		return renderBranchRange(context, range, null, contextValues, visible, EMPTY_INDEXES, {
+			identity,
+			hasKey,
+			key,
+			value: element,
+		});
+	};
+
 	/** Render one structural descriptor through the range's established kind. */
 	const renderRangeValue = (
 		context: LynxBlockProgramContext,
@@ -3706,6 +3846,16 @@ export function lynxBlockProgramForComponent<Props>(
 		contextValues: SemanticContexts,
 		visible: boolean,
 	): RangeRender => {
+		if (range.region !== null) {
+			if (!LYNX_BLOCK_DYNAMIC_REGIONS) {
+				return refuse(
+					subject,
+					LYNX_BLOCK_COMPONENT_DEVELOPMENT &&
+						'a dynamic region reached a production graph selected without dynamic-region semantics.',
+				);
+			}
+			return renderRegionValue(context, range, value, contextValues, visible);
+		}
 		if (LYNX_BLOCK_PORTALS && range.portalState !== null) {
 			if (isPortalValue(value)) {
 				return renderPortalRange(context, range, value, contextValues, visible);

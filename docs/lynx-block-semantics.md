@@ -58,7 +58,7 @@ must satisfy the runtime invariants below.
 | Compiler-proved whole-root Template Definitions | Experimental Element Template selected | `experimentalElementTemplate: true` requires complete paired Block/application proof plus complete template lowering. Static hosts, scalar/event slots, and compiler-ordered structural slots use opaque template handles; refs, native lists, main-thread props, text-polymorphic ranges, and non-scalar native composition fail closed instead of mixing ordinary Element refs into the tree. |
 | Main-thread props and thread functions | General Block application only | The Block transport can carry them, but the compact compiled-program product fails closed and keeps the general application product. |
 | Ordered host spreads with unknown property names | Whole-entry Universal compatibility | `UniversalHostPlan.propsSlot` has no resident Block prop-name table. Static named props remain Block-native. |
-| Generic renderable holes (primitive/array/fragment shape changes) | Whole-entry Universal compatibility | The compiler cannot yet prove a stable structural region kind, and Block does not infer one from the first value. |
+| Generic renderable holes (primitive/array/fragment shape changes) | Block kernel proved for compiler-kinded regions; whole-entry Universal compatibility until the compiler assigns the kind | A program range may carry `region: 'element' \| 'text' \| 'keyed'` (plan #423 R-b). Block dispatches on that compile-time kind and never infers one from the first value: `element` holds empty or one inline template/component, `text` additionally mounts the runtime's resident raw-text program directly under `<text>`, and `keyed` reconciles an array of keyed elements as the `@for` range over that array. Values outside the kind refuse before any write. Paired dual-core ladders cover physical tree, per-frame handle sets, events, and layout/passive lifecycle order; the compact compiled-program transport covers text/element/empty switching and keyed moves. Fragments as values, heterogeneous keyed templates, first-screen painting of a region, and the compiler lowering that assigns kinds are not implemented, and both selected production feature graphs fold the region code away. |
 | Compiler-proved portals | General Block application only | A direct `createPortal`, or a conditional whose outcomes are a portal and an explicit empty value, owns a retained Block range under an acknowledged same-root Lynx handle. Target changes emit `MOVE` for the existing hosts, preserving child state/ref identity; removal, rejection, and unmount release listeners, refs, effects, and target registration only after ACK. The compact delta product cannot encode renderer-owned parents, so the production selector keeps the Block core but chooses the general application. Block currently admits one active portal boundary per target; arrays remain whole-entry Universal compatibility, while multiple sibling boundaries that dynamically claim one target refuse explicitly instead of aliasing ownership. |
 | Nested keyed ranges | Block selected | Every outer key retains independent recursive range state; nested RUN/MOVE/CLEAR stays compiler-addressed, including `@empty`, visibility, rollback, and recursive resource cleanup. |
 | Multiple independently owned keyed ranges under one host | Block selected | Every range keeps its compiler `(owner, slot)` identity even when several slots resolve to the same native parent and static anchor. General and compact RUN/MOVE/CLEAR, rollback, first-screen paint, and Element Template child slots preserve authored order; an empty middle range does not hide the next live sibling anchor. |
@@ -139,6 +139,36 @@ plan. Removing or replacing the identity disposes the active scope before the
 new identity is published. A non-tail structural range carries its
 compiler-selected static sibling through the program digest, first-screen plan,
 compact delta frame, and resident range store.
+
+## Dynamic region cost
+
+A dynamic region costs nothing on a site that is not one: every range carries
+one nullable `region` field and pays one `null` comparison per render. Selected
+production feature graphs (`structural`, `flat-keyed`) set
+`LYNX_BLOCK_DYNAMIC_REGIONS = false`, so the region lowering folds away and a
+kinded range reaching such a graph refuses with `OL013`.
+
+On a region, an `element`/`text` value performs one identity scan over the
+site's observed member identities (template or component, plus authored key)
+and then the ordinary single-member branch render: an unchanged identity
+diffs slot values against the retained instance, a changed identity removes
+one member and runs one new one. A text value allocates one program-value
+record per render and reuses the instance with a single slot `SET` while it
+stays text. A `keyed` value allocates one keyed-range descriptor around the
+authored array; its key and render callbacks are module constants, and
+reconciliation, row retention, and moves are exactly the `@for` path's,
+including LIS move selection. No Universal host record, plan interpreter, or
+general renderable diff is involved.
+
+The text member is the single runtime-owned resident program
+`octane:lynx/block-text#0`. The main thread registers it by importing
+`block-dynamic-text-resident.ts`; only a graph that can receive a `text`
+region needs that import.
+
+Departing semantic scopes are released in a dedicated departure phase ahead of
+every other accepted-commit task, so a replaced member's insertion, layout, and
+passive cleanups run before its successor's effects, in the order the Universal
+core commits them.
 
 ## Sibling-range identity cost
 

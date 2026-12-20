@@ -120,6 +120,11 @@ describe('Lynx runtime compatibility evidence', () => {
 				'src/core/block-component.ts',
 				'src/core/block-core.ts',
 				'src/core/block-delta-producer.ts',
+				// Plan #423 R-b: the region kinds are data shared with the main-thread
+				// resident text program; the region lowering is background-only and
+				// folded away by `LYNX_BLOCK_DYNAMIC_REGIONS` in a selected graph.
+				'src/core/block-dynamic-region-kind.ts',
+				'src/core/block-dynamic-region.ts',
 				'src/core/block-program.ts',
 				'src/core/block-root.ts',
 				'src/core/client-driver.ts',
