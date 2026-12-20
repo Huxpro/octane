@@ -7,10 +7,7 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
  * It contains no Universal plan tree and needs no runtime plan lowering; the
  * Block core consumes the wire and site maps as-is.
  */
-import type {
-	UniversalHostTemplateProgram,
-	UniversalProgramAddress,
-} from 'octane/universal/native';
+import type { LynxHostTemplateProgram, LynxProgramAddress } from './host-protocol-types.js';
 import type {
 	PreparedUniversalTemplateProgramEvent,
 	PreparedUniversalTemplateProgramValue,
@@ -27,8 +24,8 @@ export const LYNX_COMPILER_PROGRAM_VERSION = LYNX_PROGRAM_ABI_VERSION;
 
 export interface LynxCompilerProgramDefinition {
 	readonly version: typeof LYNX_COMPILER_PROGRAM_VERSION;
-	readonly address: UniversalProgramAddress;
-	readonly wire: UniversalHostTemplateProgram;
+	readonly address: LynxProgramAddress;
+	readonly wire: LynxHostTemplateProgram;
 	readonly values: readonly PreparedUniversalTemplateProgramValue[];
 	readonly events: readonly PreparedUniversalTemplateProgramEvent[];
 	readonly ranges: readonly UniversalTemplateProgramRange[];
@@ -108,7 +105,7 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
 	Object.freeze(value);
 }
 
-function frozenAddress(address: UniversalProgramAddress): UniversalProgramAddress {
+function frozenAddress(address: LynxProgramAddress): LynxProgramAddress {
 	if (
 		address === null ||
 		typeof address !== 'object' ||

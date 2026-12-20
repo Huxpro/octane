@@ -1,13 +1,13 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
 import type {
-	UniversalTransportAcknowledgement,
-	UniversalTransportCompleteMessage,
-	UniversalTransportError,
-	UniversalTransportFaultMessage,
-	UniversalTransportIdentity,
-	UniversalTransportRejectMessage,
-} from 'octane/universal/native';
+	LynxTransportAcknowledgement,
+	LynxTransportCompleteMessage,
+	LynxTransportError,
+	LynxTransportFaultMessage,
+	LynxTransportIdentity,
+	LynxTransportRejectMessage,
+} from './host-protocol-types.js';
 
 import {
 	applyLynxCompiledProgramFrame,
@@ -29,20 +29,20 @@ const CONTROLLER_DEVELOPMENT =
 	typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__;
 const CONTROLLER_ERROR = 'Octane Lynx OL490';
 
-export interface LynxCompiledProgramDisposeAcknowledgement extends UniversalTransportIdentity {
+export interface LynxCompiledProgramDisposeAcknowledgement extends LynxTransportIdentity {
 	readonly type: 'dispose-ack';
 }
 
-export interface LynxCompiledProgramDisposeRetry extends UniversalTransportIdentity {
+export interface LynxCompiledProgramDisposeRetry extends LynxTransportIdentity {
 	readonly type: 'dispose-retry';
-	readonly error: UniversalTransportError;
+	readonly error: LynxTransportError;
 }
 
 export type LynxCompiledProgramControllerResponse =
-	| UniversalTransportAcknowledgement
-	| UniversalTransportCompleteMessage
-	| UniversalTransportRejectMessage
-	| UniversalTransportFaultMessage
+	| LynxTransportAcknowledgement
+	| LynxTransportCompleteMessage
+	| LynxTransportRejectMessage
+	| LynxTransportFaultMessage
 	| LynxCompiledProgramDisposeAcknowledgement
 	| LynxHostAttachmentMessage
 	| LynxCompiledProgramDisposeRetry;
@@ -57,10 +57,10 @@ export interface LynxCompiledProgramControllerOptions<Node extends LynxElementRe
 }
 
 export interface LynxCompiledProgramController {
-	apply(identity: UniversalTransportIdentity, frame: unknown): void;
-	abort(identity: UniversalTransportIdentity): void;
-	dispose(identity: UniversalTransportIdentity, terminal?: boolean): void;
-	activeIdentity(): UniversalTransportIdentity | null;
+	apply(identity: LynxTransportIdentity, frame: unknown): void;
+	abort(identity: LynxTransportIdentity): void;
+	dispose(identity: LynxTransportIdentity, terminal?: boolean): void;
+	activeIdentity(): LynxTransportIdentity | null;
 	size(): number;
 	diagnostics(): readonly Error[];
 	close(): void;
@@ -71,11 +71,11 @@ export function normalizeLynxCompiledProgramError(value: unknown, fallback: stri
 	return new Error(value === undefined ? fallback : String(value));
 }
 
-function wireError(error: Error): UniversalTransportError {
+function wireError(error: Error): LynxTransportError {
 	return Object.freeze({ name: error.name || 'Error', message: error.message });
 }
 
-function frozenIdentity(identity: UniversalTransportIdentity): UniversalTransportIdentity {
+function frozenIdentity(identity: LynxTransportIdentity): LynxTransportIdentity {
 	return Object.freeze({
 		protocol: identity.protocol,
 		renderer: identity.renderer,
@@ -84,7 +84,7 @@ function frozenIdentity(identity: UniversalTransportIdentity): UniversalTranspor
 	});
 }
 
-function abortKey(identity: UniversalTransportIdentity): string {
+function abortKey(identity: LynxTransportIdentity): string {
 	return `${identity.protocol}:${identity.renderer}:${identity.root}:${identity.version}`;
 }
 
@@ -112,8 +112,8 @@ export function createLynxCompiledProgramController<Node extends LynxElementRef>
 	const aborted = new Set<string>();
 	const disposedRoots = new Map<number, number>();
 	let store: LynxCompiledProgramStore<Node> | null = null;
-	let active: UniversalTransportIdentity | null = null;
-	let applying: UniversalTransportIdentity | null = null;
+	let active: LynxTransportIdentity | null = null;
+	let applying: LynxTransportIdentity | null = null;
 	let disposing = false;
 	let faulted = false;
 	let closed = false;
@@ -189,14 +189,14 @@ export function createLynxCompiledProgramController<Node extends LynxElementRef>
 		if (active !== null) send({ ...active, type: 'fault', error: wireError(error) });
 	};
 
-	const reject = (identity: UniversalTransportIdentity, value: unknown): void => {
+	const reject = (identity: LynxTransportIdentity, value: unknown): void => {
 		const error = report(
 			value,
 			CONTROLLER_DEVELOPMENT ? 'Octane Lynx compact frame was rejected.' : CONTROLLER_ERROR,
 		);
 		send({ ...identity, type: 'reject', error: wireError(error) });
 	};
-	const rememberDisposed = (identity: UniversalTransportIdentity): void => {
+	const rememberDisposed = (identity: LynxTransportIdentity): void => {
 		disposedRoots.set(identity.root, identity.version);
 		if (disposedRoots.size > MAX_DISPOSED_ROOT_TOMBSTONES) {
 			const oldest = disposedRoots.keys().next().value;
@@ -204,7 +204,7 @@ export function createLynxCompiledProgramController<Node extends LynxElementRef>
 		}
 	};
 
-	const requireAvailable = (identity: UniversalTransportIdentity): Error | null => {
+	const requireAvailable = (identity: LynxTransportIdentity): Error | null => {
 		if (closed) {
 			return new Error(
 				CONTROLLER_DEVELOPMENT ? 'Octane Lynx compact receiver is closed.' : CONTROLLER_ERROR,

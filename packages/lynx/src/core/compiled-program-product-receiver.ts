@@ -1,6 +1,6 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
-import type { UniversalTransportIdentity } from 'octane/universal/native';
+import type { LynxTransportIdentity } from './host-protocol-types.js';
 
 import { applyLynxCompiledProgramFrame } from './compiled-program-frame.js';
 import { LYNX_COMPILED_PROGRAM_THREAD_FUNCTIONS } from './compiled-program-features.js';
@@ -47,14 +47,14 @@ const CODE = 'Octane Lynx OL495';
 const MAX_CLOSE_CLEANUP_ATTEMPTS = 3;
 
 interface PendingBackgroundCall {
-	readonly identity: UniversalTransportIdentity;
+	readonly identity: LynxTransportIdentity;
 	readonly promise: Promise<unknown>;
 	resolve(value: unknown): void;
 	reject(error: unknown): void;
 }
 
 interface RunningMainCall {
-	readonly identity: UniversalTransportIdentity;
+	readonly identity: LynxTransportIdentity;
 	readonly active: LynxActivatedMainThreadWorklet;
 	cancelled: boolean;
 }
@@ -103,9 +103,9 @@ export function installLynxCompiledProgramProductReceiver<Node extends object>(
 	let readiness = options.pageReady === true ? 1 : 0;
 	let readyRequest: number | null = null;
 	let store = null as LynxCompiledProgramStore<Node> | null;
-	let active: UniversalTransportIdentity | null = null;
-	let aborted: UniversalTransportIdentity | null = null;
-	let disposed: UniversalTransportIdentity | null = null;
+	let active: LynxTransportIdentity | null = null;
+	let aborted: LynxTransportIdentity | null = null;
+	let disposed: LynxTransportIdentity | null = null;
 	let busy = false;
 	let faulted = false;
 	let closed = false;
@@ -164,9 +164,9 @@ export function installLynxCompiledProgramProductReceiver<Node extends object>(
 	};
 	// The compact decoder has already replaced protocol/renderer with this wire's
 	// constants; only the two transmitted identity fields can differ here.
-	const same = (left: UniversalTransportIdentity, right: UniversalTransportIdentity): boolean =>
+	const same = (left: LynxTransportIdentity, right: LynxTransportIdentity): boolean =>
 		left.root === right.root && left.version === right.version;
-	const reject = (identity: UniversalTransportIdentity, value: unknown): void => {
+	const reject = (identity: LynxTransportIdentity, value: unknown): void => {
 		const error = report(value);
 		send({ ...identity, type: 'reject', error });
 	};

@@ -1,15 +1,15 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
-import {
-	type UniversalAsyncCommitTransport,
-	type UniversalAsyncPreparedHostBatch,
-	type UniversalEventPriority,
-	type UniversalHostBatch,
-	type UniversalTransportEventDelivery,
-	type UniversalTransportEventMessage,
-	type UniversalTransportAcknowledgement,
-	type UniversalTransportIdentity,
-} from 'octane/universal/native';
+import type {
+	LynxAsyncCommitTransport,
+	LynxAsyncPreparedHostBatch,
+	LynxEventPriority,
+	LynxHostBatch,
+	LynxTransportAcknowledgement,
+	LynxTransportEventDelivery,
+	LynxTransportEventMessage,
+	LynxTransportIdentity,
+} from './host-protocol-types.js';
 
 import type { LynxBlockRoot } from './block-root.js';
 import {
@@ -48,10 +48,10 @@ const MAX_DEFERRED_NATIVE_EVENT_DELIVERIES = 64;
 
 interface DeferredNativeEventBatch {
 	readonly deliveries: readonly LynxBackgroundNativeEventDelivery[];
-	readonly priority: UniversalEventPriority;
+	readonly priority: LynxEventPriority;
 }
 
-export interface LynxCompiledProgramBlockTransport extends UniversalAsyncCommitTransport<LynxClientContainer> {
+export interface LynxCompiledProgramBlockTransport extends LynxAsyncCommitTransport<LynxClientContainer> {
 	readonly mode: 'async';
 	readonly blockDeltaProducer: LynxBlockDeltaProducer;
 	readonly ready: Promise<void>;
@@ -67,7 +67,7 @@ export interface LynxCompiledProgramBlockTransport extends UniversalAsyncCommitT
 	): void;
 	bindPageDestroy(handler: () => void | Promise<void>): void;
 	dispatchNativeEventBatch(deliveries: readonly LynxBackgroundNativeEventDelivery[]): void;
-	acceptedIdentity(): UniversalTransportIdentity | null;
+	acceptedIdentity(): LynxTransportIdentity | null;
 	ownedRoot(): number | null;
 	cancelPendingBeforeReady(reason?: unknown): Promise<boolean>;
 	preparationCount(): number;
@@ -91,7 +91,7 @@ function normalizedError(value: unknown, fallback = BLOCK_TRANSPORT_ERROR): Erro
 	return value instanceof Error ? value : new Error(value === undefined ? fallback : String(value));
 }
 
-function frozenIdentity(identity: UniversalTransportIdentity): UniversalTransportIdentity {
+function frozenIdentity(identity: LynxTransportIdentity): LynxTransportIdentity {
 	return Object.freeze({
 		protocol: identity.protocol,
 		renderer: identity.renderer,
@@ -100,20 +100,14 @@ function frozenIdentity(identity: UniversalTransportIdentity): UniversalTranspor
 	});
 }
 
-function isLogicalTeardownBatch(
-	batch: UniversalHostBatch,
-	producer: LynxBlockDeltaProducer,
-): boolean {
+function isLogicalTeardownBatch(batch: LynxHostBatch, producer: LynxBlockDeltaProducer): boolean {
 	if (isLynxBlockDeltaTeardown(batch, producer)) return true;
 	if (batch.commands.length === 0) return false;
 	for (const command of batch.commands) {
 		if (command.op === 'remove' || command.op === 'destroy') continue;
-		if (
-			(command.op === 'event' || command.op === 'lifecycle' || command.op === 'local-callback') &&
-			command.listener === null
-		) {
-			continue;
-		}
+		// The Block core detaches listeners with `event` only; it never emits the
+		// general backend's `lifecycle` / `local-callback` commands.
+		if (command.op === 'event' && command.listener === null) continue;
 		return false;
 	}
 	return true;
@@ -206,7 +200,7 @@ export function createLynxCompiledProgramBlockTransport(
 		'acceptsNativeEvent' | 'dispatchTransportEvent' | 'dispatchHostAttachments'
 	> | null = null;
 	let ownedRoot: number | null = null;
-	let accepted: UniversalTransportIdentity | null = null;
+	let accepted: LynxTransportIdentity | null = null;
 	let commitPending = false;
 	let closed: Error | null = null;
 	let preparations = 0;
@@ -233,10 +227,10 @@ export function createLynxCompiledProgramBlockTransport(
 		for (const delivery of batch.deliveries) {
 			if (!boundRoot.acceptsNativeEvent(delivery.identity.listener, batch.priority)) return false;
 		}
-		const deliveries: UniversalTransportEventDelivery[] = batch.deliveries.map((delivery) =>
+		const deliveries: LynxTransportEventDelivery[] = batch.deliveries.map((delivery) =>
 			Object.freeze({ listener: delivery.identity.listener, payload: delivery.payload }),
 		);
-		const message: UniversalTransportEventMessage = Object.freeze({
+		const message: LynxTransportEventMessage = Object.freeze({
 			...accepted,
 			type: 'event',
 			priority: batch.priority,
@@ -307,7 +301,7 @@ export function createLynxCompiledProgramBlockTransport(
 		callMain(worklet, args) {
 			return wire.callMain(worklet, args);
 		},
-		prepareBatch(target, batch, identity): UniversalAsyncPreparedHostBatch {
+		prepareBatch(target, batch, identity): LynxAsyncPreparedHostBatch {
 			if (target !== container) {
 				throw new Error(
 					BLOCK_TRANSPORT_DEVELOPMENT
@@ -334,7 +328,7 @@ export function createLynxCompiledProgramBlockTransport(
 				}
 				let state: 'prepared' | 'applied' | 'aborted' = 'prepared';
 				return Object.freeze({
-					apply(acknowledge: (message: UniversalTransportAcknowledgement) => void) {
+					apply(acknowledge: (message: LynxTransportAcknowledgement) => void) {
 						if (state !== 'prepared') {
 							return Promise.reject(
 								new Error(
@@ -389,7 +383,7 @@ export function createLynxCompiledProgramBlockTransport(
 			let attempt: ReturnType<typeof wire.commit> | null = null;
 			directPreparations++;
 			return Object.freeze({
-				apply(acknowledge: (message: UniversalTransportAcknowledgement) => void) {
+				apply(acknowledge: (message: LynxTransportAcknowledgement) => void) {
 					if (state !== 'prepared') {
 						return Promise.reject(
 							new Error(
