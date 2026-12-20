@@ -230,6 +230,23 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 			`    - ${external}:4:3  @for row body is not a single host element or component`,
 		);
 		expect(warning).toContain('    - src/App.tsrx:2:1  a fragment <>…</> in a template');
+		// A root-relative id that names a file under the project root reads as
+		// project-relative, whatever happens to exist at the filesystem root.
+		const packageRoot = resolve(import.meta.dirname, '..');
+		expect(
+			formatLynxSelectionFallbackWarning({
+				core: 'fallback',
+				application: 'fallback',
+				root: packageRoot,
+				causes: [],
+				entries: [
+					{
+						name: 'main',
+						causes: [{ code: 'future-reason', module: '/tests/selection-warning.test.ts' }],
+					},
+				],
+			}),
+		).toContain('    - tests/selection-warning.test.ts  future-reason');
 	});
 
 	it('formats unknown reasons verbatim and returns null when nothing fell back', () => {

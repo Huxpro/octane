@@ -15,8 +15,9 @@ const PREFIX = '@octanejs/rspeedy-plugin:';
  *
  * A compiler module id is root-relative with a leading slash for a file inside
  * the project and absolute for one outside it; graph-level reasons carry an
- * absolute resource. The two spellings overlap, so an id that names an
- * existing file is taken as absolute. This runs only while rendering a warning.
+ * absolute resource. The two spellings overlap, so prefer the root-relative
+ * reading when it names an existing file, and otherwise keep an id that names
+ * an existing absolute file. This runs only while rendering a warning.
  */
 function modulePath(module, root) {
 	const normalizedRoot =
@@ -24,8 +25,9 @@ function modulePath(module, root) {
 	if (normalizedRoot !== '' && module.startsWith(`${normalizedRoot}/`)) {
 		return module.slice(normalizedRoot.length + 1);
 	}
-	if (existsSync(module)) return module;
-	return module.replace(/^\//, '');
+	const relative = module.replace(/^\//, '');
+	if (normalizedRoot !== '' && existsSync(`${normalizedRoot}/${relative}`)) return relative;
+	return existsSync(module) ? module : relative;
 }
 
 function location(cause, root) {
