@@ -14,6 +14,7 @@ import {
 	FLAT_KEYED_ELEMENT_TEMPLATE_MAIN_THREAD_PROGRAM_BACKEND,
 	FLAT_KEYED_MAIN_THREAD_PROGRAM_BACKEND,
 } from './program-backends.js';
+import { formatLynxSelectionFallbackWarning } from './selection-warning.js';
 
 export const LYNX_PROGRAM_COVERAGE_ASSET_INFO = 'octane:lynx-program-coverage';
 export const LYNX_PROGRAM_COVERAGE_VERSION = 1;
@@ -1824,6 +1825,96 @@ function formatReason({ code, ...details }) {
 		: `${code} (${entries.map(([key, value]) => `${key}: ${formatReasonDetail(value)}`).join(', ')})`;
 }
 
+/** Replace every reason that only aggregates nested reasons with its leaves. */
+function leafReasons(reasons, out = []) {
+	for (const item of reasons) {
+		if (Array.isArray(item.reasons)) leafReasons(item.reasons, out);
+		else out.push(item);
+	}
+	return out;
+}
+
+/**
+ * The authored source sites that keep one entry off the dedicated path.
+ *
+ * Block eligibility stops at the first failed proof, so an entry with
+ * incomplete program coverage never reaches the per-site matrix checks. For a
+ * diagnostic, also run those checks over whatever requirements did pair; the
+ * decision itself already happened and does not read this.
+ */
+function entryFallbackCauses(report, coreFellBack) {
+	const causes = leafReasons(
+		coreFellBack || report.compiledProgramSelection.eligible
+			? report.selection.reasons
+			: report.compiledProgramSelection.reasons,
+	);
+	if (!report.selection.eligible && report.semanticRequirements.paired) {
+		for (const module of report.semanticRequirements.modules) {
+			unsupportedRuntimeReasons(causes, module.module, 'background', module.background);
+			unsupportedRuntimeReasons(causes, module.module, 'main-thread', module.mainThread);
+		}
+	}
+	if (!report.selection.eligible && report.featureRequirements.paired) {
+		for (const module of report.featureRequirements.modules) {
+			unsupportedFeatureReasons(causes, module.module, 'background', module.background);
+			unsupportedFeatureReasons(causes, module.module, 'main-thread', module.mainThread);
+		}
+	}
+	// One authored site is usually reported once per thread.
+	const unique = new Map();
+	for (const { thread, ...cause } of causes) {
+		const key = JSON.stringify(cause);
+		if (!unique.has(key)) unique.set(key, cause);
+	}
+	return [...unique.values()].sort(
+		(left, right) =>
+			String(left.module ?? '').localeCompare(String(right.module ?? '')) ||
+			(left.line ?? 0) - (right.line ?? 0) ||
+			(left.column ?? 0) - (right.column ?? 0),
+	);
+}
+
+/**
+ * Explain an automatic fallback in the build output.
+ *
+ * Development and watch builds never select the dedicated path, so warning
+ * there would repeat on every build and rebuild without saying anything about
+ * the app. An explicit `core: 'universal'` is a choice, not a fallback.
+ */
+function selectionFallbackWarning(compiler, entries, state, configuredCore) {
+	if (!oneShotProduction(compiler)) return null;
+	const coreFellBack = configuredCore === undefined && state.decision.selected === 'universal';
+	const applicationFellBack =
+		state.decision.selected === 'block' && state.applicationDecision.selected === 'general';
+	if (!coreFellBack && !applicationFellBack) return null;
+	const entryCodes = new Set([
+		'entry-ineligible',
+		'selection-report-missing',
+		'compiled-program-requires-block-core',
+		'compiled-program-selection-requires-one-shot-production',
+		'automatic-selection-requires-one-shot-production',
+	]);
+	const graphReasons = coreFellBack ? state.decision.reasons : state.applicationDecision.reasons;
+	return formatLynxSelectionFallbackWarning({
+		core: coreFellBack ? 'fallback' : 'selected',
+		application: applicationFellBack ? 'fallback' : 'selected',
+		root: compiler.context,
+		causes: graphReasons.filter((item) => !entryCodes.has(item.code)),
+		entries: entries.map((entry) => {
+			const report = state.reports.get(entry.mainThreadEntry);
+			return {
+				name: entry.backgroundEntry,
+				causes:
+					report === undefined
+						? [reason('selection-report-missing')]
+						: (coreFellBack ? report.selection.eligible : report.compiledProgramSelection.eligible)
+							? []
+							: entryFallbackCauses(report, coreFellBack),
+			};
+		}),
+	});
+}
+
 /**
  * The explicit Element Template option selects one whole-root owner and has no
  * general fallback: name every reason the application proof declined it, and
@@ -2000,6 +2091,15 @@ export class LynxProgramCoveragePlugin {
 				state.applicationDecision.selected !== 'compiled-program-element-template'
 			) {
 				throw new Error(elementTemplateRefusal(state.applicationDecision, state.reports));
+			}
+			const fallbackWarning = selectionFallbackWarning(
+				compiler,
+				this.entries,
+				state,
+				this.configuredCore,
+			);
+			if (fallbackWarning !== null) {
+				compilation.warnings.push(new compiler.webpack.WebpackError(fallbackWarning));
 			}
 			state.blockComponentFeatures = decideLynxBlockComponentFeatures(
 				compiler,
