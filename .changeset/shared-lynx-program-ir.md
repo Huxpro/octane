@@ -1,8 +1,6 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Derive eligible Lynx host programs through one versioned compiler IR shared by

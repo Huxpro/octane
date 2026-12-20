@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 A native `<list>` declares its rows instead of building them.

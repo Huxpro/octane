@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Keep compiler-proved Lynx Block dirty computations active when multiple state

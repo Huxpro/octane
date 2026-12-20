@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Run `useInsertionEffect` on the Lynx Block path after native acknowledgement,

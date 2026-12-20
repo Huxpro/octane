@@ -1,7 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Select compiler-recognized context providers for production Lynx Block applications.

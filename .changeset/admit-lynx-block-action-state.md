@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Queue host-neutral `useActionState` dispatches sequentially, thread each

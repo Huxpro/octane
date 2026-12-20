@@ -1,7 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Select fixed-shape native-list rows for production Lynx Block applications.

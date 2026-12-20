@@ -1,8 +1,6 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Select compiler-proved component-valued host holes for production Lynx Block applications.

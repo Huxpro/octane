@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Update only changed item identities when a compiler-proved Lynx keyed component

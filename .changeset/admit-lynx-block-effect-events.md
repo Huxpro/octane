@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Activate `useEffectEvent` cells when a host-neutral hook scope commits, retain the

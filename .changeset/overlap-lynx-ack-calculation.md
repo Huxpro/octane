@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Overlap compiler-proved pure scalar Lynx Block calculations with an older host

@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Replay compiler-proved Lynx Block binding groups for local `useLinkedState`

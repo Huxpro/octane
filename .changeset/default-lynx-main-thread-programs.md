@@ -1,7 +1,5 @@
 ---
-'@octanejs/lynx': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Load and verify the Lynx main-thread program backend by default for dual-thread
