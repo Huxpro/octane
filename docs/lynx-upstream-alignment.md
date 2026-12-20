@@ -34,8 +34,9 @@
    reviewed slice 移植过去」。之后只落了 Phase 1 的 benchmark 和 Phase 2 的第一
    个 kernel slice（`owner-kernel/hooks.ts`），10 月 4 日以后实现上没有新进展：没有
    `target: 'lynx'`，没有 `compile-lynx.js`。
-6. **推荐**：在 R1 动 compiler 之前先做一次 catch-up merge，之后按固定节奏
-   merge，同时让 R1/R2 的新接口直接落在 upstream plan 定的 seam 上。把握见 §5。
+6. **已定方案 A**（2026-12-20）：在 R1 动 compiler 之前先做一次 catch-up
+   merge，之后按固定节奏 merge，同时让 R1/R2 的新接口直接落在 upstream plan 定
+   的 seam 上；Lynx 路线不依赖 `universal-core`（§5.2）。
 
 ## 2. 实际差多远
 
@@ -175,7 +176,7 @@ upstream 的 core 没有。缺的 export 主要是：
   `compile-lynx.js`，没有 `octane/internal/lynx-abi`，没有
   `packages/lynx/src/compiled/`，compiler 的 target 还是 `dom | universal |
   valdi`。Phase 2 的剩余 6 个 slice 和 Phase 3–8 都没开始。
-- upstream 这段时间对 universal 的投入在别处：scoped CSS（#2215）、`Children`
+- 同一时期 upstream 在 universal 上合入的：scoped CSS（#2215）、`Children`
   （#2207）、signal host binding（#3178）、layout phases（#3237）、
   async-transport root 的 time-slicing（#3477）、cache（#3702）。Valdi writer
   很活跃（12 月有 8 个 PR）。
@@ -218,38 +219,13 @@ upstream plan 对 fork 的判断（§2.4、§10 决定 1）：
 | 方案 | 内容 | 成本 | 风险 |
 | --- | --- | --- | --- |
 | **A. catch-up merge + 定期 merge，R1/R2 落在 upstream 的 seam 上** | 先合 #413 那一组 PR；做 bridge + 一次 catch-up merge；之后每 1–2 周 merge 一次；R1 的 `compile-lynx.js`、`owner-kernel/`、ABI 常量按 upstream plan 的位置和命名来 | 第一次：估计 1–2 周的 agent 工作（`universal-core.ts` 58 个 hunk、约 490 个真 type error、transport 的两个版本合一、CI 重新接）。之后每次 merge 的成本取决于还有多少 fork 代码留在 `universal-core.ts` 和 `compile-universal.js` 里 | catch-up 期间 R1–R4 停一下；旧的 universal-derived Lynx 路径也要移植到新 core，虽然路线图打算退役它；upstream 的 runtime redesign 可能带来不冲突但行为变了的地方，要靠 lynx 的 1,239 个测试兜 |
-| **B. 把 Lynx backend 整理成一组向 upstream 提的 PR** | 按 upstream plan 的 phase 顺序：kernel slice 2–7 → 手写 spike → `compile-lynx.js` → …，fork 只做暂存 | 每个 slice 要过 upstream 的 gate（universal / Three / conformance 套件、lynx-render AB/BA 九次采样）；节奏由 upstream review 决定 | 对外动作，要 Huxpro 决定；upstream 要求 signals + Strong 才算可用，范围比 #372 大；upstream 这条线的实现已经停了两个半月，review 带宽未知 |
+| **B. 把 Lynx backend 整理成一组向 upstream 提的 PR** | 按 upstream plan 的 phase 顺序：kernel slice 2–7 → 手写 spike → `compile-lynx.js` → …，fork 只做暂存 | 每个 slice 要过 upstream 的 gate（universal / Three / conformance 套件、lynx-render AB/BA 九次采样）；节奏由 upstream review 决定 | 对外动作；upstream plan 要求 signals + Strong 才算可用（Phase 5），范围比 #372 大；需要先完成 A 的 catch-up 才能提 |
 | **C. 暂不对齐，做到里程碑 1（R1–R4）再说** | 维持现状 | 现在是零 | 距离按每天约 20 个 commit 增长；R1 要改的 `compile.js` / `compile-universal.js` 正是 upstream 改得最多的地方（573 个 commit），R1 做完再合等于重做一遍 plumbing；拿不到 signals、Strong、runtime redesign |
-| **D. 一次性 rebase** | 把 695 个 commit rebase 到 upstream | 和 A 的冲突一样多，但要按 commit 重复解 | history 被改写，40 多个 open PR 全部失效；相对 A 没有任何好处 |
+| **D. 一次性 rebase** | 把 695 个 commit rebase 到 upstream | 和 A 的冲突一样多，但要按 commit 重复解 | history 被改写，40 多个 open PR 全部失效；冲突量不少于 A |
 
-**推荐 A，并把 B 作为 A 之后的方向留着。** 把握：
+已定 A（2026-12-20）。
 
-- A 55% / B 22% / C 20% / D 3%。
-
-为什么是这个数：
-
-- A 最高，因为 R1 还没开始动 compiler，现在是 catch-up 最便宜的时刻，而且
-  upstream 的 plan 和 R1 在接口上几乎一致，按它的 seam 来写没有额外设计成本，
-  还让以后的 merge 越来越便宜、B 随时可以启动。
-- A 没有更高，因为我没有把试合并做通：第一次 catch-up 的 1–2 周是从冲突规模
-  估的，不是实测。如果 `universal-core.ts` 合完后 lynx 套件大面积挂，成本会
-  翻倍。
-- B 排第二：upstream 的 plan 明说了要按 slice 移植 fork 的代码，而且自己停在
-  Phase 2 slice 1，fork 是现成的实现来源。但它是对外动作，而且 #372 写了「不把
-  upstream 合并作为前置条件」。B 也需要先做 A 的 catch-up 才能提得上去。
-- C 的 20% 对应这种情况：如果 fork 的目标是独立的产品线、不打算回 upstream，
-  而且里程碑 1 有硬的时间要求，那先冲 R1–R4 是合理的。
-
-什么会改变这个判断：
-
-- Huxpro 明确 fork 长期独立 → C 上升，A 的「按 upstream seam 写」那一半失去
-  意义。
-- upstream 重新开始做 #1055（出现 `compile-lynx.js` 或 kernel slice 2）→ B 上
-  升，A 的 catch-up 更急，因为两边会在同一批文件上各写一遍。
-- catch-up merge 实际做下来超过 3 周 → 重新考虑只 cherry-pick upstream 的
-  compiler 前端（Strong、signals）而不合 core。
-
-### 5.1 如果选 A，顺序
+### 5.1 A 的执行顺序
 
 1. 把 #413 里的 PR 按它列的顺序合进 `new-lynx`（这一步和对齐无关，本来就要
    做），让合并的 base 固定下来。
@@ -292,11 +268,3 @@ compiled 产物图里没有 universal 的执行路径，只共享 owner kernel�
 - 现有从 universal plan 派生的 Lynx 路径（`derive-program.ts`、whole-entry
   fallback）在 R1–R4 跑通前还要能用，所以 catch-up 期间可能仍要依赖 core；这
   是过渡状态，要有清单和退出的 owner。
-
-## 6. 要人定的
-
-- ~~@Huxpro：选 A / B / C 里的哪个。~~ 已定 A（2026-12-20）。
-- @Huxpro：fork 长期是要回 upstream 还是独立。选了 A 之后，R1 的新接口默认按
-  upstream 的命名和位置来（§4.3）；如果长期独立，这条可以放松。
-- @Huxpro：要不要和 upstream 就 #1055 通个气（评论、issue 或 PR 都是对外动
-  作，本文没有做）。upstream 的 plan 已经公开引用了 fork 的 #372。
