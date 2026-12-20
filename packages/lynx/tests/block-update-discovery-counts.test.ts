@@ -8,9 +8,16 @@
 //   app / row / child   component-body runs of the root, of keyed-row
 //                       components, and of a child in a hole;
 //   forBody             keyed-range `@for` bodies evaluated;
-//   scan / full         items the range visited in its fast-path scans and in
-//                       its conservative per-row loop;
 //   commits / bytes     frames sent to the main thread and their JSON size.
+//
+// Every column is authored code running or bytes leaving the background
+// thread, never a step of today's reconciler, so the table survives a rewrite
+// of update discovery and measures the rewrite with the same ruler. (How many
+// items a range's own scans visit is deliberately not pinned for that reason.)
+//
+// The replay shapes at the end are the equivalence suite's ladders. Their `app`
+// column says which of them the replay proof admits today: 0 on a root-state
+// step means the update was replayed rather than rendered.
 //
 // The counts are deterministic for a fixed compiler and core, which is what
 // makes them assertable. They are pinned at today's values so that every change
@@ -42,6 +49,15 @@ import {
 	DiscoveryTableCall,
 	DiscoveryTableInline,
 	DiscoveryTablePure,
+	ReplayBranch,
+	ReplayChildEffects,
+	ReplayDerivedChain,
+	ReplayLinkedSource,
+	ReplayProviderValue,
+	ReplayReducerCapture,
+	ReplayReducerPlain,
+	ReplayRefCallback,
+	ReplayRowsReadState,
 } from './_fixtures/update-discovery.block.lynx.tsrx';
 
 const tap = (label: string, ...path: number[]): DiscoveryStep => ({ label, taps: [path] });
@@ -77,97 +93,140 @@ const SHAPES: readonly (readonly [string, LynxComponent<never>, readonly Discove
 		[bump, tap('rowTap', 2, 3, 0)],
 	],
 	['E stateful child in hole', DiscoveryChildHole as never, [bump, tap('childTap', 2, 0, 0)]],
+	['R provider value (#397)', ReplayProviderValue as never, [tap('word', 0)]],
+	['R linked source (#398)', ReplayLinkedSource as never, [tap('word', 0), tap('edit', 1)]],
+	['R reducer capture (#404)', ReplayReducerCapture as never, [tap('n', 0), tap('dispatch', 1)]],
+	['R reducer plain', ReplayReducerPlain as never, [tap('n', 0), tap('dispatch', 1)]],
+	['R derived chain', ReplayDerivedChain as never, [tap('first', 0), tap('both', 1)]],
+	['R branch', ReplayBranch as never, [tap('label', 1), tap('toggle', 0)]],
+	['R child effects', ReplayChildEffects as never, [tap('word', 0), tap('other', 1)]],
+	['R ref callback', ReplayRefCallback as never, [tap('word', 0)]],
+	['R rows read state', ReplayRowsReadState as never, [tap('suffix', 0), tap('rotate', 1)]],
 ];
 
-const COLUMNS = ['app', 'row', 'child', 'forBody', 'scan', 'full', 'commits', 'bytes'] as const;
+const COLUMNS = ['app', 'row', 'child', 'forBody', 'commits', 'bytes'] as const;
 
-/** `shape | step | app row child forBody scan full commits bytes`, one string per step. */
+/** `shape | step | app row child forBody commits bytes`, one string per step. */
 async function measure(n: number): Promise<string[]> {
 	const rows = Array.from({ length: n }, (_, i) => ({ id: i + 1, label: 'row ' + (i + 1) }));
 	const lines: string[] = [];
 	for (const [shape, component, steps] of SHAPES) {
 		const records = await runDiscovery(component, { rows, tag: 'tag' } as never, steps);
 		for (const record of records.slice(1)) {
-			const counts = COLUMNS.map((column) => String(record.cost[column]).padStart(5)).join('');
+			const counts = COLUMNS.map((column) =>
+				String(record.cost[column]).padStart(column === 'bytes' ? 7 : 5),
+			).join('');
 			lines.push(`${shape.padEnd(28)}${record.label.padEnd(11)}${counts}`);
 		}
 	}
 	return lines;
 }
 
-// Columns: shape, step, then app row child forBody scan full commits bytes.
+// Columns: shape, step, then app row child forBody commits bytes.
 // prettier-ignore
 const AT_10_ROWS: readonly string[] = [
-	'A pure setup                bump           0    0    0    0    0    0    1   94',
-	'A pure setup                bump           0    0    0    0    0    0    1   94',
-	'B useCallback               bump           1    0    0    0    0    0    1   94',
-	'B useCallback               bump           1    0    0    0    0    0    1   94',
-	'B2 member read in setup     bump           1    0    0    0    0    0    1   97',
-	'B2 member read in setup     bump           1    0    0    0    0    0    1   97',
-	'B3 useRef + useMemo         bump           1    0    0    0    0    0    1   97',
-	'B3 useRef + useMemo         bump           1    0    0    0    0    0    1   97',
-	'C benchmark table           bump           1    0    0    0    0    0    1   94',
-	'C benchmark table           select         1    1    0    1    0    0    1   99',
-	'C benchmark table           select         1    2    0    2    0    0    1  147',
-	'C benchmark table           update10th     1    1    0    1   10    0    1   97',
-	'C benchmark table           swap           1    0    0    0   12    0    1  134',
-	'C benchmark table           remove         1    0    0    0    9    0    1  154',
-	'C benchmark table           append         1    1    0    1    0   10    1  374',
-	'C2 table, pure setup        bump           0    0    0    0    0    0    1   94',
-	'C2 table, pure setup        select         0    1    0    1    0    0    1   98',
-	'C2 table, pure setup        select         0    2    0    2    0    0    1  146',
-	'C2 table, pure setup        remove         0    0    0    0    9    0    1  154',
-	'F fmt(row) row prop         bump           1    0    0   10    0   10    1   94',
-	'F fmt(row) row prop         select         1    1    0   10    0   10    1   98',
-	'F fmt(row) row prop         select         1    2    0   10    0   10    1  145',
-	'G inline host rows          bump           1    0    0   10    0   10    1   94',
-	'G inline host rows          select         1    0    0   10    0   10    1   98',
-	'G inline host rows          select         1    0    0   10    0   10    1  145',
-	'D stateful rows             bump           1    0    0    0    0    0    1   94',
-	'D stateful rows             rowTap         0    1    0    0    0    0    1   95',
-	'D2 memo(stateful row)       bump           1    0    0    0    0    0    1   94',
-	'D2 memo(stateful row)       rowTap         0    1    0    0    0    0    1   95',
-	'D3 stateful rows, props.tag bump           1   10    0   10    0   10    1   94',
-	'D3 stateful rows, props.tag rowTap         0    1    0    0    0    0    1   95',
-	'E stateful child in hole    bump           1    0    0    0    0    0    1   94',
-	'E stateful child in hole    childTap       0    0    1    0    0    0    1   90',
+	'A pure setup                bump           0    0    0    0    1     94',
+	'A pure setup                bump           0    0    0    0    1     94',
+	'B useCallback               bump           1    0    0    0    1     94',
+	'B useCallback               bump           1    0    0    0    1     94',
+	'B2 member read in setup     bump           1    0    0    0    1     97',
+	'B2 member read in setup     bump           1    0    0    0    1     97',
+	'B3 useRef + useMemo         bump           1    0    0    0    1     97',
+	'B3 useRef + useMemo         bump           1    0    0    0    1     97',
+	'C benchmark table           bump           1    0    0    0    1     94',
+	'C benchmark table           select         1    1    0    1    1     99',
+	'C benchmark table           select         1    2    0    2    1    147',
+	'C benchmark table           update10th     1    1    0    1    1     97',
+	'C benchmark table           swap           1    0    0    0    1    134',
+	'C benchmark table           remove         1    0    0    0    1    154',
+	'C benchmark table           append         1    1    0    1    1    374',
+	'C2 table, pure setup        bump           0    0    0    0    1     94',
+	'C2 table, pure setup        select         0    1    0    1    1     98',
+	'C2 table, pure setup        select         0    2    0    2    1    146',
+	'C2 table, pure setup        remove         0    0    0    0    1    154',
+	'F fmt(row) row prop         bump           1    0    0   10    1     94',
+	'F fmt(row) row prop         select         1    1    0   10    1     98',
+	'F fmt(row) row prop         select         1    2    0   10    1    145',
+	'G inline host rows          bump           1    0    0   10    1     94',
+	'G inline host rows          select         1    0    0   10    1     98',
+	'G inline host rows          select         1    0    0   10    1    145',
+	'D stateful rows             bump           1    0    0    0    1     94',
+	'D stateful rows             rowTap         0    1    0    0    1     95',
+	'D2 memo(stateful row)       bump           1    0    0    0    1     94',
+	'D2 memo(stateful row)       rowTap         0    1    0    0    1     95',
+	'D3 stateful rows, props.tag bump           1   10    0   10    1     94',
+	'D3 stateful rows, props.tag rowTap         0    1    0    0    1     95',
+	'E stateful child in hole    bump           1    0    0    0    1     94',
+	'E stateful child in hole    childTap       0    0    1    0    1     90',
+	'R provider value (#397)     word           1    0    0    0    1    146',
+	'R linked source (#398)      word           1    0    0    0    1    148',
+	'R linked source (#398)      edit           1    0    0    0    1     99',
+	'R reducer capture (#404)    n              1    0    0    0    1     91',
+	'R reducer capture (#404)    dispatch       1    0    0    0    1     92',
+	'R reducer plain             n              0    0    0    0    1    139',
+	'R reducer plain             dispatch       0    0    0    0    1     93',
+	'R derived chain             first          0    0    0    0    1    139',
+	'R derived chain             both           0    0    0    0    1    244',
+	'R branch                    label          0    0    0    0    1     93',
+	'R branch                    toggle         0    0    0    0    1    246',
+	'R child effects             word           1    0    0    0    1    144',
+	'R child effects             other          0    0    0    0    1     94',
+	'R ref callback              word           1    0    0    0    1     94',
+	'R rows read state           suffix         0    0    0   10    1    541',
+	'R rows read state           rotate         0    0    0   10    1     90',
 ];
 
 // prettier-ignore
 const AT_1000_ROWS: readonly string[] = [
-	'A pure setup                bump           0    0    0    0    0    0    1   94',
-	'A pure setup                bump           0    0    0    0    0    0    1   94',
-	'B useCallback               bump           1    0    0    0    0    0    1   94',
-	'B useCallback               bump           1    0    0    0    0    0    1   94',
-	'B2 member read in setup     bump           1    0    0    0    0    0    1   99',
-	'B2 member read in setup     bump           1    0    0    0    0    0    1   99',
-	'B3 useRef + useMemo         bump           1    0    0    0    0    0    1   99',
-	'B3 useRef + useMemo         bump           1    0    0    0    0    0    1   99',
-	'C benchmark table           bump           1    0    0    0    0    0    1   94',
-	'C benchmark table           select         1    1    0    1    0    0    1   99',
-	'C benchmark table           select         1    2    0    2    0    0    1  147',
-	'C benchmark table           update10th     1  100    0  100 1000    0    1 5697',
-	'C benchmark table           swap           1    0    0    0 1002    0    1  138',
-	'C benchmark table           remove         1    0    0    0  999    0    1  162',
-	'C benchmark table           append         1    1    0    1    0 1000    1  390',
-	'C2 table, pure setup        bump           0    0    0    0    0    0    1   94',
-	'C2 table, pure setup        select         0    1    0    1    0    0    1   98',
-	'C2 table, pure setup        select         0    2    0    2    0    0    1  146',
-	'C2 table, pure setup        remove         0    0    0    0  999    0    1  154',
-	'F fmt(row) row prop         bump           1    0    0 1000    0 1000    1   94',
-	'F fmt(row) row prop         select         1    1    0 1000    0 1000    1   98',
-	'F fmt(row) row prop         select         1    2    0 1000    0 1000    1  145',
-	'G inline host rows          bump           1    0    0 1000    0 1000    1   94',
-	'G inline host rows          select         1    0    0 1000    0 1000    1   98',
-	'G inline host rows          select         1    0    0 1000    0 1000    1  145',
-	'D stateful rows             bump           1    0    0    0    0    0    1   94',
-	'D stateful rows             rowTap         0    1    0    0    0    0    1   95',
-	'D2 memo(stateful row)       bump           1    0    0    0    0    0    1   94',
-	'D2 memo(stateful row)       rowTap         0    1    0    0    0    0    1   95',
-	'D3 stateful rows, props.tag bump           1 1000    0 1000    0 1000    1   94',
-	'D3 stateful rows, props.tag rowTap         0    1    0    0    0    0    1   95',
-	'E stateful child in hole    bump           1    0    0    0    0    0    1   94',
-	'E stateful child in hole    childTap       0    0    1    0    0    0    1   90',
+	'A pure setup                bump           0    0    0    0    1     94',
+	'A pure setup                bump           0    0    0    0    1     94',
+	'B useCallback               bump           1    0    0    0    1     94',
+	'B useCallback               bump           1    0    0    0    1     94',
+	'B2 member read in setup     bump           1    0    0    0    1     99',
+	'B2 member read in setup     bump           1    0    0    0    1     99',
+	'B3 useRef + useMemo         bump           1    0    0    0    1     99',
+	'B3 useRef + useMemo         bump           1    0    0    0    1     99',
+	'C benchmark table           bump           1    0    0    0    1     94',
+	'C benchmark table           select         1    1    0    1    1     99',
+	'C benchmark table           select         1    2    0    2    1    147',
+	'C benchmark table           update10th     1  100    0  100    1   5697',
+	'C benchmark table           swap           1    0    0    0    1    138',
+	'C benchmark table           remove         1    0    0    0    1    162',
+	'C benchmark table           append         1    1    0    1    1    390',
+	'C2 table, pure setup        bump           0    0    0    0    1     94',
+	'C2 table, pure setup        select         0    1    0    1    1     98',
+	'C2 table, pure setup        select         0    2    0    2    1    146',
+	'C2 table, pure setup        remove         0    0    0    0    1    154',
+	'F fmt(row) row prop         bump           1    0    0 1000    1     94',
+	'F fmt(row) row prop         select         1    1    0 1000    1     98',
+	'F fmt(row) row prop         select         1    2    0 1000    1    145',
+	'G inline host rows          bump           1    0    0 1000    1     94',
+	'G inline host rows          select         1    0    0 1000    1     98',
+	'G inline host rows          select         1    0    0 1000    1    145',
+	'D stateful rows             bump           1    0    0    0    1     94',
+	'D stateful rows             rowTap         0    1    0    0    1     95',
+	'D2 memo(stateful row)       bump           1    0    0    0    1     94',
+	'D2 memo(stateful row)       rowTap         0    1    0    0    1     95',
+	'D3 stateful rows, props.tag bump           1 1000    0 1000    1     94',
+	'D3 stateful rows, props.tag rowTap         0    1    0    0    1     95',
+	'E stateful child in hole    bump           1    0    0    0    1     94',
+	'E stateful child in hole    childTap       0    0    1    0    1     90',
+	'R provider value (#397)     word           1    0    0    0    1    146',
+	'R linked source (#398)      word           1    0    0    0    1    148',
+	'R linked source (#398)      edit           1    0    0    0    1     99',
+	'R reducer capture (#404)    n              1    0    0    0    1     91',
+	'R reducer capture (#404)    dispatch       1    0    0    0    1     92',
+	'R reducer plain             n              0    0    0    0    1    139',
+	'R reducer plain             dispatch       0    0    0    0    1     93',
+	'R derived chain             first          0    0    0    0    1    139',
+	'R derived chain             both           0    0    0    0    1    244',
+	'R branch                    label          0    0    0    0    1     93',
+	'R branch                    toggle         0    0    0    0    1    246',
+	'R child effects             word           1    0    0    0    1    144',
+	'R child effects             other          0    0    0    0    1     94',
+	'R ref callback              word           1    0    0    0    1     94',
+	'R rows read state           suffix         0    0    0 1000    1  52845',
+	'R rows read state           rotate         0    0    0 1000    1     90',
 ];
 
 describe('Block update discovery: work per update', () => {

@@ -18,10 +18,18 @@
 //   painted   what those commits painted, with handles and event sites;
 //   journal   effect and ref callbacks, in order.
 //
+// Every assertion is on what the main thread received, what it painted, and
+// what authored effects and refs saw, so the suite keeps its meaning when
+// update discovery is reimplemented. The only coupling to today's replay is
+// `withoutDirtyReplay`, and the reference is checked to have rerun the root on
+// every root-state step, so an adapter that stops working fails here rather
+// than silently comparing replay with replay.
+//
 // A shape here that replay does not admit compares the full render with
 // itself. That is not wasted: it is the shape a later relaxation of the proof
 // will admit, and the ladder is already written for the day it does. Which
-// shapes replay today is pinned in `block-update-discovery-counts.test.ts`.
+// shapes replay today is pinned (the `app` column) in
+// `block-update-discovery-counts.test.ts`.
 import { describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -62,6 +70,12 @@ import {
 const rows = (n: number) =>
 	Array.from({ length: n }, (_, i) => ({ id: i + 1, label: 'row ' + (i + 1) }));
 const tap = (label: string, ...path: number[]): DiscoveryStep => ({ label, taps: [path] });
+/** A tap on state owned below the root, which a full render need not rerun the root for. */
+const localTap = (label: string, ...path: number[]): DiscoveryStep => ({
+	label,
+	taps: [path],
+	local: true,
+});
 /** Two taps, the second landing while the first one's frame awaits its ACK. */
 const overlapped = (label: string, first: number[], second: number[]): DiscoveryStep => ({
 	label,
@@ -227,25 +241,25 @@ const LADDERS: readonly Ladder[] = [
 		name: 'D stateful rows',
 		component: DiscoveryStatefulRows as never,
 		props: PROPS,
-		steps: [tap('bump', 0), tap('row tap', 2, 3, 0), tap('bump', 0)],
+		steps: [tap('bump', 0), localTap('row tap', 2, 3, 0), tap('bump', 0)],
 	},
 	{
 		name: 'D2 memo stateful rows',
 		component: DiscoveryMemoStatefulRows as never,
 		props: PROPS,
-		steps: [tap('bump', 0), tap('row tap', 2, 3, 0), tap('bump', 0)],
+		steps: [tap('bump', 0), localTap('row tap', 2, 3, 0), tap('bump', 0)],
 	},
 	{
 		name: 'D3 stateful rows with a member-read prop',
 		component: DiscoveryStatefulRowsFromProps as never,
 		props: PROPS,
-		steps: [tap('bump', 0), tap('row tap', 2, 3, 0), tap('bump', 0)],
+		steps: [tap('bump', 0), localTap('row tap', 2, 3, 0), tap('bump', 0)],
 	},
 	{
 		name: 'E stateful child in a hole',
 		component: DiscoveryChildHole as never,
 		props: PROPS,
-		steps: [tap('bump', 0), tap('child tap', 2, 0, 0), tap('bump', 0)],
+		steps: [tap('bump', 0), localTap('child tap', 2, 0, 0), tap('bump', 0)],
 	},
 ];
 
@@ -286,6 +300,13 @@ async function expectEquivalent(
 	const replayed = await runDiscovery(component, input, steps);
 	const rendered = await runDiscovery(withoutDirtyReplay(component), input, steps);
 	expect(replayed.map((step) => step.label)).toEqual(rendered.map((step) => step.label));
+	// The reference has to be a full render, or this compares replay with
+	// itself. Checked from the root's body count, not from how replay is wired.
+	steps.forEach((step, index) => {
+		if (!step.local && rendered[index + 1]!.cost.app === 0) {
+			throw new Error(`the reference did not rerun the root on "${step.label}"`);
+		}
+	});
 	for (let index = 0; index < rendered.length; index++) {
 		const at = `after step ${index} (${rendered[index]!.label})`;
 		const observe = (step: (typeof rendered)[number]) => ({

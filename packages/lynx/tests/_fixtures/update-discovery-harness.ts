@@ -4,10 +4,15 @@
  * a consumer of the core could observe and what the step cost.
  *
  * Observable: every commit the main thread received, what those commits painted
- * (`paint`), and the fixture's effect/ref journal. Cost: fixture-counted
- * component-body runs plus the Block core's profiling counters. The caller has
- * to set `__OCTANE_LYNX_PROFILE__` before the core is imported for the counters
- * to move.
+ * (`paint`), and the fixture's effect/ref journal. Cost: component-body runs,
+ * counted by the fixtures themselves, and `@for` bodies evaluated, counted by
+ * the Block core's profile. The caller has to set `__OCTANE_LYNX_PROFILE__`
+ * before the core is imported for the `@for` count to move.
+ *
+ * Everything recorded is something an application or the main thread can see,
+ * or the number of times authored code ran, so a different update-discovery
+ * implementation is measured by the same harness. The one exception is
+ * `withoutDirtyReplay`, which has to reach the compiler's replay metadata.
  */
 import { createLynxBlockBackgroundCore } from '../../src/core/block-background.js';
 import { createLynxBlockCore } from '../../src/core/block-core.js';
@@ -80,7 +85,12 @@ function withoutComputations(output: unknown): unknown {
  * to be indistinguishable from.
  *
  * The component's own properties are carried over because the core reads the
- * compiler's metadata (hook-scope ownership among it) off the function.
+ * compiler's metadata (hook-scope ownership among it) off the function. *
+ * This is the suite's only tie to how replay is represented today. When update
+ * discovery moves, replace this function with whatever switches the new one
+ * off; the equivalence suite checks, from body counts alone, that the
+ * reference really rendered the root on every step, so a stale adapter fails
+ * loudly instead of comparing replay with itself.
  */
 export function withoutDirtyReplay<Props>(component: LynxComponent<Props>): LynxComponent<Props> {
 	const render = component as unknown as (...args: unknown[]) => unknown;
@@ -116,6 +126,11 @@ export interface DiscoveryStep {
 	readonly taps: readonly (readonly number[])[];
 	readonly overlap?: boolean;
 	readonly pipeline?: boolean;
+	/**
+	 * The taps write only state owned below the root (a row's, a child's), so a
+	 * full render of the step need not rerun the root.
+	 */
+	readonly local?: boolean;
 }
 
 export interface StepCost {
@@ -127,10 +142,6 @@ export interface StepCost {
 	readonly child: number;
 	/** Keyed-range `@for` bodies evaluated. */
 	readonly forBody: number;
-	/** Items visited by the keyed range's fast-path scans. */
-	readonly scan: number;
-	/** Items visited by the keyed range's conservative row loop. */
-	readonly full: number;
 	/** Commits the main thread received. */
 	readonly commits: number;
 	/** `JSON.stringify(batch).length`, summed over those commits. */
@@ -154,8 +165,6 @@ function counters() {
 		row: BODY_RUNS.row,
 		child: BODY_RUNS.child,
 		forBody: profile.blockRangeBodies,
-		scan: profile.blockRangeScans,
-		full: profile.blockRangeRows,
 	};
 }
 
@@ -247,8 +256,6 @@ export async function runDiscovery<Props>(
 				row: now.row - before.row,
 				child: now.child - before.child,
 				forBody: now.forBody - before.forBody,
-				scan: now.scan - before.scan,
-				full: now.full - before.full,
 				commits: fresh.length,
 				bytes: fresh.reduce((sum, commit) => sum + JSON.stringify(commit.batch).length, 0),
 			},
