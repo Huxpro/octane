@@ -82,7 +82,7 @@ PR。所有 `file:line` 都指 `new-lynx` 的 `c2889216`（含 #418，不含 #41
 | C-16 | `bundler.js:24`、`:1139-1149` | plain helper 的 renderer 校验从 `compile-universal.js` import | type |
 | C-17 | `compile-renderer-boundaries.js:814-850` | 跨 renderer 区域只处理 `childRenderer.target === 'universal'` | route |
 | C-18 | `compile-universal.js:239-268`（`UNIVERSAL_RUNTIME_IMPORTS`），`:679-703` | Lynx 允许 import 的 `octane` 名字就是 Universal 的白名单 | type |
-| C-19 | `packages/lynx/src/compiler/derive-program.ts:90` | 编译期 value import `createLynxClientDriver`（runtime 的 `core/client-driver.ts`），用来给 prop 和事件分类；`compiler/index.ts` 开头的注释说这是防止编译期和运行时分类漂移的唯一机制。X2 删 `client-driver.ts` 之前，分类要先抽成 data-only 模块（C0） | core（编译期） |
+| C-19 | `packages/lynx/src/compiler/derive-program.ts:90` | 编译期 value import `createLynxClientDriver`（runtime 的 `core/client-driver.ts`），用来给 prop 和事件分类；`compiler/index.ts` 开头的注释说这是防止编译期和运行时分类漂移的唯一机制。X2 删 `client-driver.ts` 之前，分类要先抽成 data-only 模块（C0a / C0b） | core（编译期） |
 | C-20 | `compile-universal.js:6089-6147`、`:6094`（`deriveLynxElementTemplateProgram`） | 实验性 Element Template 也从 universal 后端接进来，吃的是同一份派生 IR | plan |
 | C-21 | `compile.js:8230`、`:8411`、`:9795`，`bundler.js:1139`，`universal-runtime.js:45`，`compile-universal.js:7000` | 用 `isUniversalFamilyTarget` 或 `target !== 'universal' && target !== 'lynx'` 判断「是不是 DOM / 是不是 universal 家族」。`lynx` 移出 family 后，`dom: !isUniversalFamilyTarget(...)` 会把 Lynx 当成 DOM，必须改成 `target === 'dom'` | route |
 
@@ -417,11 +417,12 @@ function，这些 Block 已经支持（`docs/lynx-block-semantics.md` 的 matrix
 
 | PR | 内容 | 依赖 | 并行 |
 | --- | --- | --- | --- |
-| C0 `refactor(lynx)` | 把 `derive-program.ts:90` 借用的 `createLynxClientDriver` 的 prop / 事件分类抽成 data-only 模块，编译期和运行时都 import 它（C-19）。没有这一步，C4 和 X2 都动不了 | — | 是（`client-driver.ts` 和 `compiler/` 是 fork 独有的，要再核对一次上游） |
+| C0a `refactor(lynx)` | 新建 data-only 的 prop / 事件分类模块（内容取自 `client-driver.ts` 现在的分类），只让 `compiler/derive-program.ts:90` 改 import 它，不再在编译期 import `createLynxClientDriver`（C-19）。`packages/lynx/src/compiler/` 上游没有 | — | 是 |
+| C0b `refactor(lynx)` | runtime 侧 `core/client-driver.ts` 改 import C0a 的模块，让编译期和运行时用同一份分类。`client-driver.ts` 上游也有，所以排在 catch-up 之后；如果 X2 先到，直接随 `client-driver.ts` 删掉，不用单独做 | C0a、catch-up | 否 |
 | C1 `refactor(compiler)` | 接缝：background renderer 也改成 `target: 'lynx'`，加 thread selector；`isUniversalFamilyTarget` 去掉 `lynx`；`compileInternal` 加 `compileLynx` 分支，**先原样委托**给 `compileUniversal`。同时把 C-21 的几处（`compile.js:8230`、`:8411`、`:9795` 的 `dom: !isUniversalFamilyTarget(...)`，`bundler.js:1139`，`universal-runtime.js:45`，`compile-universal.js:7000`）改成显式的 `=== 'dom'` / `=== 'lynx'`。注意：background 换成 `'lynx'` 后 `:7032` 的 `lynxTemplates` 会对 background 打开、产物会变，所以委托时要按 thread 传 `lynxTemplates`，保证 Lynx 两侧产物逐字节不变；DOM / Universal / Valdi 产物不变 | catch-up | 否 |
 | C2 `refactor(compiler)` | 从 `compile-universal.js` 抽共享分析：lexical analysis（`:845-1158`）、thread function（`:1159-1312`、`:1492-1886`）、main-thread pruning（`:344-538`、`:1318-1484`）、first-screen events、组件发现（`:2856-2989`、`:3693-3865`）、text inference（`:2014-2071`、`:3178-3251`）、dirty purity（`:3898-4065`）、requirement collector（`:2257-2818`）。Universal 产物逐字节不变 | C1 | 否 |
 | C3 `refactor(lynx)` | `octane/internal/lynx-abi`：data-only 的 ABI 常量（对齐上游 `LYNX_COMPILER_ABI` / `LYNX_COMPILED_WIRE`）、site kind；`LynxProgramIR` 改成 Lynx 自己的类型，带依赖和纯度信息 | K1a | 部分（新增 `octane/internal/lynx-abi` 要动 `packages/octane/package.json`，排在 catch-up 后） |
-| C4 `feat(compiler)` | `compileLynx` 直接从 authored AST 建 IR，覆盖 Block 已支持的全部写法；**IR 对拍**：在每个 derive 路径成功的 fixture 上，新 IR 和 `deriveLynxProgramIR` 的结果结构相等，相等之后切过去。§4 里标「编译期报错」的写法在这里加诊断 | C0、C2、C3 | 否 |
+| C4 `feat(compiler)` | `compileLynx` 直接从 authored AST 建 IR，覆盖 Block 已支持的全部写法；**IR 对拍**：在每个 derive 路径成功的 fixture 上，新 IR 和 `deriveLynxProgramIR` 的结果结构相等，相等之后切过去。§4 里标「编译期报错」的写法在这里加诊断 | C0a、C2、C3 | 否 |
 | C5 `feat(compiler)` | background 发码从 `compileLynx` 出（不再发 `defineUniversalComponent` / `universalValue` / `universalPlan`）；Element Template 的接入（`compile-universal.js:6089-6147`）一起迁到新 IR；删 `derive-program.ts`、`derive-main-thread-program.ts`、`compile-universal.js` 里的 `lynx*` 分支；删 `block-component.ts:1644`、`:3952` 的运行时 lowering（B-5）。strong memo / inline hook memo 对 Lynx 打开与否单独评估 | C4、K3 | 否 |
 
 **R：runtime 覆盖（每一片删掉 §4 的一类回退；runtime 部分先用手写 IR 测，compiler 部分落在 C4 之后的 `compileLynx` 上）**
@@ -474,7 +475,8 @@ flowchart TD
   P03[P0.3 回退 warning]
   K1a --> C3
   K1a --> K3
-  C0 --> C4
+  C0a[C0a] --> C4
+  CU --> C0b[C0b]
   CU[上游 catch-up merge<br/>含 owner-kernel 布局] --> K2b --> K3
   CU --> C1 --> C2 --> C4
   CU --> Re[R-e]
@@ -498,7 +500,7 @@ flowchart TD
   X2 --> K1b
 ```
 
-- **第一批，只碰 fork 独有的文件：** P0.1a、P0.2、P0.3、K1a、C0、D1，以及 R-a / R-b / R-c / R-d /
+- **第一批，只碰 fork 独有的文件：** P0.1a、P0.2、P0.3、K1a、C0a、D1，以及 R-a / R-b / R-c / R-d /
   R-g 的 runtime 部分（`block-*`、`compiled-program-*`）。R-b 最长，越早开始越好。
 - **catch-up 之后：** K2b（关键路径上最难 review 的一段）、C1 → C2、R-e。
 - **可以并行的：** K 线和 C 线在 C5 之前互不依赖；R 线内部互不依赖；D1 和 C 线并行。
