@@ -39,14 +39,15 @@ PR。所有 `file:line` 都指 `new-lynx` 的 `c2889216`（含 #418，不含 #41
    把握：S1 65% / S2（按上游 plan 另起 `compiled/` runtime）20% / S3（Lynx 私有一份 hook
    kernel）15%。
 5. **没有回退可用之后，现在会回退的写法分三类（§4）：** 大部分要支持（跨模块组件、
-   renderable hole、fragment、spread、`lazy`、portal、`main-thread:*`、显式 root……）；少数
+   编译期能分类的 renderable hole、fragment、spread、`lazy`、portal、`main-thread:*`、显式 root……）；少数
    改成编译期报错（`useInsertionEffect`、`useFormStatus` / `requestFormReset`、真正 opaque
    的 runtime 访问）；有一类已经是编译期报错、不变（`ViewTransition`、`Suspense` /
    `ErrorBoundary` 组件、`createElement`、`Children`）。**改成报错的那几项是用户可观察的
    行为变化，要 Huxpro 定**（§8）。
-6. **迁移（§5）：** 6 条线、约 25 个 PR。第一批可以马上开工、和上游 catch-up 不冲突：
-   P0 的三个护栏 PR、K1（把 Lynx 专用的东西搬出 universal-core）、R 线的 runtime 覆盖。
-   动 `compile.js` 和 `universal-core.ts` 的 C 线、K2 线排在 catch-up merge 之后。
+6. **迁移（§5）：** 6 条线、约 30 个 PR。「能和上游 catch-up 并行」严格定义为**只碰 fork
+   独有的文件**（`block-*`、`compiled-program-*`、`program-coverage.js`、新文件）。第一批：P0.2、
+   P0.3、K1a（Block 侧的类型词汇）、P0.1 的 corpus 和 harness、R-a / R-b 的 runtime 部分。
+   碰上游也有的文件的（C 线、K2、K1b、R-e、X 线）排在 catch-up merge 之后。
 7. **#372 的 R1–R11（§6）：** R1、R2、R4、R10、R11 被改写；R6、R7 从「可选覆盖」变成
    「必须覆盖，否则编译报错」；R3、R5、R8、R9 内容不变。
 
@@ -68,7 +69,7 @@ PR。所有 `file:line` 都指 `new-lynx` 的 `c2889216`（含 #418，不含 #41
 | C-3 | `compile.js:8336-8396` | `lynx` 和 `universal` 走同一个分支进 `compileUniversal`，带 `__universal`、`UNIVERSAL_*_RUNTIME_IMPORTS` 的 import route | route |
 | C-4 | `compile.js:8508`，`:8521` | `__universal` 关掉 strong memo 和 inline hook memo，Lynx 因此也拿不到 | plan |
 | C-5 | `compile.js:8719`、`:14217`（`transformUniversalParallelUse`），`:1044`、`:1051`（`_universalRuntimeUnit`） | parallel `use()` 和 hook helper alias 按 universal metadata 工作 | plan |
-| C-6 | `compile-universal.js:6988-7179`（`compileUniversal`），`:7032` | `lynxTemplates: renderer.target === 'lynx'` 是唯一按 target 分叉的地方 | plan |
+| C-6 | `compile-universal.js:6988-7179`（`compileUniversal`），`:7000`、`:7032` | 按 target 分叉：`:7032` 的 `lynxTemplates: renderer.target === 'lynx'`（只对 main-thread 层打开，因为 background 层是 `'universal'`）；另有按 `universalRuntime.runtime === 'lynx'` 分叉的 `:2453`、`:2695`、`:6032` | plan |
 | C-7 | `compile-universal.js:3682-5325` | `allocPlan` 和所有 `compile*Ast`：authored JSX → Universal plan 节点 | plan |
 | C-8 | `compile-universal.js:5593-6381` | `lynxTemplateEligible`、slot kinds、range 顺序、digest、`lynxMainThreadProgramObjectAst`、`lynxProgram(...)` 发码，全部以 Universal plan 节点为输入 | plan |
 | C-9 | `compile-universal.js:5990-6024` → `packages/lynx/src/compiler/derive-program.ts:301-351` | `deriveLynxProgramIR(plan)` 在编译期 value import `compileUniversalHostProgram` 等四个函数（`derive-program.ts:81-87`），还造了一个 build-time 的 `createLynxClientDriver`（`:113-139`） | plan |
@@ -81,6 +82,9 @@ PR。所有 `file:line` 都指 `new-lynx` 的 `c2889216`（含 #418，不含 #41
 | C-16 | `bundler.js:24`、`:1139-1149` | plain helper 的 renderer 校验从 `compile-universal.js` import | type |
 | C-17 | `compile-renderer-boundaries.js:814-850` | 跨 renderer 区域只处理 `childRenderer.target === 'universal'` | route |
 | C-18 | `compile-universal.js:239-268`（`UNIVERSAL_RUNTIME_IMPORTS`），`:679-703` | Lynx 允许 import 的 `octane` 名字就是 Universal 的白名单 | type |
+| C-19 | `packages/lynx/src/compiler/derive-program.ts:90` | 编译期 value import `createLynxClientDriver`（runtime 的 `core/client-driver.ts`），用来给 prop 和事件分类；`compiler/index.ts` 开头的注释说这是防止编译期和运行时分类漂移的唯一机制。X2 删 `client-driver.ts` 之前，分类要先抽成 data-only 模块（C0） | core（编译期） |
+| C-20 | `compile-universal.js:6089-6147`、`:6094`（`deriveLynxElementTemplateProgram`） | 实验性 Element Template 也从 universal 后端接进来，吃的是同一份派生 IR | plan |
+| C-21 | `compile.js:8230`、`:8411`、`:9795`，`bundler.js:1139`，`universal-runtime.js:45`，`compile-universal.js:7000` | 用 `isUniversalFamilyTarget` 或 `target !== 'universal' && target !== 'lynx'` 判断「是不是 DOM / 是不是 universal 家族」。`lynx` 移出 family 后，`dom: !isUniversalFamilyTarget(...)` 会把 Lynx 当成 DOM，必须改成 `target === 'dom'` | route |
 
 小结：compile time 的依赖是**结构性**的。没有一条 Lynx 专用的 lowering，所有 Lynx 事实都是
 从 Universal plan 反推出来的。
@@ -105,7 +109,7 @@ Block core（第三行，也是目标形状的起点）从 universal 拿的 valu
 | B-4 | `block-component.ts:198`、`:2862`、`:3219` | `defineUniversalComponent`、`universalComponent`、`universalSuspensionThenable` | `:2577`、`:2371`、`:1945` | core（纯值构造） |
 | B-5 | `block-component.ts:1644`、`:3952` | 对 `universalPlan` 描述符的**运行时 lowering**（`compileUniversalHostProgram` 等，见 C-12 的 fallback） | `universal-template-program.ts:579` | plan |
 | B-6 | `block-component.ts:1296`、`:1415`、`:1470`、`:1687`、`:3723` | encoder 和 `*FromWire`，在 compiled-program 的热路径上（`valuesFor`、`applyDirtyOutputs`） | `universal-template-program.ts:245`、`:870`、`:836` | plan（但这个文件只有 type import universal-core，`:40`） |
-| B-7 | `block-core.ts:722`、`:724`、`:1196`；`run-program.ts:21` | `recordUniversalProgramCommand` 等四个：两张模块级 WeakMap 侧表 | `universal-core.ts:2149-2185` | type（逻辑很小，但和 General 路径共用） |
+| B-7 | `block-core.ts:722`、`:724`、`:1196`；`run-program.ts:21` | `recordUniversalProgramCommand` 等四个：两张模块级 WeakMap 侧表 | `universal-core.ts:2149-2185` | core（value import；逻辑很小，但和 General 路径共用，X2 之前搬不走） |
 | B-8 | `block-root.ts:349`、`:490`、`:493`、`:583`；`transport.ts:466` | `UNIVERSAL_TRANSPORT_PROTOCOL_VERSION`（字面量 `1`）；Lynx 已经有 `LYNX_TRANSPORT_PROTOCOL_VERSION`（`transport-identity.ts:6`） | `universal-core.ts:74` | type |
 | B-9 | `platform.ts:1` | `useLayoutEffect`、`useSyncExternalStore`、`withSlot`（`useInitData`、`useGlobalProps` 等平台 hook） | universal-core | core |
 | B-10 | `renderer-thread-function-feature.ts:1` | `useId`、`useLayoutEffect`、`useMemo`（`useMainThreadRef`） | universal-core | core |
@@ -153,6 +157,19 @@ verbatim module syntax 下会留一个空的 side-effect import。
 | D-7 | `compile-universal.js:6679-6696`、`:5395-5397`、`:6447-6620`；`universal-core.ts:2717-2777` | Fast Refresh 只有 Universal core 实现（`hmrUniversalComponent` + `activateLazyLeafOwner`）；Block core 没有 HMR owner tracking，`packages/lynx/src/core` 里没有 `UNIVERSAL_HMR` | core |
 | D-8 | `compile-universal.js:3971-3979`、`:5008`、`:5104` | HMR / profile 下关掉 replay、owner-free host、template program | plan |
 | D-9 | `block-component.ts:314-320`，`:235` | Block core 的 `refuse()` 文案让用户「build with core: "universal"」 | route |
+
+### 1.5 测试和 benchmark
+
+不在产品图里，但 X2 删 Universal 路径时会一起断，要列进 D / X 线：
+
+- `packages/lynx/tests` 的 78 个测试文件里有 52 个 import `octane/universal*`，约 10 个直接起
+  universal root。
+- 双 backend 对拍目前只有 `block-component.test.ts:2108` 一个测试；`block-component.test.ts:128-132`
+  用的是手写的 `CARD_PLAN`，不是编译出来的 fixture。`tests/_fixtures` 下有 10 个 `.lynx.tsrx`，
+  仓库里没有 `*.block.lynx.tsrx`。
+- `benchmarks/lynx-table`、`lynx-render`、`lynx-bundle-size`、`lynx-touch-frame`、`lynx-list`
+  依赖 universal 路径；`benchmarks/lynx-table/mts-block/derive.mjs` 直接调派生 IR。
+- `packages/octane/tests/lynx-block-template-lowering.test.ts` 测 `universal-template-program.ts`。
 
 ## 2. DOM 是怎么做一等公民的
 
@@ -209,7 +226,7 @@ S3，见 §3.4 和 §8 的第 1 条。
 | 语义 | 归属 | 理由 |
 | --- | --- | --- |
 | hook cell、update queue、`depsEqual`、effect create / cleanup 顺序 | owner-kernel | fork `universal-kernel.ts` 已经抽出；上游 `owner-kernel/hooks.ts` 是同一件事 |
-| hook 的实现（`useState` … `useOptimistic`、`use`、`useSyncExternalStore`、`useId`）和当前 owner 的 dispatcher（`CURRENT_ATTEMPT`） | owner-kernel | §3.5 的 spike：`universal-core.ts:5800-8010` 里没有 `LogicalRecord` / `DraftRecord` / `BlueprintNode` / `UniversalHostBatch` / `executeOwner` 的引用，对 root 的引用只有两处 `root.__scheduleMicrotask` |
+| hook 的实现（`useState` … `useOptimistic`、`use`、`useSyncExternalStore`、`useId`）和当前 attempt / owner 的 dispatcher（`CURRENT_ATTEMPT`） | owner-kernel | §3.5：hook 段不碰 host record，但和 attempt、root services 耦合，要按 slice 切 |
 | owner 身份和 claim、`scheduleOwner`、transition batch 和 lane | owner-kernel | fork kernel 已有 controller（`universal-kernel.ts:161`、`:399`、`:459`） |
 | attempt draft / abandon / commit 的 phase 顺序（prepare → ACK → publish → layout / ref → passive） | owner-kernel（只定顺序和 hook 的发布） | 上游 plan §3.2；Block 的 `afterCommit` / `afterAbort` 已经是这个形状 |
 | Suspense / error / Activity 的**状态机**（哪个 owner 接住、retry、visibility 三态） | owner-kernel | 和 host 无关；Block（`renderTryRange` `block-component.ts:3145`）和 universal（`routeUniversalOwnerSuspense` `:8155`）各有一份，先不合并，见 §5 K 线 |
@@ -267,7 +284,9 @@ S3，见 §3.4 和 §8 的第 1 条。
   MTS。`main-thread-implementation.ts`、`host-driver.ts`、`main-renderer.ts` 删除（合计约
   18,000 行）。
 - thread function 不再经 `main-worklets.ts:14` 带进 general `main-renderer.ts`。
-- Element Template 仍是 explicit 的实验 backend，在同一个 IR 上，不受影响。
+- Element Template 仍是 explicit 的实验 backend，但它今天从 `compile-universal.js:6094` 接进来、
+  吃的是派生 IR（C-20），所以 C5 要把它一起迁到 `compileLynx` 出的 IR 上。它的 MTS runtime
+  （`element-template-*`）不受影响。
 
 ### 3.4 三种可行的目标形状
 
@@ -276,7 +295,7 @@ S3，见 §3.4 和 §8 的第 1 条。
 | BTS core | Block core 演进 | 新写一个 compiled root，从 Block 按 slice 移植 | Block core 演进 |
 | hook / owner | `owner-kernel/`，Lynx 和 universal-core 共同 bind | 同 S1 | 从 universal-core 复制进 `packages/lynx`，之后各自维护 |
 | 和上游 plan | 路径、命名、ABI 落在它的 seam 上；runtime 目录不同 | 完全一致 | kernel 的决定相反 |
-| 成本 | 中。最大的一块是 K2（kernel 抽取，碰 15k 行的 universal-core） | 高。Block core 4,168 + 1,633 + 634 + 487 行和 1,239 个测试要重走一遍 | 低。不用碰 universal-core |
+| 成本 | 中。最大的一块是 K2b（attempt + owner 进 kernel，碰 15k 行的 universal-core，3–5 个 PR） | 高。Block core 4,168 + 1,633 + 634 + 487 行和 1,239 个测试要重走一遍 | 低。不用碰 universal-core |
 | 风险 | K2 必须在上游 catch-up 之后做（上游 universal-core 改了 64 个 commit） | 时间；两套 Lynx runtime 并存期更长 | Octane 第三份 hook 语义；上游 merge 时 Lynx 拿不到 hook 的修复 |
 | 把握 | **65%** | 20% | 15% |
 
@@ -288,23 +307,36 @@ S3，见 §3.4 和 §8 的第 1 条。
 
 ### 3.5 Spike：owner-kernel 抽取是否可行
 
-在 `c2889216` 上做的 grep 级检查（没有改代码，所以没有放进 PR）：
+在 `c2889216` 上做的只读检查（没有改代码）。第一版的结论偏乐观，S50613 的 review 纠正了，下面是
+修正后的版本：
 
-- `universal-core.ts:5800-8010`（scheduler 的 owner 部分、`createUniversalHookScope`、全部 hook
-  实现，约 2,200 行）里**没有** `LogicalRecord`、`DraftRecord`、`BlueprintNode`、
-  `UniversalHostBatch`、`executeOwner` 的引用；对 root 的引用只有两处
-  `root.__scheduleMicrotask`（`useSyncExternalStore` / transition 路径）。
-- 唯一的结构性耦合在 owner record 的形状上：`UniversalOwnerRecord`（`:1641-1674`）带着
+- **不碰 host record。** `universal-core.ts:5800-8010`（scheduler 的 owner 部分、
+  `createUniversalHookScope`、全部 hook 实现）里没有 `LogicalRecord`、`DraftRecord`、
+  `BlueprintNode`、`UniversalHostBatch`、`executeOwner` 的引用。
+- **但和 attempt、root services 耦合，不止两处。** 对 root 的引用有 `:5855`、`:5870`、
+  `:5944-5951`（transition services）、`:5975`（`scheduleOwned`）、`:6419` / `:6711` / `:6750` /
+  `:6783`（`finishUniversalTransitionRoot`）、`:7538`，以及两处 `root.__scheduleMicrotask`。
+  `RenderAttempt`（`:1681-1705`）带着 `root`、`treeFeatures`、`retainEligible`、
+  `replayEntries`、`dirtyEpoch`；`CURRENT_ATTEMPT` / `currentAttempt()` 出现 68 次。`use` /
+  `useBatch` 走 `trackUniversalThenable`；warm cache 是按 root token 的 WeakMap（`:7660`）；
+  `readOwnerContext`（`:3208`）有 hook-scope 分支和 bridge context。
+- **owner record 的形状也耦合。** `UniversalOwnerRecord`（`:1641-1674`）带着
   `range: LogicalRecord | null` 和 `componentList`，`DraftOwner`（`:1716-1758`）带着
-  `componentList`、`retainedChildren`、`childOwnerBuckets`。这些是 Universal reconciler 的字段。
+  `componentList`、`retainedChildren`、`childOwnerBuckets`，这些是 Universal reconciler 的字段。
   `createUniversalHookScope` 今天也构造完整的 `UniversalOwnerRecord`（`createOwnerRecord`
   `:2851`），只是 Block 不用那些字段。
-- 所以 K2 的切法是：kernel 定义最小的 owner（hook、effect、context、boundary、visibility、
-  transition 状态）加一个 host 数据扩展位；universal-core 的 owner 扩展它。上游 plan §7 Phase 2
-  说「`executeOwner` gets a structure-agnostic return seam」，是同一个口子。
 
-这个 spike 说明 K2 是可以 behavior-neutral 做的，但没有说明它便宜：universal-core 内部对 owner
-record 的读写很多，扩展位的改动会碰到 reconciler。工作量的估计见 §5。
+所以 K2b 要切的是 **attempt 加 owner**，不只是 owner。两种切法：
+
+- **按上游 slice 2–7 拆**（owner 抽象 → scheduling callback → transition batch → root services →
+  claims → transaction phase），3–5 个 PR，每片 behavior-neutral。
+- **先整体搬、后瘦身**：attempt 和 owner 整体搬进 owner-kernel，host 专属字段做成泛型参数，
+  universal-core 用自己的类型实例化；先拿到 K3 要的模块图（Lynx 图里没有 universal-core），
+  再一片片把 host 字段挪回 universal-core。
+
+推荐第二种（60% / 40%）：它更快到达 K3 这个可检查的目标，而且每次搬完都能立刻用 P0.2 的
+棘轮验证；第一种和上游的 slice 对得更齐，如果 K2 打算提回上游就换成第一种。两种都要在
+catch-up merge 之后做（上游的 universal-core 和 owner-kernel 都动过）。
 
 ## 4. 不 eligible 的写法怎么办
 
@@ -316,7 +348,7 @@ record 的读写很多，扩展位的改动会碰到 reconciler。工作量的�
 | 跨模块组件 | `<Row />`，`Row` 来自另一个 `.tsrx` | collector 记 `component` / keyed row 记 `external-component`（`compile-universal.js:2614-2623`、`:2481-2496`），整个 entry 回 Universal | **支持**。ES import binding 本身不可重新赋值，compiler 只需要知道它是组件；运行时检查 Lynx 组件的 brand，不是 Lynx 编译出来的组件给明确的错误 | R-a |
 | 动态组件 | `<props.C />`、重新赋值的组件变量 | `component` / `dynamic-component`，回 Universal | **支持**，作为动态组件区域：identity 变了就 remount | R-a |
 | fragment | `<>…</>` | `fragment`（`:2594-2596`），回 Universal | **支持**。静态位置的 fragment 在编译期展平；作为值出现时归入 renderable hole | R-b |
-| renderable hole | `{items}`、`{cond && <A/>}`、数组、primitive 和元素之间切换 | `renderable-hole`（`:2714-2733`），回 Universal | **支持**，新的「动态区域」range kind：对 `OctaneNode` 值做 reconcile（text-or-range，上游 plan §4.6 的同一个概念）。这是最大的一项新工作 | R-b |
+| renderable hole | `{items}`、`{cond && <A/>}`、数组、primitive 和元素之间切换 | `renderable-hole`（`:2714-2733`），回 Universal | **支持**编译期能分类的形状：`text-or-range`、`element-or-empty`、keyed element 数组（§5.2 R-b）。**unkeyed 数组和混合形状改成编译期报错**，见 §8 | R-b |
 | 组件根 host 上的事件 | `return <view bindtap={f}>…</view>` | `program-root-event`（`:2658-2685`），回 Universal | **支持**：根自己的事件 site 和 parent 插入点分开编址 | R-d |
 | 未知名字的 spread | `<view {...p} />` | 模板拒绝（`lynxTemplateEligible` `:5608`）→ `partial-program-coverage`，回 Universal | **支持**，compact wire 加 `SPREAD` op（上游 plan §4.3） | R-c |
 | 宿主元素上的 `key` | `<view key={k}>` | 模板拒绝（`:5614`） | 静态 `key` 编译期去掉；动态 `key` 编译成单子区域，变了就 remount | R-b |
@@ -347,96 +379,130 @@ function，这些 Block 已经支持（`docs/lynx-block-semantics.md` 的 matrix
   做完，就从回退的原因里删掉一类。X1 才删回退本身。
 - **双 backend 对拍贯穿全程。** Universal 退场之前，它是 Block 最好的 oracle（P0.1）。
 - **可达性是棘轮。** P0.2 先把现状写成「已知违规」清单，之后每个 PR 只能删条目不能加。
-- **和上游 catch-up 的顺序。** #419 已定方案 A，catch-up merge 由另一个会话做。动
-  `compile.js` / `compile-universal.js` / `universal-core.ts` 的 PR（C 线、K2、X3）排在
-  catch-up 之后，否则同一批 hunk 要解两遍。只动 `packages/lynx` 和 rspeedy plugin 的 PR
-  （P0、R 线的 runtime 部分、D1）可以和 catch-up 并行。
+- **「能和 catch-up 并行」= 只碰 fork 独有的文件。** fork 独有：`packages/lynx/src/core/block-*`、
+  `compiled-program-*`、`program-coverage.js`、新建的文件。上游也有、所以要排在 catch-up merge
+  （#419 方案 A，由另一个会话做）之后的：`compile.js`、`compile-universal.js`、`bundler.js`、
+  `universal-core.ts`、`universal-template-program.ts`（上游没有这个文件，#419 变体 C 的 825 个
+  error 集中在它和 `packages/lynx`）、`packages/lynx/src/root.ts`、`index.ts`、`core/transport.ts`、
+  `core/protocol.ts`、`main-thread.ts`、`packages/octane/package.json`。
+- **base。** 第一批落在「#413 那一批合进之后」的 `new-lynx` 上：#413 改了 `compile-universal.js`
+  和 `block-component.ts` 的大片代码，matrix 也从 18 个 runtime name 变成 26 个。只有 P0.2、
+  P0.3 和 #413 不重叠，可以先落在现在的 `new-lynx` 上。§4 的表和本节的「现在」以 `c2889216`
+  为准，#413 合进来之后 R-f 的清单会变短。
+- **和 #419 的分工。** #419 §5.1 3.iii 已经写了 catch-up 时把 fork 的 kernel slice 搬进
+  `owner-kernel/`、把 Lynx 专用的 capability 挪出 core。本文**不重复**这件事：catch-up 交付的
+  `owner-kernel/` 布局是 K2b 的前提（原来的 K2a 并进 catch-up）。
 
 ### 5.2 PR 列表
 
-**P0：护栏（不改行为，马上可以开工，互相独立）**
+**P0：护栏（不改行为）**
 
-| PR | 内容 | 依赖 |
-| --- | --- | --- |
-| P0.1 `test(lynx)` | 把 `block-component.test.ts:128-132` 的「同一 fixture 过两个 backend」扩成所有 `*.block.lynx.tsrx` fixture；加 #421 §4.4 PR 1 的「replay ≡ 完整重跑」对拍。之后 R 线每加一类写法，fixture 同时过两边 | — |
-| P0.2 `test(rspeedy)` | 可达性棘轮：对 production compiled-program 构建断言 chunk 里的模块集合，现有的 `universal-core.ts`、`universal-native.ts`、`universal-template-program.ts`、`universal-kernel.ts`、`core/transport.ts`、`delta-shadow.ts`、`protocol.ts`、`run-program.ts`、`main-renderer.ts`（thread function 时）写成已知违规清单；同时把 `runtime-compatibility.test.ts:173` 的 BTS package 列表当成棘轮 | — |
-| P0.3 `feat(rspeedy)` | 自动选择回退时打印 warning，列出 `program-coverage.js` 已经算好的 reason（D-4）。让真实应用的回退原因可见，R 线的优先级照它排 | — |
+| PR | 内容 | 依赖 | 并行 |
+| --- | --- | --- | --- |
+| P0.1a `test(lynx)` | 先建 corpus 和 harness：今天的双 backend 对拍只有 `block-component.test.ts:2108` 一个测试，`:128-132` 是手写的 `CARD_PLAN`，仓库里没有 `*.block.lynx.tsrx`。从 `tests/_fixtures` 的 10 个 `.lynx.tsrx` 和 #421 §4.1 的 10 个应用起步，建一个「同一 authored fixture、同一串操作，在 Universal 和 Block 上各跑一遍，比 painted tree、handle journal、event journal」的 harness | — | 是 |
+| P0.1b `test(lynx)` | 在 harness 上加 #421 §4.4 PR 1 的「replay ≡ 完整重跑」对拍 | P0.1a | 是 |
+| P0.2 `test(rspeedy)` | 可达性棘轮：对 production compiled-program 构建断言 chunk 里的模块集合，现有的 `universal-core.ts`、`universal-native.ts`、`universal-template-program.ts`、`universal-kernel.ts`、`core/transport.ts`、`delta-shadow.ts`、`protocol.ts`、`run-program.ts`、`main-renderer.ts`（thread function 时）写成已知违规清单；把 `runtime-compatibility.test.ts:173` 的 BTS package 列表也当成棘轮 | — | 是 |
+| P0.3 `feat(rspeedy)` | 自动选择回退时打印 warning，列出 `program-coverage.js` 已经算好的 reason（D-4） | — | 是 |
 
-**K：kernel 和类型（packages/octane + packages/lynx）**
+**K：kernel 和类型**
 
-| PR | 内容 | 依赖 |
-| --- | --- | --- |
-| K1 `refactor(lynx)` | 把只有 Lynx 用的东西搬进 `packages/lynx`：`universal-template-program.ts`（它只 type import universal-core，`:40`）；`LYNX_TRANSPORT_PROTOCOL_VERSION` 取代 B-8；Block 接口里的 `UniversalHostBatch` / `UniversalAsyncCommitTransport` / `UniversalTransaction` 等换成 Lynx 自己的类型；修 `compiled-program-block-transport.ts:3` 的 `import { type … }`。General 路径还在用的部分先在 universal-core 留着 re-export | — |
-| K2a `refactor(octane)` | `universal-kernel.ts` 改到 `owner-kernel/`，文件和名字对齐上游 `owner-kernel/hooks.ts`；fork 多出来的 transition / claim / schedule controller 放 `owner-kernel/` 下的兄弟文件 | catch-up merge |
-| K2b `refactor(octane)` | 最小 owner + 扩展位（§3.5）；hook 实现和 `CURRENT_ATTEMPT` dispatcher 搬进 owner-kernel；`createUniversalHookScope` 变成 kernel 的 scope API。universal-core 改为 bind kernel。oracle：universal、Three、opentui、ink 的套件和 `root-transactions` benchmark 不变 | K2a |
-| K3 `refactor(lynx)` | `@octanejs/lynx/renderer` 不再 `export *` universal-native，改为导出 kernel hook + Lynx 值构造（`createContext`、`memo`、`createPortal`、`Activity`、`lazy`）；`platform.ts`、`renderer-thread-function-feature.ts`、`block-component.ts` 改 import kernel。P0.2 的清单里删掉 `universal-core.ts`、`universal-native.ts` | K1、K2b |
+| PR | 内容 | 依赖 | 并行 |
+| --- | --- | --- | --- |
+| K1a `refactor(lynx)` | 只改 `packages/lynx` 的 Block 侧：`block-*` / `compiled-program-*` 接口里的 `UniversalHostBatch` / `UniversalAsyncCommitTransport` / `UniversalTransaction` 等换成 Lynx 自己的类型；修 `compiled-program-block-transport.ts:3` 的 `import { type … }`；`block-root.ts` 改用 `LYNX_TRANSPORT_PROTOCOL_VERSION`。**不碰** `transport.ts`、`universal-core.ts` | — | 是 |
+| K1b `refactor(lynx)` | 把 `universal-template-program.ts` 搬进 `packages/lynx`。`universal-core.ts:23-42` value import 了它（General 的 template-program mount 在 `:5084`、`:8373`、`:8794` 用），而 `octane` 不能依赖 `@octanejs/lynx`，所以只能在 X2 删掉 General 之后搬，或者在 catch-up 里按 #419 的方式处理。会动 `packages/octane/package.json:55`、`:161`、verify-dist、check-package-packs、`packages/octane/tests/lynx-block-template-lowering.test.ts`、`benchmarks/lynx-table/mts-block/derive.mjs`；`transport.ts:466` 的常量也在这里改 | X2，或并进 catch-up | 否 |
+| K2b `refactor(octane)` | attempt + owner 进 owner-kernel，按 §3.5 的两种切法之一，3–5 个 PR。oracle：universal、Three、opentui、ink 的套件和 `root-transactions` benchmark 不变 | catch-up（提供 `owner-kernel/` 布局） | 否 |
+| K3 `refactor(lynx)` | `@octanejs/lynx/renderer` 不再 `export *` universal-native，改为导出 kernel hook + Lynx 值构造（`createContext`、`memo`、`createPortal`、`Activity`、`lazy`）；`platform.ts`、`renderer-thread-function-feature.ts`、`block-component.ts` 改 import kernel；exports 和 compiler 的 Lynx 白名单由一个测试绑定（relaex 的做法，§7.1）。P0.2 的清单里删掉 `universal-core.ts`、`universal-native.ts` | K1a、K2b | 否 |
 
-**C：compiler（packages/octane/src/compiler + packages/lynx/src/compiler）**
+**C：compiler**
 
-| PR | 内容 | 依赖 |
-| --- | --- | --- |
-| C1 `refactor(compiler)` | 接缝：background renderer 也改成 `target: 'lynx'`，加 thread selector；`isUniversalFamilyTarget` 去掉 `lynx`；`compileInternal` 加 `compileLynx` 分支，**先原样委托**给 `compileUniversal`。测试：Lynx 两侧产物逐字节不变，DOM / Universal / Valdi 产物不变；修上游 plan §2.3 列的 `dom: target !== 'universal'` 几处 | catch-up merge |
-| C2 `refactor(compiler)` | 从 `compile-universal.js` 抽共享分析到独立模块：lexical analysis（`:845-1158`）、thread function（`:1159-1312`、`:1492-1886`）、main-thread pruning（`:344-538`、`:1318-1484`）、first-screen events、组件发现（`:2856-2989`、`:3693-3865`）、text inference（`:2014-2071`、`:3178-3251`）、dirty purity（`:3898-4065`）、requirement collector（`:2257-2818`）。Universal 产物逐字节不变 | C1 |
-| C3 `refactor(lynx)` | `octane/internal/lynx-abi`：data-only 的 ABI 常量（对齐上游 `LYNX_COMPILER_ABI` / `LYNX_COMPILED_WIRE`）、site kind；`LynxProgramIR` 改成 Lynx 自己的类型，带依赖和纯度信息 | K1 |
-| C4 `feat(compiler)` | `compileLynx` 直接从 authored AST 建 IR，覆盖 Block 已支持的全部写法；**IR 对拍**：在每个 derive 路径成功的 fixture 上，新 IR 和 `deriveLynxProgramIR` 的结果结构相等，相等之后切过去。§4 里标「编译期报错」的写法在这里加诊断 | C2、C3 |
-| C5 `feat(compiler)` | background 发码从 `compileLynx` 出（不再发 `defineUniversalComponent` / `universalValue` / `universalPlan`）；删 `derive-program.ts`、`derive-main-thread-program.ts`、`compile-universal.js` 里的 `lynx*` 分支；删 `block-component.ts:1644`、`:3952` 的运行时 lowering（B-5）。strong memo / inline hook memo 对 Lynx 打开与否单独评估，不在这个 PR | C4、K3 |
+| PR | 内容 | 依赖 | 并行 |
+| --- | --- | --- | --- |
+| C0 `refactor(lynx)` | 把 `derive-program.ts:90` 借用的 `createLynxClientDriver` 的 prop / 事件分类抽成 data-only 模块，编译期和运行时都 import 它（C-19）。没有这一步，C4 和 X2 都动不了 | — | 是（`client-driver.ts` 和 `compiler/` 是 fork 独有的，要再核对一次上游） |
+| C1 `refactor(compiler)` | 接缝：background renderer 也改成 `target: 'lynx'`，加 thread selector；`isUniversalFamilyTarget` 去掉 `lynx`；`compileInternal` 加 `compileLynx` 分支，**先原样委托**给 `compileUniversal`。同时把 C-21 的几处（`compile.js:8230`、`:8411`、`:9795` 的 `dom: !isUniversalFamilyTarget(...)`，`bundler.js:1139`，`universal-runtime.js:45`，`compile-universal.js:7000`）改成显式的 `=== 'dom'` / `=== 'lynx'`。注意：background 换成 `'lynx'` 后 `:7032` 的 `lynxTemplates` 会对 background 打开、产物会变，所以委托时要按 thread 传 `lynxTemplates`，保证 Lynx 两侧产物逐字节不变；DOM / Universal / Valdi 产物不变 | catch-up | 否 |
+| C2 `refactor(compiler)` | 从 `compile-universal.js` 抽共享分析：lexical analysis（`:845-1158`）、thread function（`:1159-1312`、`:1492-1886`）、main-thread pruning（`:344-538`、`:1318-1484`）、first-screen events、组件发现（`:2856-2989`、`:3693-3865`）、text inference（`:2014-2071`、`:3178-3251`）、dirty purity（`:3898-4065`）、requirement collector（`:2257-2818`）。Universal 产物逐字节不变 | C1 | 否 |
+| C3 `refactor(lynx)` | `octane/internal/lynx-abi`：data-only 的 ABI 常量（对齐上游 `LYNX_COMPILER_ABI` / `LYNX_COMPILED_WIRE`）、site kind；`LynxProgramIR` 改成 Lynx 自己的类型，带依赖和纯度信息 | K1a | 部分（新增 `octane/internal/lynx-abi` 要动 `packages/octane/package.json`，排在 catch-up 后） |
+| C4 `feat(compiler)` | `compileLynx` 直接从 authored AST 建 IR，覆盖 Block 已支持的全部写法；**IR 对拍**：在每个 derive 路径成功的 fixture 上，新 IR 和 `deriveLynxProgramIR` 的结果结构相等，相等之后切过去。§4 里标「编译期报错」的写法在这里加诊断 | C0、C2、C3 | 否 |
+| C5 `feat(compiler)` | background 发码从 `compileLynx` 出（不再发 `defineUniversalComponent` / `universalValue` / `universalPlan`）；Element Template 的接入（`compile-universal.js:6089-6147`）一起迁到新 IR；删 `derive-program.ts`、`derive-main-thread-program.ts`、`compile-universal.js` 里的 `lynx*` 分支；删 `block-component.ts:1644`、`:3952` 的运行时 lowering（B-5）。strong memo / inline hook memo 对 Lynx 打开与否单独评估 | C4、K3 | 否 |
 
-**R：runtime 覆盖（每一片删掉 §4 的一类回退；runtime 部分可以先于 C4，用手写 IR 测，compiler 部分落在 C4 之后的 `compileLynx` 上）**
+**R：runtime 覆盖（每一片删掉 §4 的一类回退；runtime 部分先用手写 IR 测，compiler 部分落在 C4 之后的 `compileLynx` 上）**
 
-| PR | 内容 | 依赖 |
-| --- | --- | --- |
-| R-a | 跨模块组件、动态组件 | runtime：—；compiler：C4 |
-| R-b | 动态区域（renderable hole、fragment 值、数组、text-or-range、宿主上的动态 `key`） | 同上 |
-| R-c | `SPREAD` op | 同上 |
-| R-d | 组件根 host 上的事件 | 同上 |
-| R-e | portal、`main-thread:*`（`WORKLET` lane）、显式 root 进 compact wire：删掉 `general` application | 同上 |
-| R-f | 其余 hook 放行（逐个加可观察测试） | K2b |
-| R-g | `lazy`：lazy chunk 的模板注册 | runtime：—；compiler：C4 |
-| R-h | namespace import 的静态解析 | C2 |
+| PR | 内容 | 依赖 | 并行 |
+| --- | --- | --- | --- |
+| R-a | 跨模块组件、动态组件 | runtime：—；compiler：C4 | runtime 部分是 |
+| R-b | 动态区域，**收窄成编译期分类的 site kind**（见下） | 同上 | runtime 部分是 |
+| R-c | `SPREAD` op | 同上 | runtime 部分是 |
+| R-d | 组件根 host 上的事件 | 同上 | runtime 部分是 |
+| R-e | portal、`main-thread:*`（`WORKLET` lane）、显式 root 进 compact wire：删掉 `general` application。会碰 `root.ts`、`index.ts`、`transport.ts`、`protocol.ts` | catch-up | 否 |
+| R-f | 其余 hook 放行（逐个加可观察测试）；#413 合进来后清单会变短 | K2b | 否 |
+| R-g | `lazy`：lazy chunk 的模板注册 | runtime：—；compiler：C4 | runtime 部分是 |
+| R-h | namespace import 的静态解析 | C2 | 否 |
+
+R-b 的收窄（S50613 的建议，采纳）：不做「运行时对任意 `OctaneNode` reconcile」，而是编译期把每个
+hole 分类成有限的几种 site kind：
+
+- `text-or-range`：primitive 写文本，否则是结构 range（上游 plan §4.6）；
+- `element-or-empty`：`{cond && <A/>}`、三元里一边是空；
+- keyed element 数组：`{items.map(x => <Row key={x.id} />)}`，复用 keyed range 和 LIS。
+
+JSX 当值用的时候，每个字面量编译成一个匿名的 template-component；运行时只接受带 Lynx brand 的值，
+不解释 plan。unkeyed 数组、混合形状先报编译错误（加进 §4 和 §8 第 4 条的清单）。first screen 和
+adoption 写进 R-b 的验收。这样 R-b 不会把 Universal 的通用 reconciler 搬回 Lynx。
 
 **D：dev 和 prod 同一套 core**
 
-| PR | 内容 | 依赖 |
-| --- | --- | --- |
-| D1 `feat(lynx)` | Block core 的 Fast Refresh：owner tracking、组件 revision；模板 digest 变了就是重建型编辑，重建 root | K2b（owner 形状），可以先在现有 owner 上做 |
-| D2 `feat(rspeedy)` | dev / watch 也选 Block + compiled-program；dev 下 replay 打开（今天 `compile-universal.js:3971-3979` 在 hmr 下关掉），profile 模式同样 | D1，R 线大部分 |
+| PR | 内容 | 依赖 | 并行 |
+| --- | --- | --- | --- |
+| D1 `feat(lynx)` | Block core 的 Fast Refresh：owner tracking、组件 revision；模板 digest 变了就是重建型编辑，重建 root | 可以先在现有 owner 上做，K2b 后迁 | 是 |
+| D2 `feat(rspeedy)` | dev / watch 也选 Block + compiled-program；dev 下 replay 打开（今天 `compile-universal.js:3971-3979` 在 hmr 下关掉），profile 模式同样 | D1，R 线大部分 | 否 |
+| D3 `test` | 测试和 benchmark 迁到 Block 路径：`packages/lynx/tests` 里 import `octane/universal*` 的 52 个文件、直接起 universal root 的约 10 个；`benchmarks/lynx-table`、`lynx-render`、`lynx-bundle-size`、`lynx-touch-frame`、`lynx-list`（§1.5）。P0.1 的对拍结果在这里固化成快照或语义断言，X2 之后不再需要 Universal 当 oracle | P0.1，R 线 | 部分 |
 
 **X：退场**
 
 | PR | 内容 | 依赖 |
 | --- | --- | --- |
-| X1 `feat(rspeedy)!` | 删自动选择和两遍编译（`program-coverage.js` 的 matrix 和 decide*）、`core` 选项、`programAddressing` 选项；Lynx 构建只有一种结果；§4 的「编译期报错」项生效 | 全部 R、D2、C5 |
-| X2 `refactor(lynx)` | 删 General 路径：`root.ts` 的 `createUniversalRoot` 分支、`client-driver.ts`、`transport.ts`、`delta-shadow.ts`、`run-program.ts`、`protocol.ts`、`host-driver.ts`、`main-renderer.ts`、`main-thread-implementation.ts`、选择 seam。P0.2 的清单清零 | X1 |
-| X3 `refactor(octane)` | 从 universal-core 删 Lynx 专用的部分：program plan 类型（`:182-435`）、Lynx 的 host capability（`:643-687`）、template capability（`:1228-1259`）、`mount-template*` / `mount-program-run` / `destroy-run` 命令、command 侧表、async commit transport 的 Lynx 部分。先确认 Three / opentui / ink 不用 | X2 |
+| X1 `feat(rspeedy)!` | 删自动选择和两遍编译（`program-coverage.js` 的 matrix 和 decide*）、`core` 选项（改成和上游一致的 `backend`，见 §8 第 2 条）、`programAddressing` 选项；Lynx 构建只有一种结果；§4 的「编译期报错」项生效 | 全部 R、D2、C5 |
+| X2 `refactor(lynx)` | 删 General 路径：`root.ts` 的 `createUniversalRoot` 分支、`client-driver.ts`、`transport.ts`、`delta-shadow.ts`、`run-program.ts`、`protocol.ts`、`host-driver.ts`、`main-renderer.ts`、`main-thread-implementation.ts`、选择 seam；B-7 的命令侧表随之只剩 Lynx 自己用。P0.2 的清单清零 | X1、D3 |
+| X3 `refactor(octane)` | 从 universal-core 删 Lynx 专用的部分：program plan 类型（`:182-435`）、Lynx 的 host capability（`:643-687`）、template capability（`:1228-1259`）、`mount-template*` / `mount-program-run` / `destroy-run` 命令、command 侧表、async commit transport 的 Lynx 部分；K1b 若还没做，在这里做。先确认 Three / opentui / ink 不用 | X2 |
 
 ### 5.3 顺序和并行
 
 ```mermaid
 flowchart TD
-  P01[P0.1 双 backend 对拍] --> R
+  P01a[P0.1a corpus + harness] --> P01b[P0.1b replay 对拍]
+  P01a --> D3
   P02[P0.2 可达性棘轮] --> K3
   P03[P0.3 回退 warning]
-  K1 --> C3
-  K1 --> K3
-  CU[上游 catch-up merge] --> K2a --> K2b --> K3
+  K1a --> C3
+  K1a --> K3
+  C0 --> C4
+  CU[上游 catch-up merge<br/>含 owner-kernel 布局] --> K2b --> K3
   CU --> C1 --> C2 --> C4
+  CU --> Re[R-e]
   C3 --> C4 --> C5
   K3 --> C5
-  subgraph R[R 线：R-a … R-h]
+  subgraph R[R-a / R-b / R-c / R-d / R-g]
   end
   C4 --> R
-  K2b --> D1 --> D2
+  K2b --> Rf[R-f]
+  D1 --> D2
   R --> D2
+  R --> D3
   C5 --> X1
   R --> X1
-  D2 --> X1 --> X2 --> X3
+  Re --> X1
+  Rf --> X1
+  D2 --> X1
+  X1 --> X2
+  D3 --> X2
+  X2 --> X3
+  X2 --> K1b
 ```
 
-- **第一批，现在就能开工、互相不挡：** P0.1、P0.2、P0.3、K1、R-a / R-b / R-e 的 runtime 部分。
-  R-b（动态区域）和 R-e（portal / worklet 进 compact wire）是最长的两根，越早开始越好。
-- **catch-up 之后：** K2a → K2b（关键路径上最难 review 的一段）、C1 → C2。
-- **可以并行的：** K 线和 C 线在 C5 之前互不依赖；R 线内部互不依赖；D1 可以和 C 线并行。
-- **粗估：** 约 25 个 PR。最难的三个是 K2b、C4、R-b；X2 是删代码，量大但机械。
+- **第一批，只碰 fork 独有的文件：** P0.1a、P0.2、P0.3、K1a、C0、D1，以及 R-a / R-b / R-c / R-d /
+  R-g 的 runtime 部分（`block-*`、`compiled-program-*`）。R-b 最长，越早开始越好。
+- **catch-up 之后：** K2b（关键路径上最难 review 的一段）、C1 → C2、R-e。
+- **可以并行的：** K 线和 C 线在 C5 之前互不依赖；R 线内部互不依赖；D1 和 C 线并行。
+- **粗估：** 约 30 个 PR。最难的是 K2b、C4、R-b；X2 是删代码，量大但机械。
 
 ## 6. 和 #372（R1–R11）的关系
 
@@ -461,7 +527,7 @@ flowchart TD
 - `compile-lynx.js` 作为 `packages/octane/src/compiler/` 下的 sibling backend，`target: 'lynx'`，
   thread selector，按 Valdi 的方式接进 `compileInternal`（上游 plan §3、§7 Phase 3）。
 - `owner-kernel/`，对外 `octane/internal/owner-kernel`，由 universal-core 和 Lynx 共同 bind
-  （决定 3）。K2a 先对齐上游已有的 `hooks.ts`。
+  （决定 3）。catch-up 时先对齐上游已有的 `hooks.ts`（#419 §5.1），K2b 在这个布局上继续。
 - ABI：两个整数放 data-only 的 `octane/internal/lynx-abi`（决定 6）。
 - 不支持的写法是编译期诊断，没有自动回退（决定 7）。
 - wire 的词汇：上游 plan 本来就是从 fork 的 delta protocol v3 来的；`SPREAD`、`WORKLET`、
@@ -477,7 +543,7 @@ flowchart TD
 | signals 和 Strong | Phase 5 的必需项 | 不在本目标里 | K2b 时在 kernel 留 read-collection 的口子（上游 plan §5.1），不实现 |
 | 表示的选择（A / B / C） | Phase 2 实测决定 | 已经是 C（resident compact program） | 不重新选；上游如果实测出不同结论，按 R9 的成本工作再看 |
 | template id | `moduleKey:index` + shape digest | 现在是 program address（`rspack-plugin-octane/src/program-addresses.js`） | C3 时对齐上游的形状 |
-| owner-kernel 的范围 | slice 1–7（hook → owner → scheduling → transition → root services → claims → transaction） | K2a + K2b 一次做到 hook 实现和 dispatcher | 顺序和上游的 slice 一致，只是 PR 切得粗一点 |
+| owner-kernel 的范围 | slice 1–7（hook → owner → scheduling → transition → root services → claims → transaction） | K2b 做到 attempt + owner + hook 实现和 dispatcher | 推荐「先整体搬、后瘦身」；若 K2 要提回上游，改按上游 slice 拆（§3.5） |
 
 ### 7.1 参考：relaex 的单线程 Lynx 后端
 
@@ -505,7 +571,7 @@ S50590 的说明，和对本方案的影响：
 2. **@Huxpro：过渡期要不要一个显式的 Universal opt-out？** X1 之前回退一直在（静默的，
    P0.3 之后有 warning）；X1 之后，§4 里「支持」那一类如果还有没做完的，用户只能改代码。
    推荐：X1 只在 R 线全部合完之后合，**不**留 opt-out（new-lynx 不发 npm，没有外部用户要迁移）。
-   另一个选择是照上游留一个 minor 的 `core: 'universal'`。
+   另一个选择是照上游留一个 minor 的 opt-out。不管选哪个，选项名现在就对齐上游的 `backend`（`'compiled' | 'universal'`），替换 fork 的 `core: 'block' | 'universal'`。
 3. **@Huxpro：X2 / X3（删 Universal 路径）的门槛是正确性，还是也要性能？** R11 的报告
    现在是 NO-GO（依据是和 ReactLynx 比）。推荐门槛是：正确性（双 backend 对拍全绿、P0.2 清零）
    + 在 Block 今天就 eligible 的应用上不比现在慢；和 ReactLynx 的比较继续是 R11 的目标，
@@ -518,18 +584,20 @@ S50590 的说明，和对本方案的影响：
    - `export * from 'octane'`、`import('octane')`、把 namespace 当值传走：推荐编译期报错，
      静态的 `O.useState()` 支持。
    - 跨 renderer 区域：今天 Block 运行时拒绝、Universal 能跑；推荐编译期报错。
+   - hole 里的 unkeyed 数组（`{items.map(x => <Row />)}` 不写 key）和混合形状（同一个 hole 有时
+     是字符串、有时是元素数组）：今天在 Universal 下能跑；推荐编译期报错，要求写 key 或拆成
+     `@if` / `@for`。这一条影响面最大，建议先看 P0.3 的 warning 数据再定。
 
 ## 9. 我不放心的
 
-- **K2b 的量。** spike 只证明 hook 段不碰 host records；owner record 的扩展位要改 universal-core
-  里对 owner 的大量读写，量没有测。如果 catch-up 之后实测超过 2 周，考虑 S3 作为过渡。
-- **R-b（动态区域）是全新的 runtime kind。** Block 的 range 都有编译期证明；动态区域要在运行时
-  对任意 `OctaneNode` 做 reconcile，first screen 和 adoption 也要能处理它。这是 Universal 今天
-  兜住的最大一类写法，也是最容易把 Universal 的复杂度搬回 Lynx 的地方。上游 plan 把它放在
-  Phase 6，也没有展开。
+- **K2b 的量。** 修正后的 spike（§3.5）说明它要切 attempt + owner，`CURRENT_ATTEMPT` 出现 68
+  次，量没有测。如果 catch-up 之后实测超过 2 周，考虑 S3 作为过渡。
+- **R-b 收窄之后仍然是新东西。** 编译期分类的 site kind 避免了通用 reconciler，但 unkeyed 数组和
+  混合形状会变成编译错误，真实代码里有多少要靠 P0.3 的 warning 数据才知道。first screen 和
+  adoption 要能处理这几种 site kind。
 - **IR 对拍（C4）只能覆盖 derive 路径今天成功的写法。** 新支持的写法（R 线）没有旧 IR 可以对，
-  只能靠 P0.1 的双 backend 对拍，而 X2 之后连这个 oracle 也没了。X2 之前要把对拍结果固化成
-  快照或语义断言。
+  只能靠 P0.1 的双 backend 对拍，而它的 corpus 今天还不存在（§1.5）。X2 之前由 D3 把对拍结果
+  固化成快照或语义断言。
 - **上游 catch-up 的时间。** C 线和 K2 都排在它后面；#419 估计 1–2 周，没有实测。
 - **relaex 的经验（§7.1）没有改变 C4 的切法，反而支持它**；但 R-b 的工作量我是参照 relaex
   的 runtime 估的，那是单线程、render 直接写 host 的模型，搬到双线程 + ACK 上不是等价的。
