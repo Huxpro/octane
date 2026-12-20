@@ -11,13 +11,11 @@
  *
  * Everything recorded is something an application or the main thread can see,
  * or the number of times authored code ran, so a different update-discovery
- * implementation is measured by the same harness. The one exception is
- * `withoutDirtyReplay`, which has to reach the compiler's replay metadata.
+ * implementation is measured by the same harness.
  */
 import { createLynxBlockBackgroundCore } from '../../src/core/block-background.js';
 import { createLynxBlockCore } from '../../src/core/block-core.js';
 import { createLynxClientContainer } from '../../src/core/client-driver.js';
-import { isLynxCompilerProgramValue } from '../../src/core/compiler-program.js';
 import {
 	createLynxHostContainer,
 	prepareLynxHostBatch,
@@ -35,74 +33,6 @@ import { createFakePAPI } from './fake-element-papi.js';
 import { FakeContextProxy, flushMicrotasks, installMainSide } from './fake-lynx-wire.js';
 import { paint, type Painted } from './painted-commits.js';
 import { BODY_RUNS, JOURNAL } from './update-discovery.block.lynx.tsrx';
-
-const VALUE = Symbol.for('octane.universal.value');
-const CHILDREN = Symbol.for('octane.universal.children');
-const CONTEXT = Symbol.for('octane.universal.context');
-const ACTIVITY = Symbol.for('octane.universal.activity');
-
-/**
- * A page output with every compiler program value in it stripped of its dirty
- * computations, looking through the transparent wrappers the Block core looks
- * through to find the page's program: providers, activities, children, and a
- * plan whose root is one slot. Lazy parts stay lazy.
- */
-function withoutComputations(output: unknown): unknown {
-	if (output === null || typeof output !== 'object') return output;
-	if (isLynxCompilerProgramValue(output)) return { ...output, computations: [] };
-	const value = output as Record<string, unknown> & { $$kind?: unknown };
-	const lazily = (key: string) => {
-		const inner = value[key];
-		return typeof inner === 'function'
-			? { ...value, [key]: () => withoutComputations((inner as () => unknown)()) }
-			: { ...value, [key]: withoutComputations(inner) };
-	};
-	if (value.$$kind === CONTEXT) return lazily('children');
-	if (value.$$kind === ACTIVITY) return lazily('body');
-	if (value.$$kind === CHILDREN) return lazily('render');
-	if (value.$$kind === VALUE) {
-		const wrapper = value as unknown as {
-			plan: { root: { kind: string; slot?: number } };
-			values: unknown[];
-		};
-		if (wrapper.plan.root.kind !== 'slot') return output;
-		const values = [...wrapper.values];
-		values[wrapper.plan.root.slot!] = withoutComputations(values[wrapper.plan.root.slot!]);
-		return { ...value, values };
-	}
-	return output;
-}
-
-/**
- * The same component with the compiler's dirty computations withheld.
- *
- * A compiled render returns its program value together with the replay
- * computations the compiler proved for it. The Block core replays a state
- * update through them when it can and renders the component again when there
- * are none, so a component whose render returns none takes the full-render path
- * for every update while everything else (the program, its slots, its hook
- * scope, the core) stays identical. That makes it the reference a replay has
- * to be indistinguishable from.
- *
- * The component's own properties are carried over because the core reads the
- * compiler's metadata (hook-scope ownership among it) off the function. *
- * This is the suite's only tie to how replay is represented today. When update
- * discovery moves, replace this function with whatever switches the new one
- * off; the equivalence suite checks, from body counts alone, that the
- * reference really rendered the root on every step, so a stale adapter fails
- * loudly instead of comparing replay with itself.
- */
-export function withoutDirtyReplay<Props>(component: LynxComponent<Props>): LynxComponent<Props> {
-	const render = component as unknown as (...args: unknown[]) => unknown;
-	const full = function (this: unknown, ...args: unknown[]): unknown {
-		return withoutComputations(render.apply(this, args));
-	};
-	for (const key of Reflect.ownKeys(render)) {
-		if (key === 'length' || key === 'name' || key === 'prototype') continue;
-		Object.defineProperty(full, key, Object.getOwnPropertyDescriptor(render, key)!);
-	}
-	return full as unknown as LynxComponent<Props>;
-}
 
 /** A tap on the event site of the painted node at `path` below the page root. */
 export interface Tap {
