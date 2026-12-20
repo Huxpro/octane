@@ -53,7 +53,13 @@ import {
 	type LynxPublicHandle,
 } from './client-driver.js';
 import type { LynxHostAttachmentChange } from './protocol.js';
-import { createLynxBlockCore, type LynxBlock, type LynxBlockCore } from './block-core.js';
+import {
+	createLynxBlockCore,
+	forEachLynxBlockSpreadListener,
+	type LynxBlock,
+	type LynxBlockCore,
+} from './block-core.js';
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { LYNX_PROFILE, lynxWireProfile } from './profiling.js';
 
@@ -174,6 +180,14 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 		);
 	};
 	const listeners = new Map<number, BoundListener>();
+	if (LYNX_BLOCK_SPREADS) {
+		// Spread events own listener ids the core allocates per key; they publish
+		// through the same attempt journal as template event sites.
+		core.bindSpreadListeners({
+			set: (id, handler, priority) => writeListener(id, { priority, handler }),
+			delete: (id) => writeListener(id, undefined),
+		});
+	}
 	const refs = new Map<number, BoundHostRef>();
 	let attemptActive = false;
 	let listenerWrites: Array<number | BoundListener | undefined> | null = null;
@@ -390,6 +404,15 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 				const handler = bound[site];
 				if (handler !== null && handler !== undefined) root.setListener(block, site, handler);
 			}
+			if (LYNX_BLOCK_SPREADS && block.template.spreads !== undefined) {
+				// `releaseListeners` dropped these with the template sites; a visible
+				// block binds its accepted spread handlers again.
+				if (block.visible) {
+					forEachLynxBlockSpreadListener(block, (id, handler, priority) =>
+						writeListener(id, { priority, handler }),
+					);
+				}
+			}
 		},
 
 		setListener(block, site, handler) {
@@ -417,6 +440,9 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 		},
 
 		releaseListeners(block) {
+			if (LYNX_BLOCK_SPREADS && block.template.spreads !== undefined) {
+				forEachLynxBlockSpreadListener(block, (id) => writeListener(id, undefined));
+			}
 			const sites = block.template.program.events;
 			if (block.firstListenerId === null) return;
 			for (let site = 0; site < sites.length; site++) {

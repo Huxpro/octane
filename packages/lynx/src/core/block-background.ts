@@ -58,7 +58,12 @@ import type {
 import { runUniversalEventScope } from 'octane/universal/native';
 import type { LynxComponent } from '../intrinsics.js';
 import type { LynxHostAttachmentChange } from './protocol.js';
-import { lynxClientTemplateRunsNegotiated, type LynxClientContainer } from './client-driver.js';
+import {
+	createLynxClientDriver,
+	lynxClientTemplateRunsNegotiated,
+	type LynxClientContainer,
+} from './client-driver.js';
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
 import { createLynxBlockCore, type LynxBlockCore } from './block-core.js';
 import { lynxBlockProgramForComponent } from './block-component.js';
 import { createLynxBlockRoot } from './block-root.js';
@@ -164,10 +169,20 @@ export function createLynxBlockBackgroundCore(
 	// mounts in the legacy vocabulary and every later one is a run. Without this
 	// the whole first mount is rejected as an unnegotiated template run and the
 	// page never leaves its first screen.
+	let spreadEventDriver: ReturnType<typeof createLynxClientDriver> | undefined;
 	const core =
 		options.core ??
 		createLynxBlockCore({
 			templateRuns: () => lynxClientTemplateRunsNegotiated(container),
+			// A spread event's priority comes from the same driver classification a
+			// template event site's priority was compiled from.
+			...(LYNX_BLOCK_SPREADS
+				? {
+						eventPriority: (name: string) =>
+							(spreadEventDriver ??= createLynxClientDriver(container)).events?.classify(name)
+								?.priority ?? 'default',
+					}
+				: null),
 			...('blockDeltaProducer' in transport
 				? { deltaProducer: transport.blockDeltaProducer }
 				: null),

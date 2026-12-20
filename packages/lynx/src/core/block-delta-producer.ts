@@ -4,6 +4,7 @@ import type { UniversalHostBatch, UniversalHostProgramAddress } from 'octane/uni
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import {
 	encodeLynxDeltaMessage,
+	encodeLynxSpreadValue,
 	isLynxDeltaValue,
 	prepareLynxDeltaValue,
 	type LynxDeltaAnchor,
@@ -12,6 +13,7 @@ import {
 	type LynxDeltaValue,
 	type LynxEncodedDeltaMessage,
 	type LynxSlotAddress,
+	type LynxSpreadEntry,
 } from './delta-protocol.js';
 import { LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
 
@@ -49,6 +51,16 @@ export interface LynxBlockDeltaProducer {
 	remove(firstInstance: number, count: number): void;
 	clear(parent: LynxSlotAddress, retiredInstances?: readonly number[]): void;
 	visibility(instance: number, visible: boolean): void;
+	/**
+	 * Plan #423 R-c: one host's changed spread keys, as flat `name, kind, value`
+	 * triples (kind 0 set, 1 remove, 2 event with a listener id as value).
+	 */
+	spread(
+		instance: number,
+		node: number,
+		changes: readonly unknown[],
+		priority: (name: string) => 'default' | 'discrete' | 'continuous',
+	): void;
 	flush(version: number): UniversalHostBatch | null;
 }
 
@@ -151,6 +163,8 @@ function frozenOperation(operation: LynxDeltaOperation): LynxDeltaOperation {
 			return Object.freeze({ ...operation, parent: Object.freeze({ ...operation.parent }) });
 		case 'set-run':
 			return Object.freeze({ ...operation, values: Object.freeze([...operation.values]) });
+		case 'spread':
+			return Object.freeze({ ...operation, entries: Object.freeze([...operation.entries]) });
 		default:
 			return Object.freeze({ ...operation });
 	}
@@ -362,6 +376,38 @@ export function createLynxBlockDeltaProducer(): LynxBlockDeltaProducer {
 			const prior = dirtyVisibility.get(instance);
 			if (prior === undefined) dirtyVisibility.set(instance, append(operation));
 			else operations[prior] = operation;
+		},
+		spread(instance, node, changes, priority) {
+			positiveInteger(instance, 'SPREAD instance');
+			nonNegativeInteger(node, 'SPREAD node');
+			const entries: LynxSpreadEntry[] = [];
+			for (let offset = 0; offset < changes.length; offset += 3) {
+				const name = changes[offset] as string;
+				const kind = changes[offset + 1];
+				if (kind === 0) {
+					const next = changes[offset + 2];
+					// Encode now, inside the render attempt: a value the wire cannot
+					// carry refuses before the frame exists.
+					try {
+						encodeLynxSpreadValue(next);
+					} catch {
+						fail(`SPREAD value for ${JSON.stringify(name)} is not clone-safe`);
+					}
+					entries.push(Object.freeze({ name, kind: 'set', value: next }));
+				} else if (kind === 1) {
+					entries.push(Object.freeze({ name, kind: 'remove' }));
+				} else {
+					entries.push(
+						Object.freeze({
+							name,
+							kind: 'event',
+							listener: positiveInteger(changes[offset + 2] as number, 'SPREAD listener'),
+							priority: priority(name),
+						}),
+					);
+				}
+			}
+			if (entries.length !== 0) append({ op: 'spread', instance, node, entries });
 		},
 		flush(version) {
 			if (operations.length === 0) return null;

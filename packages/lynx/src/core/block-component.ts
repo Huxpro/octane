@@ -124,6 +124,8 @@ import {
 import {
 	isLynxCompilerProgram,
 	isLynxCompilerProgramValue,
+	lynxCompilerProgramSpreadSites,
+	withLynxCompilerProgramSpreadValues as withSpreadValues,
 	type LynxCompilerProgram,
 	type LynxCompilerProgramComputation,
 } from './compiler-program.js';
@@ -132,6 +134,7 @@ import {
 	LYNX_BLOCK_ACTIVITY,
 	LYNX_BLOCK_EMPTY_RANGES,
 	LYNX_BLOCK_NESTED_RANGES,
+	LYNX_BLOCK_SPREADS,
 	LYNX_BLOCK_PORTALS,
 	LYNX_BLOCK_SCOPED_ROWS,
 	LYNX_BLOCK_TRANSITIONS,
@@ -1528,7 +1531,7 @@ export function lynxBlockProgramForComponent<Props>(
 					'one of its holes does not hold a value this template can carry. A hole that mounted as text and later held a keyed range is the usual reason: a block holds one template for its lifetime.',
 			);
 		}
-		return values;
+		return LYNX_BLOCK_SPREADS ? withSpreadValues(plan, values, slotValues) : values;
 	};
 
 	/** Every event site's handler for this render, in the program's site order. */
@@ -1741,6 +1744,7 @@ export function lynxBlockProgramForComponent<Props>(
 					rendered.plan.wire,
 					rendered.plan.address,
 					LYNX_COMPILED_PROGRAM_HOST_REFS ? rendered.plan.refs?.map((ref) => ref.node) : undefined,
+					lynxCompilerProgramSpreadSites(rendered.plan),
 				);
 			} else {
 				const root = rendered.plan.root;
@@ -1792,7 +1796,7 @@ export function lynxBlockProgramForComponent<Props>(
 		}
 		const sites = templateState.prepared!.events;
 		const slotValues = withHandlerStubs(rendered.source, sites, rendered.values);
-		const values =
+		const encoded =
 			previous === null
 				? prepareUniversalTemplateProgramValuesFromWire(
 						encoderFor(context),
@@ -1800,13 +1804,16 @@ export function lynxBlockProgramForComponent<Props>(
 						slotValues,
 					)
 				: valuesForRetainedRow(context, templateState.prepared!, slotValues, previous.values);
-		if (values === null) {
+		if (encoded === null) {
 			refuse(
 				subject,
 				LYNX_BLOCK_COMPONENT_DEVELOPMENT &&
 					'a row of one of its keyed ranges holds a value the row template cannot carry.',
 			);
 		}
+		const values = LYNX_BLOCK_SPREADS
+			? withSpreadValues(templateState.plan, encoded, rendered.values)
+			: encoded;
 		const definitions = templateState.ranges!;
 		const nestedState =
 			!LYNX_BLOCK_NESTED_RANGES || definitions.length === 0
@@ -4187,6 +4194,9 @@ export function lynxBlockProgramForComponent<Props>(
 					rendered.plan.address,
 					LYNX_COMPILED_PROGRAM_HOST_REFS && isLynxCompilerProgram(rendered.plan)
 						? rendered.plan.refs?.map((ref) => ref.node)
+						: undefined,
+					isLynxCompilerProgram(rendered.plan)
+						? lynxCompilerProgramSpreadSites(rendered.plan)
 						: undefined,
 				);
 				const values = valuesFor(context, rendered.values);

@@ -122,6 +122,7 @@ describe('Lynx runtime compatibility evidence', () => {
 				'src/core/block-delta-producer.ts',
 				'src/core/block-program.ts',
 				'src/core/block-root.ts',
+				'src/core/block-spread.ts',
 				'src/core/client-driver.ts',
 				'src/core/compiled-program-background-worklets.ts',
 				'src/core/compiled-program-block-transport.ts',

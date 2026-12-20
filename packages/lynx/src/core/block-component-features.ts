@@ -17,3 +17,4 @@ export const LYNX_BLOCK_BRANCH_REGIONS = true;
 export const LYNX_BLOCK_CONTEXT_REGIONS = true;
 export const LYNX_BLOCK_CHILD_REGIONS = true;
 export const LYNX_BLOCK_RESIDENT_WIRE = true;
+export const LYNX_BLOCK_SPREADS = true;

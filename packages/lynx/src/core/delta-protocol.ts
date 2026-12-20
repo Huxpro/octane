@@ -2,6 +2,7 @@ import type {
 	UniversalHostProgramAddress,
 	UniversalSerializableValue,
 } from 'octane/universal/native';
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { decodeLynxTransportValue, encodeLynxTransportValue } from './transport-codec.js';
 
@@ -45,6 +46,20 @@ const enum LynxDeltaOpcode {
 	Define = 7,
 	RefRun = 8,
 	SetRun = 9,
+	Spread = 10,
+}
+
+/**
+ * Per-entry tag inside a SPREAD frame. An event tag carries the listener's
+ * scheduling priority, so the receiver mints the native token without a
+ * classification table of its own.
+ */
+export const enum LynxSpreadTag {
+	Set = 0,
+	Remove = 1,
+	EventDefault = 2,
+	EventDiscrete = 3,
+	EventContinuous = 4,
 }
 
 const enum LynxVisibilityState {
@@ -122,6 +137,29 @@ export interface LynxVisibilityDelta {
 	readonly state: 'hidden' | 'visible';
 }
 
+/**
+ * Plan #423 R-c: the keys of one host's spread bag that changed since the last
+ * frame. `set` carries the new value, `remove` withdraws a data key or an event,
+ * and `event` binds a background listener id. The receiver keeps the previous
+ * bag, so it diffs nothing and needs no shape table.
+ */
+export interface LynxSpreadDelta {
+	readonly op: 'spread';
+	readonly instance: number;
+	readonly node: number;
+	readonly entries: readonly LynxSpreadEntry[];
+}
+
+export type LynxSpreadEntry =
+	| { readonly name: string; readonly kind: 'set'; readonly value: unknown }
+	| { readonly name: string; readonly kind: 'remove' }
+	| {
+			readonly name: string;
+			readonly kind: 'event';
+			readonly listener: number;
+			readonly priority: 'default' | 'discrete' | 'continuous';
+	  };
+
 /** Logical host identity for the ref-bearing nodes of one dense instance run. */
 export interface LynxRefRunDelta {
 	readonly op: 'ref-run';
@@ -138,7 +176,8 @@ export type LynxDeltaOperation =
 	| LynxClearDelta
 	| LynxMoveDelta
 	| LynxVisibilityDelta
-	| LynxRefRunDelta;
+	| LynxRefRunDelta
+	| LynxSpreadDelta;
 
 export interface LynxDeltaMessage {
 	readonly version: typeof LYNX_DELTA_PROTOCOL_VERSION;
@@ -269,6 +308,29 @@ function decodeAnchor(instance: unknown, slot: unknown, name: string): LynxDelta
 	return { instance: handle, slot: index };
 }
 
+/** A spread data value: scalars inline, anything else as one escaped codec field. */
+export function encodeLynxSpreadValue(value: unknown): unknown {
+	return isLynxDeltaValue(value) ? value : [encodeLynxTransportValue(value as never)];
+}
+
+export function decodeLynxSpreadValue(value: unknown): unknown {
+	if (isLynxDeltaValue(value)) return value;
+	if (!Array.isArray(value) || value.length !== 1 || typeof value[0] !== 'string') {
+		fail('SPREAD value must be a scalar or escaped value');
+	}
+	return decodeLynxTransportValue(value[0]);
+}
+
+function spreadEventTag(priority: unknown): LynxSpreadTag {
+	return priority === 'discrete'
+		? LynxSpreadTag.EventDiscrete
+		: priority === 'continuous'
+			? LynxSpreadTag.EventContinuous
+			: priority === 'default'
+				? LynxSpreadTag.EventDefault
+				: fail('SPREAD event priority is unsupported');
+}
+
 function pushFrame(target: unknown[], opcode: LynxDeltaOpcode, payload: readonly unknown[]): void {
 	target.push(opcode, payload.length, ...payload);
 }
@@ -357,6 +419,32 @@ export function encodeLynxDeltaMessage(
 					operation.state === 'hidden' ? LynxVisibilityState.Hidden : LynxVisibilityState.Visible,
 				]);
 				break;
+			case 'spread': {
+				if (!LYNX_BLOCK_SPREADS) fail('SPREAD reached a bundle compiled without spread support');
+				if (operation.entries.length === 0) fail('SPREAD requires at least one entry');
+				const payload: unknown[] = [
+					requireInstance(operation.instance, 'SPREAD instance'),
+					requireIndex(operation.node, 'SPREAD node'),
+				];
+				for (const entry of operation.entries) {
+					if (typeof entry.name !== 'string' || entry.name.length === 0) {
+						fail('SPREAD entry name must be a non-empty string');
+					}
+					if (entry.kind === 'set') {
+						payload.push(entry.name, LynxSpreadTag.Set, encodeLynxSpreadValue(entry.value));
+					} else if (entry.kind === 'remove') {
+						payload.push(entry.name, LynxSpreadTag.Remove, 0);
+					} else {
+						payload.push(
+							entry.name,
+							spreadEventTag(entry.priority),
+							requirePositiveCount(entry.listener, 'SPREAD listener'),
+						);
+					}
+				}
+				pushFrame(encoded, LynxDeltaOpcode.Spread, payload);
+				break;
+			}
 			case 'ref-run':
 				if (LYNX_COMPILED_PROGRAM_HOST_REFS) {
 					pushFrame(encoded, LynxDeltaOpcode.RefRun, [
@@ -382,7 +470,9 @@ export function decodeLynxDeltaMessage(input: unknown): LynxDeltaMessage {
 	let cursor = 1;
 	while (cursor < input.length) {
 		const opcode = requirePositiveCount(input[cursor++], 'opcode');
-		if (opcode > LynxDeltaOpcode.SetRun) fail('opcode is outside the supported range');
+		if (opcode > (LYNX_BLOCK_SPREADS ? LynxDeltaOpcode.Spread : LynxDeltaOpcode.SetRun)) {
+			fail('opcode is outside the supported range');
+		}
 		const arity = requireIndex(input[cursor++], 'frame arity');
 		const end = cursor + arity;
 		if (end > input.length) fail('frame arity extends past the message');
@@ -488,6 +578,49 @@ export function decodeLynxDeltaMessage(input: unknown): LynxDeltaMessage {
 					op: 'vis',
 					instance,
 					state: state === LynxVisibilityState.Hidden ? 'hidden' : 'visible',
+				});
+				break;
+			}
+			case LynxDeltaOpcode.Spread: {
+				if (arity < 5 || (arity - 2) % 3 !== 0) {
+					fail('SPREAD requires an instance, a node, and whole entries');
+				}
+				const entries: LynxSpreadEntry[] = [];
+				for (let at = cursor + 2; at < end; at += 3) {
+					const name = input[at];
+					if (typeof name !== 'string' || name.length === 0) {
+						fail('SPREAD entry name must be a non-empty string');
+					}
+					const tag = input[at + 1];
+					if (tag === LynxSpreadTag.Set) {
+						entries.push({ name, kind: 'set', value: decodeLynxSpreadValue(input[at + 2]) });
+					} else if (tag === LynxSpreadTag.Remove) {
+						entries.push({ name, kind: 'remove' });
+					} else if (
+						tag === LynxSpreadTag.EventDefault ||
+						tag === LynxSpreadTag.EventDiscrete ||
+						tag === LynxSpreadTag.EventContinuous
+					) {
+						entries.push({
+							name,
+							kind: 'event',
+							listener: requirePositiveCount(input[at + 2], 'SPREAD listener'),
+							priority:
+								tag === LynxSpreadTag.EventDiscrete
+									? 'discrete'
+									: tag === LynxSpreadTag.EventContinuous
+										? 'continuous'
+										: 'default',
+						});
+					} else {
+						fail('SPREAD entry tag is unsupported');
+					}
+				}
+				operations.push({
+					op: 'spread',
+					instance: requireInstance(input[cursor], 'SPREAD instance'),
+					node: requireIndex(input[cursor + 1], 'SPREAD node'),
+					entries,
 				});
 				break;
 			}

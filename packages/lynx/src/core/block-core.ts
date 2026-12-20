@@ -31,6 +31,15 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
  */
 
 import { sameLynxUniversalHostPropValue } from './host-props.js';
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
+import {
+	assertLynxBlockSpreadKey,
+	EMPTY_LYNX_BLOCK_SPREAD,
+	normalizeLynxBlockSpread,
+	sameLynxBlockSpreadData,
+	type LynxBlockSpreadSite,
+	type LynxBlockSpreadValue,
+} from './block-spread.js';
 import type { LynxBlockDeltaProducer } from './block-delta-producer.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { LYNX_PROFILE } from './profiling.js';
@@ -45,6 +54,7 @@ import {
 	type UniversalHostTemplateProgram,
 	type UniversalHostTemplateProgramNode,
 	type UniversalHostTemplateProgramValue,
+	type UniversalEventPriority,
 } from 'octane/universal/native';
 
 /** Renderer tag every Lynx batch carries; the applier rejects anything else. */
@@ -84,6 +94,61 @@ export interface LynxBlockTemplate {
 	readonly mainThreadValues: readonly boolean[] | null;
 	/** Resident host-node indexes with authored background refs; absent on the hot path. */
 	readonly refs?: readonly number[];
+	/**
+	 * Plan #423 R-c spread sites, absent for a spread-free template. Spread `i`
+	 * occupies block value index `valueCount + i`: it never travels in a RUN,
+	 * and its committed state is a `LynxBlockSpreadState`.
+	 */
+	readonly spreads?: readonly LynxBlockSpreadSite[];
+}
+
+/**
+ * The committed state of one spread site on one block, held in the block's
+ * value array so attempt capture and abort restore it like any other slot.
+ */
+interface LynxBlockSpreadState {
+	readonly value: LynxBlockSpreadValue;
+	/** Listener per bound event prop; ids are never reused. */
+	readonly listeners: Readonly<Record<string, LynxBlockSpreadListener>> | null;
+}
+
+interface LynxBlockSpreadListener {
+	readonly id: number;
+	readonly priority: UniversalEventPriority;
+}
+
+const EMPTY_SPREAD_STATE: LynxBlockSpreadState = Object.freeze({
+	value: EMPTY_LYNX_BLOCK_SPREAD,
+	listeners: null,
+});
+
+/** Where spread listeners publish; the root journals these per attempt. */
+export interface LynxBlockSpreadListenerSink {
+	set(id: number, handler: (...args: any[]) => unknown, priority: UniversalEventPriority): void;
+	delete(id: number): void;
+}
+
+/** Visit every listener the block's spread sites currently own. */
+export function forEachLynxBlockSpreadListener(
+	block: LynxBlock,
+	visit: (
+		id: number,
+		handler: (...args: any[]) => unknown,
+		priority: UniversalEventPriority,
+	) => void,
+): void {
+	const spreads = block.template.spreads;
+	if (!LYNX_BLOCK_SPREADS || spreads === undefined) return;
+	const base = block.template.valueCount;
+	for (let index = 0; index < spreads.length; index++) {
+		const state = block.values[base + index] as unknown as LynxBlockSpreadState;
+		const listeners = state.listeners;
+		if (listeners === null) continue;
+		for (const name in listeners) {
+			const listener = listeners[name]!;
+			visit(listener.id, state.value.events![name]!, listener.priority);
+		}
+	}
 }
 
 function fail(message: string | false): never {
@@ -106,6 +171,7 @@ export function compileLynxBlockTemplate(
 	program: UniversalHostTemplateProgram,
 	address?: UniversalHostProgramAddress,
 	refs?: readonly number[],
+	spreads?: readonly LynxBlockSpreadSite[] | null,
 ): LynxBlockTemplate {
 	if (
 		address !== undefined &&
@@ -226,7 +292,22 @@ export function compileLynxBlockTemplate(
 		staticProps: Object.freeze(staticProps),
 		mainThreadValues: mainThreadValues === null ? null : Object.freeze(mainThreadValues),
 		...(frozenRefs === undefined ? null : { refs: frozenRefs }),
+		...(LYNX_BLOCK_SPREADS && spreads !== undefined && spreads !== null
+			? { spreads }
+			: spreads !== undefined && spreads !== null
+				? fail(
+						LYNX_BLOCK_CORE_DEVELOPMENT &&
+							'spreads reached a bundle compiled without spread support',
+					)
+				: null),
 	});
+}
+
+/** Values a block holds per instance: wire values, then one state per spread site. */
+function slotCount(template: LynxBlockTemplate): number {
+	return LYNX_BLOCK_SPREADS && template.spreads !== undefined
+		? template.valueCount + template.spreads.length
+		: template.valueCount;
 }
 
 /**
@@ -368,6 +449,8 @@ export interface LynxBlockCoreOptions {
 	readonly templateRuns?: () => boolean;
 	/** Direct compact producer selected only by a paired compiled-program app. */
 	readonly deltaProducer?: LynxBlockDeltaProducer;
+	/** Scheduling priority of a spread event prop; defaults to `'default'`. */
+	readonly eventPriority?: (name: string) => UniversalEventPriority;
 }
 
 export interface LynxBlockCore {
@@ -498,6 +581,8 @@ export interface LynxBlockCore {
 	): boolean;
 	/** Retain an instance while switching its native/event visibility. */
 	setVisibility(block: LynxBlock, visible: boolean): boolean;
+	/** Install where spread event listeners publish (the owning root). */
+	bindSpreadListeners(sink: LynxBlockSpreadListenerSink): void;
 	/** Hand the accumulated frame to the caller. Null when nothing changed. */
 	flush(): UniversalHostBatch | null;
 	counters(): LynxBlockCoreCounters;
@@ -551,6 +636,8 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	const templateRunsAllowed = options.templateRuns ?? (() => true);
 	let commands: UniversalHostCommand[] = [];
 	const deltaProducer = options.deltaProducer ?? null;
+	const eventPriority = options.eventPriority;
+	let spreadListeners: LynxBlockSpreadListenerSink | null = null;
 	// Where this frame's live `update` sits, per host id. An `update` carries the
 	// node's complete next props, so a later write to the same host makes the
 	// earlier command dead payload: applying only the last leaves the same tree.
@@ -635,24 +722,45 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		const firstId = allocate(template, count);
 		const firstListenerId = allocateListeners(template, count);
 		const values: UniversalHostTemplateProgramValue[] = new Array(count * template.valueCount);
+		const slots = slotCount(template);
 		for (let row = 0; row < count; row++) {
 			const source = rows[row]!;
-			if (source.length !== template.valueCount) {
+			if (source.length !== slots) {
 				fail(
 					LYNX_BLOCK_CORE_DEVELOPMENT &&
-						`a row supplied ${source.length} values for a ${template.valueCount}-slot template`,
+						`a row supplied ${source.length} values for a ${slots}-slot template`,
 				);
 			}
 			for (let slot = 0; slot < template.valueCount; slot++) {
 				values[row * template.valueCount + slot] = source[slot];
 			}
 		}
+		// Spread bags are normalized and diffed against the empty bag before any
+		// command of this mount exists, so a refused key leaves no partial mount.
+		let spreads:
+			| (readonly { readonly state: LynxBlockSpreadState; readonly changes: unknown[] | null }[])[]
+			| null = null;
+		if (LYNX_BLOCK_SPREADS && template.spreads !== undefined) {
+			const sites = template.spreads;
+			spreads = rows.map((row) =>
+				sites.map((site, index) =>
+					diffSpread(
+						EMPTY_SPREAD_STATE,
+						normalizeLynxBlockSpread(site, row[template.valueCount + index]),
+					),
+				),
+			);
+		}
 		let firstInstance: number | null = null;
 		const portalParent =
 			parent !== null &&
 			typeof parent === 'object' &&
 			parent.$$kind === 'octane.universal.portal-target';
-		const runMounted = deltaProducer === null && !portalParent && templateRunsAllowed();
+		// A spread lands in its host's create props on the command path; a
+		// resident run has no props to carry it, and an update in the same frame
+		// would publish the new host's handle twice.
+		const runMounted =
+			deltaProducer === null && !portalParent && templateRunsAllowed() && spreads === null;
 		if (deltaProducer !== null) {
 			if (!templateRunsAllowed()) {
 				fail(LYNX_BLOCK_CORE_DEVELOPMENT && 'the direct delta producer requires resident runs');
@@ -729,7 +837,16 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 				beforeBlock === null || beforeBlock === undefined
 					? ((rangeSite === undefined ? null : nextSiblingHead(rangeSite)?.firstId) ?? before)
 					: before;
-			mountRunLegacy(parent, physicalBefore, template, values, firstId, firstListenerId, count);
+			mountRunLegacy(
+				parent,
+				physicalBefore,
+				template,
+				values,
+				firstId,
+				firstListenerId,
+				count,
+				spreads,
+			);
 		}
 		const blocks: LynxBlock[] = new Array(count);
 		for (let row = 0; row < count; row++) {
@@ -753,6 +870,23 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 				next: null,
 			};
 		}
+		if (LYNX_BLOCK_SPREADS && spreads !== null) {
+			// A RUN carries wire values only; each spread follows it as a SPREAD
+			// against the empty bag, in the same frame and after its instance exists.
+			const sites = template.spreads!;
+			for (let row = 0; row < count; row++) {
+				const block = blocks[row]!;
+				for (let index = 0; index < sites.length; index++) {
+					const { state, changes } = spreads[row]![index]!;
+					block.values[template.valueCount + index] = state as never;
+					bindSpread(block, EMPTY_SPREAD_STATE, state);
+					if (deltaProducer !== null && changes !== null) {
+						deltaProducer.spread(block.instance!, sites[index]!.node, changes, priorityOf);
+						commandCount++;
+					}
+				}
+			}
+		}
 		return blocks;
 	};
 
@@ -774,6 +908,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		firstId: number,
 		firstListenerId: number | null,
 		count: number,
+		spreads?: (readonly { readonly state: LynxBlockSpreadState }[])[] | null,
 	): void => {
 		const nodes = template.program.nodes;
 		const hostCount = template.hostCount;
@@ -787,6 +922,15 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 			for (let node = 0; node < hostCount; node++) {
 				const descriptor = nodes[node]!;
 				let props: Record<string, unknown> = template.staticProps[node]!;
+				if (LYNX_BLOCK_SPREADS && spreads != null) {
+					const sites = template.spreads!;
+					for (let index = 0; index < sites.length; index++) {
+						// Spread data first; the node's own props were authored after it.
+						if (sites[index]!.node === node) {
+							props = { ...spreads[row]![index]!.state.value.data, ...props };
+						}
+					}
+				}
 				if (descriptor.bindings !== undefined) {
 					props = { ...props };
 					for (const binding of descriptor.bindings) {
@@ -808,8 +952,40 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 						: { op: 'insert', parent: base + descriptor.parent, id: base + node, before: null },
 				);
 			}
-			if (firstListenerId === null) continue;
-			const rowListener = firstListenerId + row * template.eventCount;
+			const rowListener =
+				firstListenerId === null ? null : firstListenerId + row * template.eventCount;
+			if (LYNX_BLOCK_SPREADS && spreads != null) {
+				// A host binds its spread events before the events authored after
+				// the spread, which is the order its props were assigned in.
+				const sites = template.spreads!;
+				for (let node = 0; node < hostCount; node++) {
+					for (let index = 0; index < sites.length; index++) {
+						if (sites[index]!.node !== node) continue;
+						const listeners = spreads[row]![index]!.state.listeners;
+						for (const name in listeners) {
+							const listener = listeners[name]!;
+							emit({
+								op: 'event',
+								id: base + node,
+								type: name,
+								listener: { id: listener.id, priority: listener.priority },
+							});
+						}
+					}
+					for (let site = 0; rowListener !== null && site < template.eventCount; site++) {
+						const event = template.program.events[site]!;
+						if (event.node !== node) continue;
+						emit({
+							op: 'event',
+							id: base + node,
+							type: event.type,
+							listener: { id: rowListener + site, priority: event.priority },
+						});
+					}
+				}
+				continue;
+			}
+			if (rowListener === null) continue;
 			for (let site = 0; site < template.eventCount; site++) {
 				const event = template.program.events[site]!;
 				emit({
@@ -949,6 +1125,14 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		value: UniversalHostTemplateProgramValue,
 	): boolean => {
 		const template = block.template;
+		if (
+			LYNX_BLOCK_SPREADS &&
+			template.spreads !== undefined &&
+			valueIndex >= template.valueCount &&
+			valueIndex < template.valueCount + template.spreads.length
+		) {
+			return writeSpread(block, valueIndex - template.valueCount, value);
+		}
 		if (valueIndex < 0 || valueIndex >= template.valueCount) {
 			fail(LYNX_BLOCK_CORE_DEVELOPMENT && `value slot ${valueIndex} is outside this template`);
 		}
@@ -973,21 +1157,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		) {
 			return false;
 		}
-		if (attemptActive) {
-			const capturedByBlock = (attemptCapturedValues ??= new Map());
-			const captured = capturedByBlock.get(block);
-			if (captured !== valueIndex && !(captured instanceof Set && captured.has(valueIndex))) {
-				capturedByBlock.set(
-					block,
-					captured === undefined
-						? valueIndex
-						: captured instanceof Set
-							? (captured.add(valueIndex), captured)
-							: new Set([captured, valueIndex]),
-				);
-				(attemptValues ??= []).push(block, valueIndex, block.values[valueIndex]!);
-			}
-		}
+		captureValue(block, valueIndex);
 		block.values[valueIndex] = value;
 		if (deltaProducer !== null) {
 			if (block.instance === null) {
@@ -1004,7 +1174,23 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		// against what it holds. Static props are re-sent because they are part of
 		// "complete", and every other slot on the same node is re-sent at its live
 		// value for the same reason.
-		const props: Record<string, unknown> = { ...template.staticProps[nodeIndex] };
+		emitUpdate(block, nodeIndex);
+		return true;
+	};
+
+	/** The complete next props of one host, superseding this frame's earlier update. */
+	const emitUpdate = (block: LynxBlock, nodeIndex: number): void => {
+		const template = block.template;
+		let props: Record<string, unknown> = { ...template.staticProps[nodeIndex] };
+		if (LYNX_BLOCK_SPREADS && template.spreads !== undefined) {
+			for (let index = 0; index < template.spreads.length; index++) {
+				if (template.spreads[index]!.node !== nodeIndex) continue;
+				const state = block.values[template.valueCount + index] as unknown as LynxBlockSpreadState;
+				// Spread data first: everything the node states was authored after
+				// the spread, and the site's shadow set already removed those keys.
+				props = { ...state.value.data, ...props };
+			}
+		}
 		for (let slot = 0; slot < template.valueCount; slot++) {
 			if (template.valueNodes[slot] !== nodeIndex) continue;
 			props[template.valueNames[slot]!] = block.values[slot];
@@ -1025,25 +1211,170 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		const superseded = pendingUpdates.get(id);
 		if (superseded !== undefined) {
 			commands[superseded] = command;
-			return true;
+			return;
 		}
 		pendingUpdates.set(id, commands.length);
 		emit(command);
+	};
+
+	/** Record a value slot's pre-attempt state once, for abort. */
+	const captureValue = (block: LynxBlock, valueIndex: number): void => {
+		if (!attemptActive) return;
+		const capturedByBlock = (attemptCapturedValues ??= new Map());
+		const captured = capturedByBlock.get(block);
+		if (captured === valueIndex || (captured instanceof Set && captured.has(valueIndex))) return;
+		capturedByBlock.set(
+			block,
+			captured === undefined
+				? valueIndex
+				: captured instanceof Set
+					? (captured.add(valueIndex), captured)
+					: new Set([captured, valueIndex]),
+		);
+		(attemptValues ??= []).push(block, valueIndex, block.values[valueIndex]!);
+	};
+
+	/**
+	 * Diff one spread site key by key and emit only what changed.
+	 *
+	 * Data keys compare structurally over plain data, so a fresh but equal
+	 * `style` object sends nothing. An event prop keeps its listener id while it stays bound: a new
+	 * closure only rebinds the root's table, as template event sites do. Spread
+	 * keys arrive normalized by `lynxProgramValue`; any other caller's raw bag is
+	 * normalized here with the same rules.
+	 */
+	/**
+	 * Diff one spread site key by key into flat `name, kind, value` triples
+	 * (kind 0 set, 1 remove, 2 event bound to a new listener id).
+	 *
+	 * Data keys compare structurally over plain data, so a fresh but equal
+	 * `style` object sends nothing. An event prop keeps its listener id while it stays bound: a new
+	 * closure only rebinds the root's table, as template event sites do.
+	 */
+	const diffSpread = (
+		previous: LynxBlockSpreadState,
+		next: LynxBlockSpreadValue,
+	): { readonly state: LynxBlockSpreadState; readonly changes: unknown[] | null } => {
+		let changes: unknown[] | null = null;
+		const before = previous.value.data;
+		const after = next.data;
+		for (const name in after) {
+			if (
+				Object.prototype.hasOwnProperty.call(before, name) &&
+				sameLynxBlockSpreadData(before[name], after[name])
+			) {
+				continue;
+			}
+			(changes ??= []).push(name, 0, after[name]);
+		}
+		for (const name in before) {
+			if (!Object.prototype.hasOwnProperty.call(after, name)) (changes ??= []).push(name, 1, null);
+		}
+		let listeners: Record<string, LynxBlockSpreadListener> | null = null;
+		const priorListeners = previous.listeners;
+		const events = next.events;
+		if (events !== null) {
+			for (const name in events) {
+				const known = priorListeners?.[name];
+				if (known !== undefined) {
+					(listeners ??= {})[name] = known;
+					continue;
+				}
+				const listener = { id: nextListenerId++, priority: priorityOf(name) };
+				(listeners ??= {})[name] = listener;
+				(changes ??= []).push(name, 2, listener.id);
+			}
+		}
+		if (priorListeners !== null) {
+			for (const name in priorListeners) {
+				if (events !== null && Object.prototype.hasOwnProperty.call(events, name)) continue;
+				(changes ??= []).push(name, 1, null);
+			}
+		}
+		return { state: { value: next, listeners }, changes };
+	};
+
+	/** Publish a visible block's spread handlers, and withdraw the ones it dropped. */
+	const bindSpread = (
+		block: LynxBlock,
+		previous: LynxBlockSpreadState,
+		state: LynxBlockSpreadState,
+	): void => {
+		if (spreadListeners === null) return;
+		if (previous.listeners !== null) {
+			for (const name in previous.listeners) {
+				if (state.listeners?.[name] === undefined)
+					spreadListeners.delete(previous.listeners[name]!.id);
+			}
+		}
+		if (!block.visible || state.listeners === null) return;
+		for (const name in state.listeners) {
+			const listener = state.listeners[name]!;
+			spreadListeners.set(listener.id, state.value.events![name]!, listener.priority);
+		}
+	};
+
+	/** Later renders: diff, publish, and emit one site's changes. */
+	const writeSpread = (block: LynxBlock, index: number, input: unknown): boolean => {
+		const template = block.template;
+		const site = template.spreads![index]!;
+		const valueIndex = template.valueCount + index;
+		const previous = block.values[valueIndex] as unknown as LynxBlockSpreadState;
+		const next = normalizeLynxBlockSpread(site, input);
+		if (next === previous.value) return false;
+		assertLynxBlockSpreadKey(previous.value, next);
+		const { state, changes } = diffSpread(previous, next);
+		captureValue(block, valueIndex);
+		block.values[valueIndex] = state as never;
+		bindSpread(block, previous, state);
+		if (changes === null) return true;
+		if (deltaProducer !== null) {
+			if (block.instance === null) {
+				fail(
+					LYNX_BLOCK_CORE_DEVELOPMENT &&
+						'a direct SPREAD requires the block compact instance identity',
+				);
+			}
+			deltaProducer.spread(block.instance, site.node, changes, priorityOf);
+			commandCount++;
+			return true;
+		}
+		let data = false;
+		for (let offset = 0; offset < changes.length; offset += 3) {
+			const name = changes[offset] as string;
+			const kind = changes[offset + 1] as number;
+			const listener = kind === 2 ? state.listeners![name]! : null;
+			if (kind !== 2 && previous.listeners?.[name] === undefined) {
+				data = true;
+				continue;
+			}
+			emit({
+				op: 'event',
+				id: block.firstId + site.node,
+				type: name,
+				listener: listener === null ? null : { id: listener.id, priority: listener.priority },
+			});
+		}
+		if (data) emitUpdate(block, site.node);
 		return true;
 	};
+
+	const priorityOf = (name: string): UniversalEventPriority =>
+		eventPriority === undefined ? 'default' : eventPriority(name);
 
 	const writeBlockValues = (
 		block: LynxBlock,
 		values: readonly UniversalHostTemplateProgramValue[],
 	): void => {
 		const template = block.template;
-		if (values.length !== template.valueCount) {
+		const slots = slotCount(template);
+		if (values.length !== slots) {
 			fail(
 				LYNX_BLOCK_CORE_DEVELOPMENT &&
-					`a block supplied ${values.length} values for a ${template.valueCount}-slot template`,
+					`a block supplied ${values.length} values for a ${slots}-slot template`,
 			);
 		}
-		for (let valueIndex = 0; valueIndex < template.valueCount; valueIndex++) {
+		for (let valueIndex = 0; valueIndex < slots; valueIndex++) {
 			write(block, valueIndex, values[valueIndex]!);
 		}
 	};
@@ -1506,13 +1837,14 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 				// requirement `runtime.ts:17389` states for the DOM host.
 				if (valuesChanged) {
 					const next = values(items[index]!, index);
-					if (next.length !== template.valueCount) {
+					const slots = slotCount(template);
+					if (next.length !== slots) {
 						fail(
 							LYNX_BLOCK_CORE_DEVELOPMENT &&
-								`a row supplied ${next.length} values for a ${template.valueCount}-slot template`,
+								`a row supplied ${next.length} values for a ${slots}-slot template`,
 						);
 					}
-					for (let valueIndex = 0; valueIndex < template.valueCount; valueIndex++) {
+					for (let valueIndex = 0; valueIndex < slots; valueIndex++) {
 						write(survivor, valueIndex, next[valueIndex]);
 					}
 				}
@@ -1560,6 +1892,13 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 				}
 			}
 			block.visible = visible;
+			if (LYNX_BLOCK_SPREADS && block.template.spreads !== undefined && spreadListeners !== null) {
+				const sink = spreadListeners;
+				forEachLynxBlockSpreadListener(block, (id, handler, priority) => {
+					if (visible) sink.set(id, handler, priority);
+					else sink.delete(id);
+				});
+			}
 			if (deltaProducer !== null) {
 				if (block.instance === null) {
 					fail(
@@ -1585,6 +1924,10 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 				}
 			}
 			return true;
+		},
+
+		bindSpreadListeners(sink) {
+			spreadListeners = sink;
 		},
 
 		flush() {

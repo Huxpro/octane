@@ -2,8 +2,13 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
 import type { UniversalProgramCreate, UniversalProgramPlan } from 'octane/universal/native';
 
-import { encodePrevalidatedLynxNativeEventToken } from './native-events.js';
-import { LYNX_BLOCK_RESIDENT_WIRE } from './block-component-features.js';
+import {
+	encodePrevalidatedLynxNativeEventToken,
+	parseLynxNativeEventProp,
+} from './native-events.js';
+import { LYNX_BLOCK_RESIDENT_WIRE, LYNX_BLOCK_SPREADS } from './block-component-features.js';
+import { decodeLynxSpreadValue, LynxSpreadTag } from './delta-protocol.js';
+import { planLynxHostPropPatch } from './host-props.js';
 import type { LynxHostAttachmentChange } from './protocol.js';
 import { LYNX_COMPILED_PROGRAM_THREAD_FUNCTIONS } from './compiled-program-features.js';
 import { requireLynxMainThreadWorkletFeature } from './main-thread-worklet-feature.js';
@@ -62,7 +67,25 @@ interface CompiledProgramInstance<Node extends LynxElementRef> {
 	next: number | null;
 	previous: number | null;
 	visible: boolean;
+	/** Plan #423 R-c: the accepted spread bag per host node, allocated on first SPREAD. */
+	spreads?: Map<number, CompiledProgramSpread>;
 }
+
+/** One host's applied spread: its data bag and its bound background listeners. */
+interface CompiledProgramSpread {
+	readonly data: Readonly<Record<string, unknown>>;
+	readonly events: Readonly<
+		Record<
+			string,
+			{ readonly listener: number; readonly priority: 'default' | 'discrete' | 'continuous' }
+		>
+	>;
+}
+
+const EMPTY_COMPILED_PROGRAM_SPREAD: CompiledProgramSpread = Object.freeze({
+	data: Object.freeze({}),
+	events: Object.freeze({}),
+});
 
 interface CompiledProgramRange<Node extends LynxElementRef> {
 	head: number | null;
@@ -142,6 +165,7 @@ const enum JournalOpcode {
 	Move = 4,
 	Visibility = 5,
 	Adopt = 6,
+	Spread = 7,
 }
 
 const MAX_INSTANCE_HANDLE = 2 ** 31 - 1;
@@ -298,6 +322,14 @@ export interface LynxCompiledProgramStore<Node extends LynxElementRef = LynxElem
 	): boolean;
 	remove(handle: number): void;
 	set(handle: number, slot: number, value: unknown): boolean;
+	/** Apply one SPREAD frame's `name, tag, value` triples from `input[start..end)`. */
+	spread?(
+		handle: number,
+		node: number,
+		input: readonly unknown[],
+		start: number,
+		end: number,
+	): void;
 	visibility(handle: number, visible: boolean): boolean;
 	refs(firstHandle: number, firstId: number, stride: number): void;
 	size(): number;
@@ -1461,6 +1493,14 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 					const visible = active.pop() as boolean;
 					const handle = active.pop() as number;
 					writeVisibility(handle, instances.get(handle)!, visible);
+				} else if (LYNX_BLOCK_SPREADS && opcode === JournalOpcode.Spread) {
+					const previous = active.pop() as CompiledProgramSpread;
+					const nodeIndex = active.pop() as number;
+					const handle = active.pop() as number;
+					const instance = instances.get(handle)!;
+					const current = instance.spreads!.get(nodeIndex)!;
+					applySpread(handle, instance, nodeIndex, current, previous, instance.visible);
+					instance.spreads!.set(nodeIndex, previous);
 				} else {
 					fail(StoreFailure.Journal);
 				}
@@ -1539,6 +1579,170 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 		}
 		relink(handle, instance, range);
 	};
+	/** The token a spread event on `node` publishes; same identity as a template site. */
+	const spreadEventToken = (
+		handle: number,
+		instance: CompiledProgramInstance<Node>,
+		node: number,
+		event: CompiledProgramSpread['events'][string],
+	) => {
+		const run = instance.run;
+		const firstId = run.values[run.values.length - 2] as number;
+		const stride = run.values[run.values.length - 1] as number;
+		return encodePrevalidatedLynxNativeEventToken(
+			root as number,
+			firstId === 0 ? handle : firstId + instance.index * stride + node,
+			1,
+			event.listener,
+			event.priority,
+		);
+	};
+	/**
+	 * Move one host from spread `from` to spread `to` through the shared host-prop
+	 * planner, so a key lands on the same PAPI channel a Universal create or
+	 * update would use. Event bindings change only where the listener changed.
+	 */
+	const applySpread = (
+		handle: number,
+		instance: CompiledProgramInstance<Node>,
+		nodeIndex: number,
+		from: CompiledProgramSpread,
+		to: CompiledProgramSpread,
+		visible: boolean,
+	): void => {
+		const run = instance.run;
+		const node = run.nodes[instance.index * run.stride + nodeIndex];
+		if (node === undefined) fail(StoreFailure.Detached);
+		const type = planWire(run.plan).nodes[nodeIndex]!.type;
+		const patch = planLynxHostPropPatch(type, from.data, to.data);
+		if (
+			patch.requiresRecreate ||
+			patch.cssScope !== undefined ||
+			patch.mainThreadRef !== undefined ||
+			patch.mainThreadEvents.length !== 0
+		) {
+			fail(
+				LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD carries a prop it cannot apply in place',
+			);
+		}
+		if (patch.id !== undefined) papi.setId(node, patch.id.value);
+		if (patch.classes !== undefined) papi.setClasses(node, patch.classes.value);
+		if (patch.inlineStyles !== undefined) papi.setInlineStyles(node, patch.inlineStyles.value);
+		if (patch.dataset !== undefined) papi.setDataset(node, patch.dataset.value);
+		for (const attribute of patch.attributes)
+			papi.setAttribute(node, attribute.name, attribute.value);
+		for (const name in from.events) {
+			if (to.events[name] !== undefined) continue;
+			const binding = parseLynxNativeEventProp(name)!;
+			papi.setEvent(node, binding.type, binding.name, undefined as never);
+		}
+		for (const name in to.events) {
+			const event = to.events[name]!;
+			if (from.events[name]?.listener === event.listener) continue;
+			const binding = parseLynxNativeEventProp(name);
+			if (binding === null) {
+				fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && `SPREAD binds non-event ${name}`);
+			}
+			papi.setEvent(
+				node,
+				binding.type,
+				binding.name,
+				(visible ? spreadEventToken(handle, instance, nodeIndex, event) : undefined) as never,
+			);
+		}
+	};
+	/** Re-publish or withdraw every spread event of an instance on a visibility change. */
+	const applySpreadVisibility = (
+		handle: number,
+		instance: CompiledProgramInstance<Node>,
+		visible: boolean,
+	): void => {
+		const run = instance.run;
+		for (const [nodeIndex, spread] of instance.spreads!) {
+			const node = run.nodes[instance.index * run.stride + nodeIndex]!;
+			for (const name in spread.events) {
+				const binding = parseLynxNativeEventProp(name)!;
+				papi.setEvent(
+					node,
+					binding.type,
+					binding.name,
+					(visible
+						? spreadEventToken(handle, instance, nodeIndex, spread.events[name]!)
+						: undefined) as never,
+				);
+			}
+		}
+	};
+	const writeSpread = (
+		handle: number,
+		nodeIndex: number,
+		input: readonly unknown[],
+		start: number,
+		end: number,
+	): void => {
+		const undo = requireJournal();
+		const instance = requireInstance(handle);
+		const run = instance.run;
+		if (!Number.isSafeInteger(nodeIndex) || nodeIndex < 0 || nodeIndex >= run.plan.nodes) {
+			fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD names a node outside its program');
+		}
+		if (run.deferred) {
+			fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD on a deferred native-list row');
+		}
+		const previous = instance.spreads?.get(nodeIndex) ?? EMPTY_COMPILED_PROGRAM_SPREAD;
+		const data: Record<string, unknown> = { ...previous.data };
+		const events: Record<string, CompiledProgramSpread['events'][string]> = { ...previous.events };
+		for (let at = start; at < end; at += 3) {
+			const name = input[at];
+			if (typeof name !== 'string' || name.length === 0) {
+				fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD entry requires a name');
+			}
+			const tag = input[at + 1];
+			if (tag === LynxSpreadTag.Set) {
+				data[name] = decodeLynxSpreadValue(input[at + 2]);
+			} else if (tag === LynxSpreadTag.Remove) {
+				delete data[name];
+				delete events[name];
+			} else if (
+				tag === LynxSpreadTag.EventDefault ||
+				tag === LynxSpreadTag.EventDiscrete ||
+				tag === LynxSpreadTag.EventContinuous
+			) {
+				const listener = input[at + 2];
+				if (!Number.isSafeInteger(listener) || (listener as number) <= 0) {
+					fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD event requires a listener');
+				}
+				events[name] = {
+					listener: listener as number,
+					priority:
+						tag === LynxSpreadTag.EventDiscrete
+							? 'discrete'
+							: tag === LynxSpreadTag.EventContinuous
+								? 'continuous'
+								: 'default',
+				};
+			} else {
+				fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'SPREAD entry tag is unsupported');
+			}
+		}
+		const next: CompiledProgramSpread = { data, events };
+		try {
+			applySpread(handle, instance, nodeIndex, previous, next, instance.visible);
+		} catch (error) {
+			try {
+				applySpread(handle, instance, nodeIndex, next, previous, instance.visible);
+			} catch (rollbackError) {
+				faulted = true;
+				failAggregate(
+					[error, rollbackError],
+					LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && 'Compiled program spread rollback failed.',
+				);
+			}
+			throw error;
+		}
+		(instance.spreads ??= new Map()).set(nodeIndex, next);
+		undo.push(handle, nodeIndex, previous, JournalOpcode.Spread);
+	};
 	const applyVisibility = (
 		handle: number,
 		instance: CompiledProgramInstance<Node>,
@@ -1578,6 +1782,9 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 			) {
 				fail(LYNX_COMPILED_PROGRAM_STORE_DEVELOPMENT && `setter refused event site ${site}`);
 			}
+		}
+		if (LYNX_BLOCK_SPREADS && instance.spreads !== undefined) {
+			applySpreadVisibility(handle, instance, visible);
 		}
 		if (visible) activateInstanceWorklets(instance);
 		else deactivateInstanceWorklets(instance);
@@ -2168,6 +2375,10 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 		},
 		set(handle, slot, value) {
 			return writeSet(handle, slot, value);
+		},
+		spread(handle, node, input, start, end) {
+			if (!LYNX_BLOCK_SPREADS) fail(StoreFailure.Journal);
+			writeSpread(handle, node, input, start, end);
 		},
 		visibility(handle, visible) {
 			const undo = requireJournal();

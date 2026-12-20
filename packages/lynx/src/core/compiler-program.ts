@@ -16,6 +16,13 @@ import type {
 	PreparedUniversalTemplateProgramValue,
 	UniversalTemplateProgramRange,
 } from 'octane/universal/template-program';
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
+import {
+	normalizeLynxBlockSpread,
+	prepareLynxBlockSpreadSites,
+	type LynxBlockSpreadSite,
+	type LynxCompilerProgramSpread,
+} from './block-spread.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { LYNX_PROGRAM_ABI_VERSION } from './program-abi.js';
 
@@ -34,6 +41,13 @@ export interface LynxCompilerProgramDefinition {
 	readonly ranges: readonly UniversalTemplateProgramRange[];
 	/** Authored host refs, omitted for the capability-free ABI. */
 	readonly refs?: readonly { readonly node: number; readonly slot: number }[];
+	/**
+	 * Plan #423 R-c spread sites, omitted for a spread-free program. Each names
+	 * the host node, the value slot holding that render's prop bag, and an
+	 * optional ref slot. Props the node still states shadow the spread; see
+	 * `block-spread.ts` for the full contract.
+	 */
+	readonly spreads?: readonly LynxCompilerProgramSpread[];
 }
 
 export interface LynxCompilerProgram extends LynxCompilerProgramDefinition {
@@ -92,6 +106,18 @@ export interface LynxCompilerProgramValue {
 
 const DEVELOPMENT =
 	typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__;
+
+/** Derived spread meaning per adopted program; absent for spread-free programs. */
+const SPREAD_SITES = new WeakMap<LynxCompilerProgram, readonly LynxBlockSpreadSite[]>();
+
+/** The validated spread sites of an adopted program, or `null` when it has none. */
+export function lynxCompilerProgramSpreadSites(
+	program: LynxCompilerProgram,
+): readonly LynxBlockSpreadSite[] | null {
+	return LYNX_BLOCK_SPREADS && program.spreads !== undefined
+		? (SPREAD_SITES.get(program) ?? null)
+		: null;
+}
 
 function fail(message: string): never {
 	throw new TypeError(
@@ -171,6 +197,24 @@ export function lynxProgram(
 			fail('definition reached a bundle compiled without host-ref support');
 		}
 	}
+	let spreadSites: readonly LynxBlockSpreadSite[] | null = null;
+	if (definition.spreads !== undefined) {
+		if (!LYNX_BLOCK_SPREADS) fail('definition reached a bundle compiled without spread support');
+		spreadSites = prepareLynxBlockSpreadSites(
+			definition.wire,
+			definition.spreads,
+			definition.refs,
+			definition.ranges,
+		);
+		const used = new Set<number>();
+		for (const value of definition.values) used.add(value.slot);
+		for (const event of definition.events) used.add(event.slot);
+		for (const range of definition.ranges) used.add(range.slot);
+		for (const site of spreadSites ?? []) {
+			if (used.has(site.slot)) fail('a spread slot is also bound as a value, event, or range');
+			used.add(site.slot);
+		}
+	}
 	const program = {
 		$$kind: LYNX_COMPILER_PROGRAM,
 		renderer,
@@ -183,8 +227,12 @@ export function lynxProgram(
 		...(LYNX_COMPILED_PROGRAM_HOST_REFS && definition.refs !== undefined
 			? { refs: definition.refs }
 			: null),
+		...(LYNX_BLOCK_SPREADS && definition.spreads !== undefined
+			? { spreads: definition.spreads }
+			: null),
 	} satisfies LynxCompilerProgram;
 	deepFreeze(program);
+	if (LYNX_BLOCK_SPREADS && spreadSites !== null) SPREAD_SITES.set(program, spreadSites);
 	return program;
 }
 
@@ -199,6 +247,9 @@ export function lynxProgramValue(
 	if (!Array.isArray(computations)) fail('lynxProgramValue expected an array of computations');
 	if (LYNX_COMPILED_PROGRAM_HOST_REFS && program.refs?.some((ref) => ref.slot >= values.length)) {
 		fail('lynxProgramValue received a host-ref slot outside its value array');
+	}
+	if (LYNX_BLOCK_SPREADS && program.spreads !== undefined) {
+		values = spreadValues(program, values, computations);
 	}
 	if (DEVELOPMENT) {
 		const rangeSlots = new Set(program.ranges.map((range) => range.slot));
@@ -244,6 +295,58 @@ export function lynxProgramValue(
 		}
 	}
 	return { $$kind: LYNX_COMPILER_PROGRAM_VALUE, program, values, computations };
+}
+
+/**
+ * Append a render's normalized spread bags to its encoded wire values, in site
+ * order. Spread bags carry handlers, so they never pass the serializable wire
+ * value encoder; the Block core reads them at `valueCount + site`.
+ */
+export function withLynxCompilerProgramSpreadValues<Value>(
+	plan: unknown,
+	values: readonly Value[],
+	slotValues: readonly unknown[],
+): readonly Value[] {
+	if (!isLynxCompilerProgram(plan)) return values;
+	const sites = lynxCompilerProgramSpreadSites(plan);
+	if (sites === null) return values;
+	const output: unknown[] = values.slice();
+	for (const site of sites) output.push(slotValues[site.slot]);
+	return output as readonly Value[];
+}
+
+/**
+ * Normalize each spread slot of one render, and route its `ref` to the site's
+ * ref slot. Runs in the component's render, so a spread the Block core cannot
+ * represent refuses before any Block write. The caller's array is not mutated.
+ */
+function spreadValues(
+	program: LynxCompilerProgram,
+	values: readonly unknown[],
+	computations: readonly LynxCompilerProgramComputation[],
+): readonly unknown[] {
+	const sites = SPREAD_SITES.get(program)!;
+	const output = values.slice();
+	for (const site of sites) {
+		if (site.slot >= values.length || (site.ref !== undefined && site.ref >= values.length)) {
+			fail('lynxProgramValue received a spread slot outside its value array');
+		}
+		const spread = normalizeLynxBlockSpread(site, values[site.slot]);
+		output[site.slot] = spread;
+		if (site.ref !== undefined) output[site.ref] = spread.ref;
+	}
+	if (DEVELOPMENT) {
+		// A replay computation recomputes slots without rerunning this function,
+		// so it could neither normalize a bag nor route its ref.
+		for (const computation of computations) {
+			for (const slot of computation?.slots ?? []) {
+				if (sites.some((site) => site.slot === slot || site.ref === slot)) {
+					fail('a replay computation cannot own a spread slot or its ref slot');
+				}
+			}
+		}
+	}
+	return output;
 }
 
 export function isLynxCompilerProgram(value: unknown): value is LynxCompilerProgram {

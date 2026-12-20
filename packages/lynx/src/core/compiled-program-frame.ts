@@ -2,6 +2,7 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
 import type { UniversalProgramPlan } from 'octane/universal/native';
 
+import { LYNX_BLOCK_SPREADS } from './block-component-features.js';
 import {
 	decodeLynxDeltaValue,
 	isLynxDeltaValue,
@@ -22,6 +23,7 @@ const enum Opcode {
 	Define = 7,
 	RefRun = 8,
 	SetRun = 9,
+	Spread = 10,
 }
 
 const END_INSTANCE = 0;
@@ -290,6 +292,29 @@ export function applyLynxCompiledProgramFrame<Node extends LynxElementRef>(
 							LYNX_COMPILED_PROGRAM_FRAME_DEVELOPMENT && 'requires a hidden or visible VIS state',
 						);
 					store.visibility(input[cursor] as number, visible === 1);
+					break;
+				}
+				case Opcode.Spread: {
+					if (LYNX_BLOCK_SPREADS && store.spread !== undefined) {
+						if (arity < 5 || (arity - 2) % 3 !== 0) {
+							fail(
+								LYNX_COMPILED_PROGRAM_FRAME_DEVELOPMENT &&
+									'SPREAD requires an instance, a node, and whole entries',
+							);
+						}
+						store.spread(
+							input[cursor] as number,
+							input[cursor + 1] as number,
+							input,
+							cursor + 2,
+							end,
+						);
+						break;
+					}
+					fail(
+						LYNX_COMPILED_PROGRAM_FRAME_DEVELOPMENT &&
+							'SPREAD reached a store or bundle without spread support',
+					);
 					break;
 				}
 				case Opcode.RefRun: {
