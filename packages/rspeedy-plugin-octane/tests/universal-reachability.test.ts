@@ -31,6 +31,8 @@ const KNOWN_VIOLATIONS_PATH = resolve(
 	'universal-reachability.known-violations.json',
 );
 
+const REPORT_PATH = process.env.OCTANE_LYNX_REACHABILITY_REPORT;
+
 type Thread = 'background' | 'main-thread';
 const THREADS: readonly Thread[] = ['background', 'main-thread'];
 
@@ -55,12 +57,13 @@ const PLATFORM_NEUTRAL_OCTANE_MODULES = new Set([
 /**
  * `@octanejs/lynx` modules that exist only for the General path: the Universal
  * root's client driver and host-command transport, its delta reconstruction,
- * the plan interpreter on the main thread, and the shared command protocol.
- * The target shape deletes every one of them.
+ * the General first screen, the plan interpreter on the main thread, and the
+ * shared command protocol. The target shape deletes every one of them.
  */
 const GENERAL_PATH_LYNX_MODULES = new Set([
 	'packages/lynx/src/core/client-driver.ts',
 	'packages/lynx/src/core/delta-shadow.ts',
+	'packages/lynx/src/core/first-screen.ts',
 	'packages/lynx/src/core/host-driver.ts',
 	'packages/lynx/src/core/protocol.ts',
 	'packages/lynx/src/core/run-program.ts',
@@ -69,11 +72,109 @@ const GENERAL_PATH_LYNX_MODULES = new Set([
 	'packages/lynx/src/main-thread-implementation.ts',
 ]);
 
-function isUniversalModule(module: string): boolean {
+/**
+ * Every other Lynx-side module a production bundle may carry: the Block core,
+ * the compiled-program application, and their platform pieces. The two sets
+ * together classify Lynx exhaustively, so a module in neither fails the suite.
+ * That catches a new General-only file, and it stops a rename from passing
+ * silently: moving Universal code into a new Lynx file makes that file show up
+ * here as unclassified, and adding it is a visible review decision.
+ *
+ * `core/client-driver.compiled-program.ts` is classified as Lynx-owned. It is
+ * the compiled-program replacement for the General `client-driver.ts`, and its
+ * only link to the Universal renderer is the `UniversalHostDriver` type it
+ * implements; replacing that vocabulary with Lynx types is K1 in the plan.
+ */
+const LYNX_OWNED_MODULES = new Set([
+	'packages/lynx/src/compiled-program-application.ts',
+	'packages/lynx/src/core/application-selection.compiled-program.ts',
+	'packages/lynx/src/core/background-core-selection.block.ts',
+	'packages/lynx/src/core/background-lifecycle.ts',
+	'packages/lynx/src/core/background-thread-function-feature.no-thread-functions.ts',
+	'packages/lynx/src/core/block-background.ts',
+	'packages/lynx/src/core/block-component-features.structural.ts',
+	'packages/lynx/src/core/block-component-features.ts',
+	'packages/lynx/src/core/block-component.ts',
+	'packages/lynx/src/core/block-core.ts',
+	'packages/lynx/src/core/block-delta-producer.ts',
+	'packages/lynx/src/core/block-program.ts',
+	'packages/lynx/src/core/block-root.ts',
+	'packages/lynx/src/core/client-driver.compiled-program.ts',
+	'packages/lynx/src/core/compact-host-ref-feature.ts',
+	'packages/lynx/src/core/compact-host-refs.ts',
+	'packages/lynx/src/core/compiled-program-application-lifecycle.ts',
+	'packages/lynx/src/core/compiled-program-background-worklets.ts',
+	'packages/lynx/src/core/compiled-program-block-transport.ts',
+	'packages/lynx/src/core/compiled-program-features.no-thread-functions.ts',
+	'packages/lynx/src/core/compiled-program-features.ts',
+	'packages/lynx/src/core/compiled-program-first-screen.ts',
+	'packages/lynx/src/core/compiled-program-frame.ts',
+	'packages/lynx/src/core/compiled-program-host-ref-feature.no-host-refs.ts',
+	'packages/lynx/src/core/compiled-program-host-ref-feature.ts',
+	'packages/lynx/src/core/compiled-program-native-list-feature.no-native-list.ts',
+	'packages/lynx/src/core/compiled-program-native-list-feature.ts',
+	'packages/lynx/src/core/compiled-program-native-owner.ts',
+	'packages/lynx/src/core/compiled-program-product-receiver.ts',
+	'packages/lynx/src/core/compiled-program-store.ts',
+	'packages/lynx/src/core/compiled-program-thread-functions-unavailable.ts',
+	'packages/lynx/src/core/compiled-program-transport.ts',
+	'packages/lynx/src/core/compiled-program-wire.ts',
+	'packages/lynx/src/core/compiled-program-worklets.ts',
+	'packages/lynx/src/core/compiler-program.ts',
+	'packages/lynx/src/core/delta-protocol.ts',
+	'packages/lynx/src/core/environment.ts',
+	'packages/lynx/src/core/first-screen-host.ts',
+	'packages/lynx/src/core/host-prop-error.ts',
+	'packages/lynx/src/core/host-prop-value.ts',
+	'packages/lynx/src/core/host-props-main-thread-feature.no-thread-functions.ts',
+	'packages/lynx/src/core/host-props-main-thread-feature.ts',
+	'packages/lynx/src/core/host-props.ts',
+	'packages/lynx/src/core/lifecycle-data.ts',
+	'packages/lynx/src/core/list.ts',
+	'packages/lynx/src/core/main-thread-application-selection.compiled-program.ts',
+	'packages/lynx/src/core/main-thread-element.ts',
+	'packages/lynx/src/core/main-thread-worklet-feature.ts',
+	'packages/lynx/src/core/native-event-receiver.ts',
+	'packages/lynx/src/core/native-events.ts',
+	'packages/lynx/src/core/nodes-ref-attribute.ts',
+	'packages/lynx/src/core/nodes-ref.ts',
+	'packages/lynx/src/core/own-symbols.ts',
+	'packages/lynx/src/core/papi.ts',
+	'packages/lynx/src/core/plain-object.ts',
+	'packages/lynx/src/core/portal.ts',
+	'packages/lynx/src/core/profiling.ts',
+	'packages/lynx/src/core/program-abi.ts',
+	'packages/lynx/src/core/program-registry.ts',
+	'packages/lynx/src/core/renderer-id.ts',
+	'packages/lynx/src/core/transport-codec.ts',
+	'packages/lynx/src/core/transport-identity.ts',
+	'packages/lynx/src/core/transport-thread-function-feature.no-thread-functions.ts',
+	'packages/lynx/src/core/worklets.ts',
+	'packages/lynx/src/first-screen.compiled-program.ts',
+	'packages/lynx/src/first-screen.ts',
+	'packages/lynx/src/main-renderer.compiled-program.ts',
+	'packages/lynx/src/main-thread-product-application.ts',
+	'packages/lynx/src/main-worklets.ts',
+	'packages/lynx/src/renderer-thread-function-feature.ts',
+	'packages/lynx/src/resource.ts',
+	'packages/lynx/src/root.ts',
+	'packages/rspeedy-plugin-octane/src/main-thread-entry.production.js',
+	'packages/rspeedy-plugin-octane/src/main-thread-process-data.js',
+	'packages/rspeedy-plugin-octane/src/main-thread-ready.js',
+]);
+
+/** Application code of the fixtures themselves. */
+const FIXTURE_PREFIX = 'packages/rspeedy-plugin-octane/tests/_fixtures/';
+
+type Classification = 'universal' | 'lynx' | 'unclassified';
+
+function classify(module: string): Classification {
 	if (module.startsWith('packages/octane/src/')) {
-		return !PLATFORM_NEUTRAL_OCTANE_MODULES.has(module);
+		return PLATFORM_NEUTRAL_OCTANE_MODULES.has(module) ? 'lynx' : 'universal';
 	}
-	return GENERAL_PATH_LYNX_MODULES.has(module);
+	if (GENERAL_PATH_LYNX_MODULES.has(module)) return 'universal';
+	if (LYNX_OWNED_MODULES.has(module) || module.startsWith(FIXTURE_PREFIX)) return 'lynx';
+	return 'unclassified';
 }
 
 /**
@@ -92,12 +193,22 @@ const SCENARIOS = [
 		entry: './src/thread-function-eligible.ts',
 		compiledFeatures: 'full',
 	},
+	{
+		name: 'compiled-program-host-refs',
+		entry: './src/block-ref.ts',
+		compiledFeatures: 'no-thread-functions',
+	},
+	{
+		name: 'compiled-program-native-list',
+		entry: './src/native-list.ts',
+		compiledFeatures: 'no-thread-functions',
+	},
 ] as const;
 
 interface ThreadProgram {
 	readonly modules: Set<string>;
-	readonly code: string;
-	readonly map: RawSourceMap | null;
+	/** Every JavaScript file the thread's chunks emit (an async chunk adds one). */
+	readonly files: { readonly code: string; readonly map: RawSourceMap | null }[];
 }
 
 interface RawSourceMap {
@@ -149,7 +260,10 @@ class ReachabilityProbePlugin {
 					}
 					for (const chunk of compilation.chunks) {
 						const thread = threadOfChunk(chunk.name);
-						const modules = new Set<string>();
+						const program = (this.observation.threads[thread] ??= {
+							modules: new Set(),
+							files: [],
+						});
 						const seen = new Set<unknown>();
 						const visit = (module: any) => {
 							if (seen.has(module)) return;
@@ -157,7 +271,7 @@ class ReachabilityProbePlugin {
 							const identifier = module.identifier?.();
 							if (typeof identifier === 'string') {
 								const path = repositoryPath(identifier);
-								if (path !== null) modules.add(path);
+								if (path !== null) program.modules.add(path);
 							}
 							for (const child of module.modules ?? []) visit(child);
 							if (module.rootModule != null) visit(module.rootModule);
@@ -165,16 +279,17 @@ class ReachabilityProbePlugin {
 						for (const module of compilation.chunkGraph.getChunkModulesIterable(chunk)) {
 							visit(module);
 						}
-						const file = [...chunk.files].find((name: string) => name.endsWith('.js'));
-						const code =
-							file === undefined ? '' : String(compilation.getAsset(file).source.source());
-						const mapAsset = file === undefined ? undefined : compilation.getAsset(`${file}.map`);
-						const map =
-							mapAsset === undefined
-								? null
-								: (JSON.parse(String(mapAsset.source.source())) as RawSourceMap);
-						expect(this.observation.threads[thread], `two ${thread} chunks`).toBeUndefined();
-						this.observation.threads[thread] = { modules, code, map };
+						for (const file of chunk.files as Iterable<string>) {
+							if (!file.endsWith('.js')) continue;
+							const mapAsset = compilation.getAsset(`${file}.map`);
+							program.files.push({
+								code: String(compilation.getAsset(file).source.source()),
+								map:
+									mapAsset === undefined
+										? null
+										: (JSON.parse(String(mapAsset.source.source())) as RawSourceMap),
+							});
+						}
 					}
 				},
 			);
@@ -197,8 +312,8 @@ async function buildProduction(entry: string): Promise<BuildObservation> {
 				cleanDistPath: true,
 				distPath: { root: join(temporaryRoot, 'dist') },
 				filenameHash: false,
-				// Only the byte report reads the map; it does not change the program.
-				sourceMap: { js: 'source-map' },
+				// Only the byte report reads the map.
+				sourceMap: REPORT_PATH ? { js: 'source-map' } : false,
 			},
 			source: { entry: { main: entry } },
 			splitChunks: false,
@@ -267,29 +382,39 @@ function decodeMappingLine(line: string, state: { source: number }): [number, nu
  */
 function bytesBySource(program: ThreadProgram): Map<string, number> {
 	const totals = new Map<string, number>();
-	if (program.map === null) return totals;
-	const sources = program.map.sources.map((source) => repositoryPath(source) ?? source);
-	const lines = program.code.split('\n');
-	const state = { source: 0 };
-	program.map.mappings.split(';').forEach((mappingLine, lineIndex) => {
-		const text = lines[lineIndex] ?? '';
-		const segments = decodeMappingLine(mappingLine, state);
-		segments.forEach(([column, source], index) => {
-			if (source === null) return;
-			const end = index + 1 < segments.length ? segments[index + 1][0] : text.length;
-			const bytes = Buffer.byteLength(text.slice(column, end));
-			totals.set(sources[source], (totals.get(sources[source]) ?? 0) + bytes);
+	for (const { code, map } of program.files) {
+		if (map === null) continue;
+		const sources = map.sources.map((source) => repositoryPath(source) ?? source);
+		const lines = code.split('\n');
+		const state = { source: 0 };
+		map.mappings.split(';').forEach((mappingLine, lineIndex) => {
+			const text = lines[lineIndex] ?? '';
+			const segments = decodeMappingLine(mappingLine, state);
+			segments.forEach(([column, source], index) => {
+				if (source === null) return;
+				const end = index + 1 < segments.length ? segments[index + 1][0] : text.length;
+				const bytes = Buffer.byteLength(text.slice(column, end));
+				totals.set(sources[source], (totals.get(sources[source]) ?? 0) + bytes);
+			});
 		});
-	});
+	}
 	return totals;
+}
+
+/** Program size without the `//# sourceMappingURL` trailer the report build adds. */
+function programBytes(program: ThreadProgram): number {
+	return program.files.reduce(
+		(sum, { code }) =>
+			sum + Buffer.byteLength(code.replace(/\n?\/\/# sourceMappingURL=[^\n]*\s*$/, '')),
+		0,
+	);
 }
 
 const knownViolations = JSON.parse(readFileSync(KNOWN_VIOLATIONS_PATH, 'utf8')) as KnownViolations;
 const report: Record<string, unknown> = {};
 
 afterAll(() => {
-	const target = process.env.OCTANE_LYNX_REACHABILITY_REPORT;
-	if (target) writeFileSync(target, `${JSON.stringify(report, null, '\t')}\n`);
+	if (REPORT_PATH) writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, '\t')}\n`);
 });
 
 describe('Lynx production bundles and the Universal renderer', () => {
@@ -316,19 +441,22 @@ describe('Lynx production bundles and the Universal renderer', () => {
 
 			const scenarioReport: Record<string, unknown> = {};
 			report[scenario.name] = scenarioReport;
-			const drift: Record<string, { added: string[]; removed: string[] }> = {};
+			const drift: Record<string, { added: string[]; removed: string[]; unclassified: string[] }> =
+				{};
 			for (const thread of THREADS) {
 				const program = observation.threads[thread];
 				expect(program, `${thread} chunk`).toBeDefined();
-				const shipped = [...program!.modules].filter(isUniversalModule).sort();
+				const modules = [...program!.modules].sort();
+				const shipped = modules.filter((module) => classify(module) === 'universal');
 				const known = [...(knownViolations.scenarios[scenario.name]?.[thread] ?? [])].sort();
 				drift[thread] = {
 					added: shipped.filter((module) => !known.includes(module)),
 					removed: known.filter((module) => !shipped.includes(module)),
+					unclassified: modules.filter((module) => classify(module) === 'unclassified'),
 				};
 				const bytes = bytesBySource(program!);
 				scenarioReport[thread] = {
-					programBytes: Buffer.byteLength(program!.code),
+					programBytes: programBytes(program!),
 					attributedBytes: [...bytes.values()].reduce((sum, value) => sum + value, 0),
 					universalBytes: shipped.reduce((sum, module) => sum + (bytes.get(module) ?? 0), 0),
 					modules: Object.fromEntries(shipped.map((module) => [module, bytes.get(module) ?? 0])),
@@ -337,10 +465,12 @@ describe('Lynx production bundles and the Universal renderer', () => {
 
 			// `added`: remove the new dependency; never list it. `removed`: delete the
 			// entry from universal-reachability.known-violations.json so it cannot return.
+			// `unclassified`: decide whether the module is Lynx-owned or General and add
+			// it to the matching set above.
 			expect(drift, `${scenario.name}: Universal modules differ from the known violations`).toEqual(
 				{
-					background: { added: [], removed: [] },
-					'main-thread': { added: [], removed: [] },
+					background: { added: [], removed: [], unclassified: [] },
+					'main-thread': { added: [], removed: [], unclassified: [] },
 				},
 			);
 		}, 300_000);
