@@ -3,6 +3,7 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 import type { UniversalProgramCreate, UniversalProgramPlan } from 'octane/universal/native';
 
 import { encodePrevalidatedLynxNativeEventToken } from './native-events.js';
+import { LYNX_BLOCK_RESIDENT_WIRE } from './block-component-features.js';
 import type { LynxHostAttachmentChange } from './protocol.js';
 import { LYNX_COMPILED_PROGRAM_THREAD_FUNCTIONS } from './compiled-program-features.js';
 import { requireLynxMainThreadWorkletFeature } from './main-thread-worklet-feature.js';
@@ -388,9 +389,13 @@ function validateResidentNodes(plan: UniversalProgramPlan): void {
 			fail('host refs reached a bundle compiled without host-ref support');
 		}
 	}
-	for (let index = 0; index < (plan.wire?.nodes.length ?? 0); index++) {
-		const wire = plan.wire!.nodes[index]!;
-		if ((wire.bindings?.length ?? 0) !== 0 || wire.type === 'list') requireNode(index, 'bound');
+	if (LYNX_BLOCK_RESIDENT_WIRE) {
+		for (let index = 0; index < (plan.wire?.nodes.length ?? 0); index++) {
+			const wire = plan.wire!.nodes[index]!;
+			if ((wire.bindings?.length ?? 0) !== 0 || wire.type === 'list') {
+				requireNode(index, 'bound');
+			}
+		}
 	}
 }
 
@@ -481,7 +486,7 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 	let journalFirstRefHost = 0;
 	let lastRefHost = 0;
 	// The Block producer reserves one listener id for every compiled event site,
-	// bound handler or not. Its v2 RUN therefore needs no event payload: both
+	// bound handler or not. Its v3 RUN therefore needs no event payload: both
 	// threads advance this cursor over the same resident plan and run count.
 	let journalFirstListener = 0;
 	let journalFirstTemplates = 1;
@@ -962,7 +967,10 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 		if (faulted || closing) return fallback;
 		if (journal !== null) listCallbackDuringFrame = true;
 		try {
-			return callback();
+			const result = callback();
+			// Outside a frame no commit follows to reject a ref two cells claim.
+			if (journal === null) workletStore?.settle();
+			return result;
 		} catch (error) {
 			// Reentrant callbacks still belong to the frame journal.
 			if (journal !== null) throw error;
@@ -2061,11 +2069,15 @@ export function createLynxCompiledProgramStore<Node extends LynxElementRef>(
 		},
 		prepareCommit() {
 			requireJournal();
+			workletStore?.settle();
 			if (LYNX_COMPILED_PROGRAM_NATIVE_LIST) prepareDirtyLists();
 		},
 		commit() {
 			requireHealthy();
 			if (journal === null) fail(StoreFailure.Commit);
+			// A ref may pass between hosts within a frame, but not stay on two;
+			// throwing before publication leaves the frame for `rollback()`.
+			workletStore?.settle();
 			if (LYNX_COMPILED_PROGRAM_NATIVE_LIST) {
 				prepareDirtyLists();
 				try {
