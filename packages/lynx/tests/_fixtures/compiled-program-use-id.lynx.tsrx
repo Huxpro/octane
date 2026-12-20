@@ -19,7 +19,9 @@ function UseIdBadge(props: {
 	const badgeId = useId();
 	props.observe(props.owner, badgeId);
 
-	<text id={badgeId} class="use-id-badge">{props.owner as string}</text>
+	<text id={badgeId} class="use-id-badge">
+		{props.owner as string}
+	</text>
 }
 
 function UseIdBoundaryBody(props: {
@@ -30,7 +32,9 @@ function UseIdBoundaryBody(props: {
 	props.observe('boundary-body', bodyId);
 	if (props.fail) throw new Error('discard boundary body');
 
-	<text id={bodyId} class="use-id-boundary-body">body</text>
+	<text id={bodyId} class="use-id-boundary-body">
+		body
+	</text>
 }
 
 function UseIdRow(props: {

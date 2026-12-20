@@ -14,8 +14,7 @@ import type { RowData } from './data.js';
 // Mount-create ladder: BENCH_AUTOROWS=N builds a variant whose table is
 // already populated at mount, so create cost is measurable without taps.
 declare const __BENCH_AUTOROWS__: number;
-const INITIAL_ROWS: RowData[] =
-	__BENCH_AUTOROWS__ > 0 ? buildDataSeeded(__BENCH_AUTOROWS__) : [];
+const INITIAL_ROWS: RowData[] = __BENCH_AUTOROWS__ > 0 ? buildDataSeeded(__BENCH_AUTOROWS__) : [];
 
 // Count Row bodies only in the deterministic profile build. Normal browser
 // and production builds fold this branch away with their existing define.
@@ -123,19 +122,18 @@ interface AckPipelineSnapshot {
 	readonly roundTrips: number;
 }
 
-type BenchmarkGlobal =
-	typeof globalThis & {
-		__LYNX_BENCH_FLUSH__?: () => Promise<void>;
-		__LYNX_BENCH_SNAPSHOT__?: () => BenchmarkSnapshot;
-		__LYNX_BENCH_ERROR__?: string;
-		__OCTANE_LYNX_PROF?: {
-			readonly blockRenderQueueMaxDepth?: number;
-			readonly blockRenderMerges?: number;
-			readonly blockRenderPrepares?: number;
-			readonly blockRenderPreparesWhileAck?: number;
-			readonly blockAckRoundTrips?: number;
-		};
+type BenchmarkGlobal = typeof globalThis & {
+	__LYNX_BENCH_FLUSH__?: () => Promise<void>;
+	__LYNX_BENCH_SNAPSHOT__?: () => BenchmarkSnapshot;
+	__LYNX_BENCH_ERROR__?: string;
+	__OCTANE_LYNX_PROF?: {
+		readonly blockRenderQueueMaxDepth?: number;
+		readonly blockRenderMerges?: number;
+		readonly blockRenderPrepares?: number;
+		readonly blockRenderPreparesWhileAck?: number;
+		readonly blockAckRoundTrips?: number;
 	};
+};
 
 function ackPipelineSnapshot(): AckPipelineSnapshot {
 	const profile = (globalThis as BenchmarkGlobal).__OCTANE_LYNX_PROF;
@@ -171,11 +169,11 @@ function measureNative(name: string, action: () => BenchmarkActionResult): Promi
 	} catch (error) {
 		return Promise.reject(error);
 	}
-	return Promise.resolve(result).then(
-		(stormEvidence) => flush().then(() => {
+	return Promise.resolve(result).then((stormEvidence) =>
+		flush().then(() => {
 			const commitAckMs = Date.now();
-			return nextNativeFrame().then(
-				(firstFrameMs) => nextNativeFrame().then((endMs) => {
+			return nextNativeFrame().then((firstFrameMs) =>
+				nextNativeFrame().then((endMs) => {
 					const postState = benchmark.__LYNX_BENCH_SNAPSHOT__?.();
 					if (postState === undefined) {
 						throw new Error('Octane Native benchmark has no post-state.');
@@ -208,8 +206,8 @@ function measureNative(name: string, action: () => BenchmarkActionResult): Promi
 								queueMaxDepthAfter: pipelineAfter.queueMaxDepth,
 								merges: pipelineAfter.merges - pipelineBefore.merges,
 								preparations: pipelineAfter.preparations - pipelineBefore.preparations,
-								preparationsWhileAck: pipelineAfter.preparationsWhileAck -
-									pipelineBefore.preparationsWhileAck,
+								preparationsWhileAck:
+									pipelineAfter.preparationsWhileAck - pipelineBefore.preparationsWhileAck,
 								roundTrips: pipelineAfter.roundTrips - pipelineBefore.roundTrips,
 							},
 							preState,
@@ -218,9 +216,10 @@ function measureNative(name: string, action: () => BenchmarkActionResult): Promi
 								? null
 								: {
 										stormEvidence,
-										firstFeedbackLatencyMs: stormEvidence.firstFeedbackMs === null
-											? null
-											: stormEvidence.firstFeedbackMs - startMs,
+										firstFeedbackLatencyMs:
+											stormEvidence.firstFeedbackMs === null
+												? null
+												: stormEvidence.firstFeedbackMs - startMs,
 									}),
 						}),
 					);
@@ -236,8 +235,7 @@ function measureNativeTap(name: string, action: () => BenchmarkActionResult): vo
 		return;
 	}
 	void measureNative(name, action).catch((error: unknown) => {
-		const message =
-			error instanceof Error ? error.stack ?? error.message : String(error);
+		const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
 		(globalThis as BenchmarkGlobal).__LYNX_BENCH_ERROR__ = message;
 		console.log('__NATIVE_BENCH_ERROR__', message);
 	});
@@ -257,11 +255,15 @@ function Row(props: RowProps) @{
 		<text
 			class="col-label"
 			bindtap={() => measureNativeTap('select', () => props.onSelect(props.row.id))}
-		>{props.row.label as string}</text>
+		>
+			{props.row.label as string}
+		</text>
 		<text
 			class="col-remove"
 			bindtap={() => measureNativeTap('remove', () => props.onRemove(props.row.id))}
-		>{'x'}</text>
+		>
+			{'x'}
+		</text>
 	</view>
 }
 
@@ -351,11 +353,8 @@ export function App() @{
 	};
 
 	const stormUpdate = useCallback(() => {
-		return runStorm(
-			STORM_UPDATE_TICKS,
-			(t) => setRows(
-				(prev) => prev.map((r, i) => (i % 10 === 0 ? { id: r.id, label: 'bench ' + t } : r)),
-			),
+		return runStorm(STORM_UPDATE_TICKS, (t) =>
+			setRows((prev) => prev.map((r, i) => (i % 10 === 0 ? { id: r.id, label: 'bench ' + t } : r))),
 		);
 	}, []);
 

@@ -49,9 +49,9 @@ function RemoteCounter({
 		data-count={String(count)}
 		main-thread:ref={counterRef}
 	>
-		<text id="remote-counter-value" class="remote-counter-value" main-thread:ref={textRef}>{String(
-			count,
-		)}</text>
+		<text id="remote-counter-value" class="remote-counter-value" main-thread:ref={textRef}>
+			{String(count)}
+		</text>
 	</view>
 }
 
@@ -72,7 +72,9 @@ export function App() @{
 		'main thread';
 		const counter = counterRef.current;
 		if (counter === null || counter === undefined) {
-			throw new Error('ISSUE197_OBSERVER_FAILURE cross-component counter ref missing at touchstart');
+			throw new Error(
+				'ISSUE197_OBSERVER_FAILURE cross-component counter ref missing at touchstart',
+			);
 		}
 		const before = counter.getComputedStyleProperty('background-color');
 		const inputPlatformTimestamp = event.timestamp;
@@ -87,8 +89,8 @@ export function App() @{
 				if (__BENCH_PROFILE__) {
 					lynx.performance.profileMark('Issue197::T2::cross-component::changed-vsync');
 				}
-				throw new Error(`ISSUE197_SAMPLE ${
-					JSON.stringify({
+				throw new Error(
+					`ISSUE197_SAMPLE ${JSON.stringify({
 						shape: 'cross-component',
 						topology: __BENCH_TOPOLOGY__,
 						load: __BENCH_LOAD__,
@@ -99,11 +101,13 @@ export function App() @{
 						changedVsyncClock: 'android-uptime-ms',
 						clock: 'lynx-event-epoch-ms-to-raf-uptime-ms-with-android-platform-calibration',
 						observer: 'mts-capture-touchstart-raf-predicate',
-					})
-				}`);
+					})}`,
+				);
 			}
 			if (changedFrameOrdinal >= 120) {
-				throw new Error('ISSUE197_OBSERVER_FAILURE cross-component predicate unchanged after 120 VSYNCs');
+				throw new Error(
+					'ISSUE197_OBSERVER_FAILURE cross-component predicate unchanged after 120 VSYNCs',
+				);
 			}
 			requestAnimationFrame(poll);
 		};
@@ -122,8 +126,12 @@ export function App() @{
 		const counter = counterRef.current;
 		const counterText = counterTextRef.current;
 		if (
-			counter === null || counter === undefined || counterText === null || counterText === undefined
-		) return;
+			counter === null ||
+			counter === undefined ||
+			counterText === null ||
+			counterText === undefined
+		)
+			return;
 		const next = mtsCount.current + 1;
 		mtsCount.current = next;
 		counter.setAttribute('data-count', String(next));

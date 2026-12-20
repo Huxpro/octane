@@ -66,8 +66,8 @@ export function App() @{
 				if (__BENCH_PROFILE__) {
 					lynx.performance.profileMark('Issue197::T2::local-toggle::changed-vsync');
 				}
-				throw new Error(`ISSUE197_SAMPLE ${
-					JSON.stringify({
+				throw new Error(
+					`ISSUE197_SAMPLE ${JSON.stringify({
 						shape: 'local-toggle',
 						topology: __BENCH_TOPOLOGY__,
 						load: __BENCH_LOAD__,
@@ -78,11 +78,13 @@ export function App() @{
 						changedVsyncClock: 'android-uptime-ms',
 						clock: 'lynx-event-epoch-ms-to-raf-uptime-ms-with-android-platform-calibration',
 						observer: 'mts-capture-touchstart-raf-predicate',
-					})
-				}`);
+					})}`,
+				);
 			}
 			if (changedFrameOrdinal >= 120) {
-				throw new Error('ISSUE197_OBSERVER_FAILURE local-toggle predicate unchanged after 120 VSYNCs');
+				throw new Error(
+					'ISSUE197_OBSERVER_FAILURE local-toggle predicate unchanged after 120 VSYNCs',
+				);
 			}
 			requestAnimationFrame(poll);
 		};

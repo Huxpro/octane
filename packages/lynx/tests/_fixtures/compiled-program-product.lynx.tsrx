@@ -40,7 +40,7 @@ function ProductRow(props: {
 		</view>
 		<view id={'row-' + row.id} class={['product-row', 'taps-' + taps]} bindtap={onTap}>
 			<image id={'image-' + row.id} src={row.image} mode="aspectFill" />
-			<text class="product-label">{row.label + ':' + taps as string}</text>
+			<text class="product-label">{(row.label + ':' + taps) as string}</text>
 		</view>
 	</view>
 }
@@ -68,7 +68,9 @@ function NativeListRow(props: {
 	};
 
 	<list-item item-key={row.id} reuse-identifier="compiled-product-row">
-		<text id={'native-row-' + row.id} bindtap={onTap}>{row.label + ':' + taps as string}</text>
+		<text id={'native-row-' + row.id} bindtap={onTap}>
+			{(row.label + ':' + taps) as string}
+		</text>
 	</list-item>
 }
 
