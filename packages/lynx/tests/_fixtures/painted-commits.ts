@@ -22,6 +22,7 @@
 import { createLynxHostContainer, prepareLynxHostBatch } from '../../src/core/host-driver.js';
 import type { LynxElementPAPI } from '../../src/core/papi.js';
 import type { LynxTransportCommitMessage } from '../../src/core/protocol.js';
+import type { LynxMainThreadWorkletRegistry } from '../../src/core/worklets.js';
 import {
 	createFakePAPI,
 	shape,
@@ -78,8 +79,10 @@ export interface EventJournalPAPI {
 }
 
 /** The shared fake host, plus an ordered record of what it was told about events. */
-export function journallingPAPI(): EventJournalPAPI {
-	const papi = createFakePAPI();
+export function journallingPAPI(
+	options: Parameters<typeof createFakePAPI>[0] = {},
+): EventJournalPAPI {
+	const papi = createFakePAPI(options);
 	const journal: string[][] = [];
 	const seen = new Map<FakeNode, number>();
 	const rank = (node: FakeNode): number => {
@@ -161,10 +164,26 @@ export interface Painted {
 	readonly events: string;
 }
 
+/**
+ * What the replay host can carry beyond plain elements: native `list` PAPI and
+ * a main-thread worklet registry. Both default off, matching a host that has
+ * neither.
+ */
+export interface PaintHostOptions {
+	readonly list?: boolean;
+	readonly worklets?: LynxMainThreadWorkletRegistry;
+}
+
 /** Replay every accepted commit through the real applier onto a fake host. */
-export function paint(commits: readonly LynxTransportCommitMessage[]): Painted {
-	const { papi, journal } = journallingPAPI();
-	const container = createLynxHostContainer(papi, { root: 1 });
+export function paint(
+	commits: readonly LynxTransportCommitMessage[],
+	host: PaintHostOptions = {},
+): Painted {
+	const { papi, journal } = journallingPAPI({ list: host.list });
+	const container = createLynxHostContainer(papi, {
+		root: 1,
+		...(host.worklets === undefined ? null : { worklets: host.worklets }),
+	});
 	const handles: unknown[] = [];
 	for (const commit of commits) {
 		const prepared = prepareLynxHostBatch(container, commit.batch);
