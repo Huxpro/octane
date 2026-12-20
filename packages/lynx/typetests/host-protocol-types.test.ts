@@ -2,8 +2,18 @@
  * Pins the boundary between the Block side's own host-protocol vocabulary
  * (`src/core/host-protocol-types.ts`) and the general path's
  * `octane/universal/native` types, which still meet in `core/transport.ts` and
- * `root.ts`. Each assertion is a structural claim that file's header makes;
- * if either side changes shape, this file stops typechecking.
+ * `root.ts`.
+ *
+ * What this catches: any member added, removed, made optional, or retyped on
+ * either side of a shared data shape (exact identity, not mutual
+ * assignability); the Block command union growing a command the general
+ * backend does not know, or stopping being a strict subset; and the batch
+ * parameter of each Block-side transport drifting from `LynxHostBatch`.
+ *
+ * What it cannot catch: a transport assigned across vocabularies as a whole.
+ * `prepareBatch` is a method, so TypeScript compares its parameters
+ * bivariantly and whole-transport assignability holds in both directions; the
+ * known `root.ts` hole is recorded below instead of asserted away.
  */
 import type {
 	UNIVERSAL_TRANSPORT_PROTOCOL_VERSION,
@@ -54,7 +64,12 @@ import type { LynxBackgroundTransport } from '../src/core/transport.js';
 import type { LynxBlockRootOptions } from '../src/core/block-root.js';
 
 type Assignable<From, To> = [From] extends [To] ? true : false;
-type Same<A, B> = [Assignable<A, B>, Assignable<B, A>] extends [true, true] ? true : false;
+/** Exact type identity: mutual assignability misses an added optional member. */
+type Same<A, B> =
+	(<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type BatchParameter<Transport extends { prepareBatch(...args: any[]): unknown }> = Parameters<
+	Transport['prepareBatch']
+>[1];
 function expectTrue<T extends true>(): T | void {}
 function expectFalse<T extends false>(): T | void {}
 
@@ -84,9 +99,19 @@ expectFalse<Assignable<UniversalHostCommand, LynxHostCommand>>();
 expectTrue<Assignable<LynxHostBatch, UniversalHostBatch>>();
 expectFalse<Assignable<UniversalHostBatch, LynxHostBatch>>();
 
-// Transports: the general transport (still owned by `core/transport.ts`)
-// satisfies the Block root's option, and the compact Block transport satisfies
-// the Lynx contract it declares.
+// Transports: pin the batch parameter itself, since whole-transport
+// assignability is bivariant and proves nothing about direction.
+expectTrue<Same<BatchParameter<LynxAsyncCommitTransport>, LynxHostBatch>>();
+expectTrue<Same<BatchParameter<LynxBlockRootOptions['transport']>, LynxHostBatch>>();
+expectTrue<Same<BatchParameter<LynxCompiledProgramBlockTransport>, LynxHostBatch>>();
+// The general transport (still owned by `core/transport.ts`) accepts every
+// Block batch, so Block root can hand it one without a conversion.
+expectTrue<Assignable<LynxHostBatch, BatchParameter<LynxBackgroundTransport>>>();
 expectTrue<Assignable<LynxBackgroundTransport, LynxBlockRootOptions['transport']>>();
-expectTrue<Assignable<LynxCompiledProgramBlockTransport, LynxAsyncCommitTransport<any>>>();
-expectTrue<Assignable<UniversalAsyncCommitTransport<unknown>, LynxAsyncCommitTransport<unknown>>>();
+
+// KNOWN HOLE: `root.ts` passes `LynxBackgroundTransport |
+// LynxCompiledProgramBlockTransport` to `createUniversalRoot({ transport })`.
+// It typechecks only through method-parameter bivariance; at run time the
+// compact Block transport is only ever paired with the Block core. Flip this to
+// `expectFalse` (or delete it) when the General arm of `root.ts` is removed.
+expectTrue<Assignable<LynxCompiledProgramBlockTransport, UniversalAsyncCommitTransport<any>>>();
