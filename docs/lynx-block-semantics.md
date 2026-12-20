@@ -62,7 +62,8 @@ must satisfy the runtime invariants below.
 | Compiler-proved portals | General Block application only | A direct `createPortal`, or a conditional whose outcomes are a portal and an explicit empty value, owns a retained Block range under an acknowledged same-root Lynx handle. Target changes emit `MOVE` for the existing hosts, preserving child state/ref identity; removal, rejection, and unmount release listeners, refs, effects, and target registration only after ACK. The compact delta product cannot encode renderer-owned parents, so the production selector keeps the Block core but chooses the general application. Block currently admits one active portal boundary per target; arrays remain whole-entry Universal compatibility, while multiple sibling boundaries that dynamically claim one target refuse explicitly instead of aliasing ownership. |
 | Nested keyed ranges | Block selected | Every outer key retains independent recursive range state; nested RUN/MOVE/CLEAR stays compiler-addressed, including `@empty`, visibility, rollback, and recursive resource cleanup. |
 | Multiple independently owned keyed ranges under one host | Block selected | Every range keeps its compiler `(owner, slot)` identity even when several slots resolve to the same native parent and static anchor. General and compact RUN/MOVE/CLEAR, rollback, first-screen paint, and Element Template child slots preserve authored order; an empty middle range does not hide the next live sibling anchor. |
-| A row whose root is non-host, has a root event, or is not compile-time host structure | Rejected by Block | The row program cannot currently name the parent-inserted root and its own root event independently. |
+| A row whose root is non-host or is not compile-time host structure | Rejected by Block | A row program must name one parent-inserted host root. |
+| Events on a program's root host (`<view bindtap={f}>` returned by a component, an `@if` arm, or an `@for` row), including `catch*` and `capture-*` forms | Block kernel proved; whole-entry Universal compatibility until the compiler emits root sites | The runtime addresses a root event site separately from the parent's insertion point (see [Root-host event addressing](#root-host-event-addressing)). Dual-core ladders cover dispatch, handler replacement, conditional handlers, unmount release, child-component state, `@if` arms, inline and component keyed rows through reorder/removal, the compact compiled-program wire, and dispatch after a main-painted first screen is adopted. The collector still records `program-root-event` because `deriveLynxProgramIR` (through `prepareUniversalTemplateProgram`) declines a node-0 event; the runtime-interpreted `universalValue` lowering declines it for the same reason. |
 | Unknown compiler/runtime proof version or graph mismatch | Whole-entry Universal compatibility | The selector fails closed and records structured reasons in the build asset. |
 
 ## Experimental whole-root Element Template backend
@@ -139,6 +140,42 @@ plan. Removing or replacing the identity disposes the active scope before the
 new identity is published. A non-tail structural range carries its
 compiler-selected static sibling through the program digest, first-screen plan,
 compact delta frame, and resident range store.
+
+## Root-host event addressing
+
+A program's root host is the node its parent inserts, and it can also carry
+its own event sites. The two never share an address:
+
+- **Insertion** names the block, not a site. The general wire inserts
+  `firstHost` under the parent's host before an anchor; the compact wire places
+  a `RUN` under the parent's `{instance, slot}`; keyed `MOVE` and `REMOVE` name
+  the block's instance range.
+- **Event sites** belong to the block. Site `s` of a block is listener
+  `firstListenerId + s` and paints on host `firstHost + events[s].node`. For a
+  root site `node` is `0`, so it paints on `firstHost`, the same host the parent
+  inserted, under the block's own listener id. The general wire emits an
+  `event` command for it, the emitted main-thread create function calls
+  `setEvent(nodes[offset], …)` with the token it is handed, and the compact
+  first-screen painter mints that token from `ids[event.node]`.
+
+Handler replacement rewrites the listener table entry for that id, a moved
+block keeps its listener run with its hosts, and releasing a block releases its
+whole listener run, root sites included. None of these steps reads whether a
+site's node is the root.
+
+The compiler program ABI therefore needs no new field. A root site is an
+ordinary entry in both event tables, with `node: 0`:
+
+```ts
+wire.events: [{ node: 0, type: 'bindtap', priority: 'discrete' }, ...]
+events: [{ node: 0, prop: 'bindtap', slot, type: 'bindtap', priority: 'discrete' }, ...]
+```
+
+Entries stay in pre-order by node, so root sites come first in authored
+binding order, and `wire.events[i]` and `events[i]` describe the same site.
+The two tables must keep the same length and order, which is what the main
+thread's listener parameters and the background's listener run are indexed by.
+A node may carry at most one site per Lynx event type.
 
 ## Sibling-range identity cost
 
