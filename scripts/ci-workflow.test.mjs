@@ -313,7 +313,7 @@ describe('CI workflow aggregation', () => {
 
 		assert.match(browser, /name: Smoke Lynx stage instruments/);
 		assert.match(browser, /node stages\/run\.mjs --smoke --rows 1000 --fcp-only/);
-		assert.match(browser, /node stages\/mts-profile\.mjs --rows 1000 --reps 3/);
+		assert.match(browser, /node stages\/mts-profile\.mjs --rows 1000 --reps 51 /);
 		assert.match(browser, /--max-unmatched-share 0\.4/);
 	});
 
