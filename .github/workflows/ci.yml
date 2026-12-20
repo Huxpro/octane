@@ -755,7 +755,13 @@ jobs:
         working-directory: benchmarks/lynx-table
         run: |
           node stages/run.mjs --smoke --rows 1000 --fcp-only --allow-busy-host --output-tag ci-stage
-          node stages/mts-profile.mjs --rows 1000 --reps 3 --cells octane-profile --allow-busy-host --label ci-mts --max-unmatched-share 0.4
+          # The ceiling is judged on the median unnamed share. One profiled first
+          # screen samples ~150 frames, so a single reading spreads ~4.6 points
+          # around a ~38% center: a median of 3 crossed 40% on about one run in
+          # four with no change at all. 51 readings (under a second each) put the
+          # median's own noise well inside the margin, so a refusal almost always
+          # means drift (residual flake estimated at 0.5-2% per run).
+          node stages/mts-profile.mjs --rows 1000 --reps 51 --cells octane-profile --allow-busy-host --label ci-mts --max-unmatched-share 0.4
 
   lint_checks:
     name: lint checks
