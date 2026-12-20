@@ -479,6 +479,23 @@ flowchart TD
 | template id | `moduleKey:index` + shape digest | 现在是 program address（`rspack-plugin-octane/src/program-addresses.js`） | C3 时对齐上游的形状 |
 | owner-kernel 的范围 | slice 1–7（hook → owner → scheduling → transition → root services → claims → transaction） | K2a + K2b 一次做到 hook 实现和 dispatcher | 顺序和上游的 slice 一致，只是 PR 切得粗一点 |
 
+### 7.1 参考：relaex 的单线程 Lynx 后端
+
+relaex（Huxpro/relaex#623、#625，ADR `docs/decisions/0177-octane-direct-backend.md`，
+`packages/octane-lynx-mt`，`main` `fce22ff4`）为「全在主线程」的模式重写过一条 Lynx 路径。
+S50590 的说明，和对本方案的影响：
+
+| relaex 怎么做 | 后来发现的问题 | 对本方案 |
+| --- | --- | --- |
+| lowering 切在 octane 的 universal 编译**输出之后**：`rsbuild/lower.mjs` 用 acorn 解析生成的 JS，把 `universalPlan('lynx', …)` 换成 create / update 程序（`lower.mjs:55`、`:175`）。octane 前端的 pass（TSRX、slot-hooks、hook deps、text 推断、row-memo 纯度证明）全部原样复用 | 读的是生成物不是稳定接口，升级 octane 要靠 differential test（`test/backends.test.mjs`）兜底 | 支持 C4 的切法：从共享分析出 IR，而不是解析生成物（解析生成物在本仓库也违反 `core-engineering.md` 的「不 reparse generated output」）。新旧两条路径跑同一串操作再比较，就是 C4 的 IR 对拍和 P0.1 |
+| import 白名单（`lower.mjs:20`）必须和 `src/renderer.ts` 的 exports 一致，有测试守着 | — | C3 / K3 照做：`@octanejs/lynx/renderer` 的 exports 和 compiler 的 Lynx 白名单由一个测试绑定 |
+| runtime 自己写（`src/runtime.ts` 约 900 行，`src/hooks.ts` 约 220 行），不用 universal-core 也不用 kernel；keyed list 是 prefix / suffix + LIS | Suspense 没有，`use(promise)` 运行时抛错（`hooks.ts:204`） | 说明 S3（私有 kernel）在功能集小的时候是便宜的；本方案要的 surface（transition、Suspense、Activity、render-phase update）大得多，仍推荐 S1 |
+| 动态区域全支持：跨模块组件、hole 里的任意 renderable（文本、数组、keyed 值、条件分支）、多根 fragment；fragment 用 `s` / `r` 两张 sibling 表，不用 anchor 节点 | — | R-a / R-b 的可行性证据；fragment 的 sibling 表可以借鉴，避免 anchor 节点的 PAPI 成本 |
+| 不支持的写法编译期报错（`lower.mjs:35` 的 `unsupported()`），信息里写怎么改用整个 app 的 `backend: 'universal'` | — | 和 §4 的做法一致；opt-out 要不要留见 §8 第 2 条 |
+| render 直接写 host、不能中途放弃 | 抛错留下写了一半的树：context 变化时 layout effect 读到旧内容；mount 途中抛错后那个位置一直坏着。补了 drain-before-effects、`tear()` / `discard()`、按树的顺序排 effect 才对齐 | Block 的 attempt / ACK / commit 分离本来就避开了这个问题；R-b 的动态区域必须保持「先收集再提交」，不能为了省事在 render 里直接发帧 |
+| class fields 在 es2019 下编成 `Object.defineProperty`，mount 慢了近一倍，改成对象字面量才解决 | — | R 线新加的 per-instance 记录用对象字面量，不用 class fields；值得在 P0.2 旁边加一个 lint 或 review 检查 |
+| 更新发现仍是重跑整个组件、逐 slot 比较；1,000 行表选中一行约 11.7 M 条指令（`bench/results/2026-12-20-octane-direct/select-by-rows/`） | — | 和 #421 §4 的 R5 结论一致，R5 的工作不因本方案改变 |
+
 ## 8. 要人定的
 
 1. **@Huxpro：「不依赖 universal-core」是否允许依赖一个从它抽出来、两边共享的
@@ -514,8 +531,8 @@ flowchart TD
   只能靠 P0.1 的双 backend 对拍，而 X2 之后连这个 oracle 也没了。X2 之前要把对拍结果固化成
   快照或语义断言。
 - **上游 catch-up 的时间。** C 线和 K2 都排在它后面；#419 估计 1–2 周，没有实测。
-- **我没有核实的：** relaex（S50590，ADR 0177）那条单线程 Lynx 编译路径是怎么切 lowering 的，
-  问了还没有回复；回复如果改变 C4 的切法，会更新本文。
+- **relaex 的经验（§7.1）没有改变 C4 的切法，反而支持它**；但 R-b 的工作量我是参照 relaex
+  的 runtime 估的，那是单线程、render 直接写 host 的模型，搬到双线程 + ACK 上不是等价的。
 
 ## 附录：核实方法
 
