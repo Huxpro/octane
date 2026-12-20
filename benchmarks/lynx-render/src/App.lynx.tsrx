@@ -204,7 +204,7 @@ export function ContextBenchApp(props: ContextBenchAppProps) @{
 	const onPlainRender = props.onPlainRender;
 	const onLayerRender = props.onLayerRender;
 	const onLeafRender = props.onLeafRender;
-	<ContextBenchTone.Provider value={tone}>
+	<ContextBenchTone value={tone}>
 		<view class="table">
 			@for (const row of props.rows; key row.id) {
 				<MemoContextBenchRow
@@ -217,5 +217,5 @@ export function ContextBenchApp(props: ContextBenchAppProps) @{
 				/>
 			}
 		</view>
-	</ContextBenchTone.Provider>
+	</ContextBenchTone>
 }

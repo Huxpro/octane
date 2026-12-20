@@ -9,13 +9,10 @@ interface BenchRow {
 	readonly label: string;
 }
 
-const ROWS: readonly BenchRow[] = Array.from(
-	{ length: __ISSUE288_ROWS__ },
-	(_, index) => ({
-		id: index + 1,
-		label: `Context row ${index + 1}`,
-	}),
-);
+const ROWS: readonly BenchRow[] = Array.from({ length: __ISSUE288_ROWS__ }, (_, index) => ({
+	id: index + 1,
+	label: `Context row ${index + 1}`,
+}));
 const Tone = createContext('light');
 
 interface PlainRowProps {
@@ -95,16 +92,14 @@ export function CpuApp() @{
 			<view id="issue288-toggle" class="issue288-toggle" bindtouchstart={toggleTone}>
 				<text class="issue288-toggle-label">Toggle deep context</text>
 			</view>
-			<text
-				class="issue288-meta"
-			>{`${__ISSUE288_ARM__} · ${__ISSUE288_ROWS__} rows · depth ${__ISSUE288_DEPTH__}`}</text>
+			<text class="issue288-meta">{`${__ISSUE288_ARM__} · ${__ISSUE288_ROWS__} rows · depth ${__ISSUE288_DEPTH__}`}</text>
 		</view>
-		<Tone.Provider value={tone}>
+		<Tone value={tone}>
 			<view class="context-table">
 				@for (const row of ROWS; key row.id) {
 					<MemoContextRow row={row} consumer={consumer} depth={depth} />
 				}
 			</view>
-		</Tone.Provider>
+		</Tone>
 	</view>
 }

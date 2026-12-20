@@ -49,7 +49,9 @@ test('drains a reentrant commit burst over the encoded transport wire', () => {
 test('mounts keyed rows as one compiled program run with one compact acknowledgement', async () => {
 	const result = await workload.runCreateRows(rows);
 	assert.deepEqual(result.diagnostics, []);
-	assert.equal(result.createdElements, rows * 9 + 8);
+	// new-lynx folds a <text> host's dynamic text into its `text` prop instead of
+	// creating a raw-text child, so each row and the shell create fewer elements.
+	assert.equal(result.createdElements, rows * 7 + 6);
 	assert.equal(result.eventTokens, rows * 2);
 	assert.equal(result.transport.programCommands, rows);
 	assert.equal(result.transport.programRuns, 1);

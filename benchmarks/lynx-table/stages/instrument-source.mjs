@@ -137,20 +137,28 @@ export function instrumentLynxStageSources(repositoryRoot) {
 
 			return replaceOnce(
 				next,
-				`	prepare(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt {
+				`	prepare(
+		component: UniversalComponent<any>,
+		props: any,
+		slice = false,
+	): UniversalPreparedAttempt | UniversalPausedRender {
 `,
-				`	prepare(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt {
+				`	prepare(
+		component: UniversalComponent<any>,
+		props: any,
+		slice = false,
+	): UniversalPreparedAttempt | UniversalPausedRender {
 		const __benchGlobals = globalThis as any;
 		if (
 			__benchGlobals.__BENCH_REPLAY_ACTIVE__ !== true ||
 			__benchGlobals.__BENCH_PREPARE_DEPTH__ === true
 		)
-			return this.__benchPrepare(component, props);
+			return this.__benchPrepare(component, props, slice);
 		__benchGlobals.__BENCH_BG_PREPARES__ = (__benchGlobals.__BENCH_BG_PREPARES__ ?? 0) + 1;
 		__benchGlobals.__BENCH_PREPARE_DEPTH__ = true;
 		const __benchStarted = performance.now();
 		try {
-			return this.__benchPrepare(component, props);
+			return this.__benchPrepare(component, props, slice);
 		} finally {
 			__benchGlobals.__BENCH_PREPARE_DEPTH__ = false;
 			__benchGlobals.__BENCH_BG_PREPARE_MS__ =
@@ -158,7 +166,11 @@ export function instrumentLynxStageSources(repositoryRoot) {
 		}
 	}
 
-	__benchPrepare(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt {
+	__benchPrepare(
+		component: UniversalComponent<any>,
+		props: any,
+		slice = false,
+	): UniversalPreparedAttempt | UniversalPausedRender {
 `,
 				file,
 			);

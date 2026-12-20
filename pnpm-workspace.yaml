@@ -129,6 +129,13 @@ overrides:
   '@solid-primitives/event-listener>solid-js': '1.9.14'
   '@solid-primitives/keyboard>solid-js': '1.9.14'
   '@solid-primitives/resize-observer>solid-js': '1.9.14'
+  # @octanejs/rspeedy-plugin accepts only the exact audited Lynx Stack lanes in
+  # src/toolchain-lanes.js. Rspeedy's caret ranges would otherwise float these
+  # webpack plugins past the minimum lane on a fresh resolution.
+  '@lynx-js/cache-events-webpack-plugin': 0.2.1
+  '@lynx-js/chunk-loading-webpack-plugin': 0.4.2
+  '@lynx-js/debug-metadata-rsbuild-plugin': 0.2.3
+  '@rsdoctor/rspack-plugin': 1.6.4
 
 # Rspeedy exposes Rsbuild/Rspack-backed plugin state but does not declare
 # @rspack/core itself. Make the audited Lynx instance explicit so a newer
