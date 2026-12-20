@@ -28,11 +28,6 @@ import {
 } from './transport-codec.js';
 import { createLynxDeltaShadow, type LynxPreparedDeltaShadow } from './delta-shadow.js';
 import {
-	decodeLynxTransportValue,
-	encodeLynxTransportValue,
-	type LynxStructuredValue,
-} from './transport-codec.js';
-import {
 	applyLynxHostAttachments,
 	hasLynxCompactHandleSegment,
 	invalidateLynxClientContainer,
@@ -544,6 +539,7 @@ export function createLynxBackgroundTransport(
 	let postFirstTreeLazyPublicInstances = false;
 	let deferredFirstTreeCapabilities: LynxMainThreadCapabilities | undefined;
 	let readinessSignal: ReturnType<typeof setTimeout> | null = null;
+	let readinessRequested = false;
 	let disposeDeferred: Deferred<void> | null = null;
 	let disposeIdentity: UniversalTransportIdentity | null = null;
 	let disposeAttempts = 0;
@@ -605,10 +601,6 @@ export function createLynxBackgroundTransport(
 			);
 		}
 	};
-	const reportEncodingDiagnostic = (error: Error): void => {
-		report(error);
-	};
-
 	const reportEncodingDiagnostic = (error: Error): void => {
 		report(error);
 	};
@@ -995,10 +987,26 @@ export function createLynxBackgroundTransport(
 		if (closedError !== null || readyReceived || readyDeferred.settled) {
 			return;
 		}
+		const retry = readinessRequested;
+		readinessRequested = true;
 		try {
 			dispatch(readinessRequest);
 		} catch (error) {
-			closeInternal(report(error, 'Octane Lynx failed to signal main readiness.'), false);
+			const development =
+				typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__;
+			closeInternal(
+				report(
+					error,
+					retry
+						? development
+							? 'Octane Lynx failed to retry main readiness.'
+							: 'Octane Lynx OL217'
+						: development
+							? 'Octane Lynx failed to request main readiness.'
+							: 'Octane Lynx OL249',
+				),
+				false,
+			);
 			return;
 		}
 		if (closedError === null && !readyReceived && !readyDeferred.settled) {
@@ -1171,20 +1179,8 @@ export function createLynxBackgroundTransport(
 			if (readyReceived || readyDeferred.settled) return;
 			// Request 0 is only an availability hint. Re-send this transport's
 			// correlation ID so main can order queued page data before the reply.
-			readinessRetrySent = true;
-			try {
-				dispatch(readinessRequest);
-			} catch (error) {
-				closeInternal(
-					report(
-						error,
-						typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__
-							? 'Octane Lynx failed to retry main readiness.'
-							: 'Octane Lynx OL217',
-					),
-					false,
-				);
-			}
+			stopReadinessSignal();
+			startReadinessSignal();
 			return;
 		}
 		if (message.request !== readyRequest) {
@@ -2004,20 +2000,8 @@ export function createLynxBackgroundTransport(
 	}
 	if (pageDestroyedBeforeReady) {
 		handlePageDestroy();
-	} else if (closedError === null && !readyReceived && !readinessRetrySent) {
-		try {
-			dispatch(readinessRequest);
-		} catch (error) {
-			closeInternal(
-				report(
-					error,
-					typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__
-						? 'Octane Lynx failed to request main readiness.'
-						: 'Octane Lynx OL249',
-				),
-				false,
-			);
-		}
+	} else {
+		startReadinessSignal();
 	}
 
 	const transport: LynxBackgroundTransport = {

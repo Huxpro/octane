@@ -13,7 +13,7 @@ import * as lynxConfig from '../src/config.js';
 type UniversalRendererConfig = {
 	readonly module: string;
 	readonly threadFunctionsModule?: string;
-	readonly target: 'universal';
+	readonly target: 'universal' | 'lynx';
 	readonly capabilities?: readonly string[];
 };
 
@@ -141,7 +141,7 @@ const LYNX_RENDERERS = [
 	...new Set(
 		Object.values(lynxConfig as Record<string, unknown>).filter(
 			(value): value is UniversalRendererConfig =>
-				(value as { target?: unknown } | null)?.target === 'universal',
+				['universal', 'lynx'].includes((value as { target?: unknown } | null)?.target as string),
 		),
 	),
 ];
@@ -308,7 +308,7 @@ describe('Lynx compiled output links against its renderer runtime', () => {
 
 		for (const value of ['A', 'B']) {
 			expect(main.commands).toContainEqual(
-				expect.objectContaining({ op: 'create', type: '#text', props: { value } }),
+				expect.objectContaining({ op: 'create', type: 'text', props: { text: value } }),
 			);
 		}
 		expect(main).toEqual(background);
@@ -320,7 +320,7 @@ describe('Lynx compiled output links against its renderer runtime', () => {
 
 		for (const value of ['A', 'B']) {
 			expect(main.commands).toContainEqual(
-				expect.objectContaining({ op: 'create', type: '#text', props: { value } }),
+				expect.objectContaining({ op: 'create', type: 'text', props: { text: value } }),
 			);
 		}
 		expect(
@@ -332,7 +332,7 @@ describe('Lynx compiled output links against its renderer runtime', () => {
 	it('bundles and renders a setup-bearing child block on the main thread', async () => {
 		const batch = await renderMainThread('setupBlock', { label: 'hello' });
 		expect(batch.commands).toContainEqual(
-			expect.objectContaining({ op: 'create', type: '#text', props: { value: 'hello' } }),
+			expect.objectContaining({ op: 'create', type: 'text', props: { text: 'hello' } }),
 		);
 		expect(batch).toEqual(await renderBackground('setupBlock', { label: 'hello' }));
 	});
@@ -341,7 +341,7 @@ describe('Lynx compiled output links against its renderer runtime', () => {
 		const props = { label: 'row', start: 3, onTap() {} };
 		const main = await renderMainThread('statefulBlock', props);
 		expect(main.commands).toContainEqual(
-			expect.objectContaining({ op: 'create', type: '#text', props: { value: 'row:3' } }),
+			expect.objectContaining({ op: 'create', type: 'text', props: { text: 'row:3' } }),
 		);
 		expect(main.commands).toContainEqual(expect.objectContaining({ op: 'event', type: 'bindtap' }));
 		expect(main).toEqual(await renderBackground('statefulBlock', props));

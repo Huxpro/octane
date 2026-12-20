@@ -53,11 +53,8 @@ export interface BlockLinkedStateProps {
 
 function BlockLinkedStateRow(props: { readonly row: BlockLinkedStateRowValue }) @{
 	const row = props.row;
-	const [value, setValue, getValue] = useLinkedState(
-		row.source,
-		(source, previous) => previous === undefined
-			? 'initial:' + source
-			: 'linked:' + source + ':' + previous.value,
+	const [value, setValue, getValue] = useLinkedState(row.source, (source, previous) =>
+		previous === undefined ? 'initial:' + source : 'linked:' + source + ':' + previous.value,
 	);
 	<view class="linked-row">
 		<text bindtap={() => setValue(getValue() + '!')}>{value as string}</text>
@@ -92,11 +89,11 @@ export function BlockScopedRow(props: {
 	const log = props.log;
 	props.observe('row:' + row.id);
 	props.observeId?.(row.id, hookId);
-	const onTap = useCallback(() => setTone((value) => (value === 'quiet' ? 'loud' : 'quiet')), [
-		tone,
-	]);
-	const status =
-		tone === 'loud' ? label.toUpperCase() : label.toLowerCase();
+	const onTap = useCallback(
+		() => setTone((value) => (value === 'quiet' ? 'loud' : 'quiet')),
+		[tone],
+	);
+	const status = tone === 'loud' ? label.toUpperCase() : label.toLowerCase();
 	useEffect(() => {
 		log('effect:' + label + ':' + tone);
 		return () => log('cleanup:' + label + ':' + tone);
@@ -104,7 +101,9 @@ export function BlockScopedRow(props: {
 
 	<view class={['row', tone]}>
 		<text class="col-id">{String(row.id)}</text>
-		<text class="col-label" bindtap={onTap}>{label + '-' + tone}</text>
+		<text class="col-label" bindtap={onTap}>
+			{label + '-' + tone}
+		</text>
 		<text class="col-status">{status + ':' + tone}</text>
 	</view>
 }
@@ -199,7 +198,7 @@ const BlockContextRow = memo(
 );
 
 export function BlockContextFixture(props: BlockContextProps) @{
-	<BlockTheme.Provider value={props.theme}>
+	<BlockTheme value={props.theme}>
 		<view class="page">
 			<text class="title">context</text>
 			<view class="rows">
@@ -208,7 +207,7 @@ export function BlockContextFixture(props: BlockContextProps) @{
 				}
 			</view>
 		</view>
-	</BlockTheme.Provider>
+	</BlockTheme>
 }
 
 export interface BlockConditionalProps {
@@ -232,7 +231,9 @@ function BlockConditionalRow(props: {
 
 	<view class={['branch-row', tone]}>
 		<text class="col-id">{label}</text>
-		<text class="col-label" bindtap={onTap}>{label + ':' + tone}</text>
+		<text class="col-label" bindtap={onTap}>
+			{label + ':' + tone}
+		</text>
 	</view>
 }
 
@@ -261,10 +262,8 @@ function BlockRenderLeaf(props: {
 	readonly render: (row: BlockScopedRowValue, tone: string, onTap: () => void) => OctaneNode;
 }) {
 	const [tone, setTone] = useState('quiet');
-	return props.render(
-		props.row,
-		tone,
-		() => setTone((value) => (value === 'quiet' ? 'loud' : 'quiet')),
+	return props.render(props.row, tone, () =>
+		setTone((value) => (value === 'quiet' ? 'loud' : 'quiet')),
 	);
 }
 
@@ -280,12 +279,14 @@ export function BlockCompositionFixture(props: BlockCompositionProps) @{
 				<BlockChildrenFrame>
 					<BlockRenderLeaf
 						row={row}
-						render={(value, tone, onTap) => <view class="row">
-							<text class="col-id">{String(value.id)}</text>
-							<text class="col-label" bindtap={onTap}>
-								{props.prefix + ':' + value.label + ':' + tone}
-							</text>
-						</view>}
+						render={(value, tone, onTap) => (
+							<view class="row">
+								<text class="col-id">{String(value.id)}</text>
+								<text class="col-label" bindtap={onTap}>
+									{props.prefix + ':' + value.label + ':' + tone}
+								</text>
+							</view>
+						)}
 					/>
 				</BlockChildrenFrame>
 			}
@@ -347,17 +348,12 @@ export interface BlockReplayProps {
 // holes. `props.label` is read only when this body runs.
 export function BlockReplayFixture(props: BlockReplayProps) @{
 	const [count, setCount] = useState(0);
-	const parity =
-		count % 2 === 0 ? 'even' : 'odd';
-	const tally =
-		count === 0
-			? 'none'
-			: count === 1
-				? 'once'
-				: 'twice';
+	const parity = count % 2 === 0 ? 'even' : 'odd';
+	const tally = count === 0 ? 'none' : count === 1 ? 'once' : 'twice';
 	<view class={['replay', parity]}>
-		<text class="replay-count" bindtap={() => setCount(count + 1)}>{tally + ':' +
-			parity as string}</text>
+		<text class="replay-count" bindtap={() => setCount(count + 1)}>
+			{(tally + ':' + parity) as string}
+		</text>
 		<text class="replay-label">{props.label as string}</text>
 	</view>
 }
@@ -368,7 +364,9 @@ export function BlockStateBranchesFixture() @{
 		<text
 			class="state-branches-mode"
 			bindtap={() => setMode(mode === 'then' ? 'case' : mode === 'case' ? 'default' : 'then')}
-		>{mode as string}</text>
+		>
+			{mode as string}
+		</text>
 		<view class="state-if">
 			@if (mode === 'then') {
 				<text>if:then</text>

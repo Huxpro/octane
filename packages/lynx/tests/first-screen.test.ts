@@ -14,6 +14,7 @@ import {
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createLynxRoot, type LynxRoot } from '../src/index.js';
 import { root as firstScreenRoot } from '../src/first-screen.js';
+import { installLynxMainThread } from '../src/main-thread.js';
 import * as firstScreenRenderer from '../src/main-renderer.js';
 import {
 	defineUniversalComponent as defineFirstScreenComponent,
@@ -39,6 +40,12 @@ import {
 	type LynxContextProxy,
 } from '../src/core/protocol.js';
 import { unwire, wire } from './_fixtures/lynx-wire.js';
+import {
+	backgroundContext,
+	installEnvironment,
+	mainContext,
+	uninstallEnvironment,
+} from './_fixtures/lynx-first-screen-env.js';
 
 interface SceneProps {
 	readonly id: string;

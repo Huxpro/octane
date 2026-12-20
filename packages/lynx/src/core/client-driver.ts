@@ -15,7 +15,7 @@ import type {
 	UniversalTemplateHostPlacement,
 	UniversalTransportIdentity,
 } from 'octane/universal/native';
-import { universalHostTemplates } from 'octane/universal/native';
+import { encodedUniversalHostTemplates } from 'octane/universal/native';
 import {
 	LYNX_TRANSPORT_PROTOCOL_VERSION,
 	LYNX_TRANSPORT_RENDERER,
@@ -2076,7 +2076,7 @@ export function createLynxClientDriver(
 	const negotiatedState = container === undefined ? null : containerState(container);
 	const driver: UniversalHostDriver<LynxClientContainer, LynxPublicHandle> = {
 		id: LYNX_TRANSPORT_RENDERER,
-		templates: universalHostTemplates,
+		templates: encodedUniversalHostTemplates,
 		capabilities: Object.freeze({
 			text: 'host' as const,
 			visibility: true,
@@ -2108,7 +2108,7 @@ export function createLynxClientDriver(
 			},
 			publicInstanceAnnouncements: LYNX_PUBLIC_INSTANCE_ANNOUNCEMENTS,
 		}),
-		templates: LYNX_TEMPLATE_HOSTS,
+		templateHosts: LYNX_TEMPLATE_HOSTS,
 		portals: Object.freeze({
 			prepareTarget({
 				container,

@@ -18,7 +18,7 @@ export {
 
 /** Graph-proved backend marker consumed only by Octane's universal compiler. */
 export const compactFlatKeyed = true as const;
-export const signature = 'lynx-main-thread-program/35+flat-keyed/1';
+export const signature = 'lynx-main-thread-program/36+flat-keyed/1';
 
 export function emitLynxMainThreadProgram(
 	program: UniversalHostTemplateProgram,

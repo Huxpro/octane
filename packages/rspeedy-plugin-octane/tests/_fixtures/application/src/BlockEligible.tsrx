@@ -75,10 +75,19 @@ const BlockEligibleRow = memo(function BlockEligibleRow(props: {
 	};
 	<view id={'row-' + item.id + '-' + hookId} class={rowClass}>
 		<image id={'image-' + item.id} src={item.image} mode="aspectFill" />
-		<text bindtap={onTap}>{linkedLabel + ':' + getLinkedLabel() + ':' + actionLabel + ':' +
-			(actionPending ? 'pending' : 'idle') +
-			':' +
-			optimisticTaps as string}</text>
+		<text bindtap={onTap}>
+			{
+				(linkedLabel +
+					':' +
+					getLinkedLabel() +
+					':' +
+					actionLabel +
+					':' +
+					(actionPending ? 'pending' : 'idle') +
+					':' +
+					optimisticTaps) as string
+			}
+		</text>
 	</view>
 });
 
@@ -90,10 +99,7 @@ function BlockRenderFrame(props: { readonly render: () => OctaneNode }): Univers
 	return props.render() as UniversalRenderable;
 }
 
-function BlockSelection(props: {
-	readonly key?: unknown;
-	readonly label: string;
-}) @{
+function BlockSelection(props: { readonly key?: unknown; readonly label: string }) @{
 	<view class="selection">
 		<text>{'Active: ' + props.label}</text>
 	</view>
@@ -111,7 +117,7 @@ function BlockShell(props: {
 				<BlockEligibleRow item={item} onSelect={props.onSelect} />
 			} @empty {
 				<view class="empty">
-					<text>{'No rows: ' + props.selected as string}</text>
+					<text>{('No rows: ' + props.selected) as string}</text>
 				</view>
 			}
 			<text class="rows-tail">Rows ready</text>
@@ -126,7 +132,7 @@ function BlockShell(props: {
 						<text class="nested-tag-empty">No tags</text>
 					}
 					@for (const tag of item.tags; key tag) {
-						<text class="nested-tag-mirror">{'Mirror ' + tag as string}</text>
+						<text class="nested-tag-mirror">{('Mirror ' + tag) as string}</text>
 					} @empty {
 						<text class="nested-tag-mirror-empty">No mirror tags</text>
 					}
@@ -163,11 +169,11 @@ function BlockShell(props: {
 			}
 		</view>
 		<view class="render-prop">
-			<text>{'Rendered: ' + props.selected as string}</text>
+			<text>{('Rendered: ' + props.selected) as string}</text>
 		</view>
-		{props.selected === 'none'
-			? null
-			: <BlockSelection key={props.selected} label={props.selected} />}
+		{props.selected === 'none' ? null : (
+			<BlockSelection key={props.selected} label={props.selected} />
+		)}
 		<view class="activity-shell">
 			<Activity mode={props.selected === 'none' ? 'hidden' : 'visible'}>
 				<view class="retained-activity">
@@ -178,7 +184,7 @@ function BlockShell(props: {
 		<view class="boundary-shell">
 			@try {
 				<view class="boundary-ready">
-					<text>{'Ready: ' + props.selected as string}</text>
+					<text>{('Ready: ' + props.selected) as string}</text>
 				</view>
 			} @pending {
 				<view class="boundary-pending">
@@ -193,16 +199,13 @@ function BlockShell(props: {
 	</view>
 }
 
-export function BlockEligible(props: {
-	items: readonly BlockEligibleItem[];
-	theme: string;
-}) @{
+export function BlockEligible(props: { items: readonly BlockEligibleItem[]; theme: string }) @{
 	const [selected, setSelected] = useBlockSelection('none');
-	<BlockTheme.Provider value={props.theme}>
+	<BlockTheme value={props.theme}>
 		<BlockFrame>
 			<BlockRenderFrame
 				render={() => <BlockShell items={props.items} selected={selected} onSelect={setSelected} />}
 			/>
 		</BlockFrame>
-	</BlockTheme.Provider>
+	</BlockTheme>
 }

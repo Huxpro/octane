@@ -4848,6 +4848,9 @@ describe('@octanejs/lynx transported protocol', () => {
 					undefined,
 					true,
 					undefined,
+					undefined,
+					false,
+					undefined,
 					[],
 				),
 			);

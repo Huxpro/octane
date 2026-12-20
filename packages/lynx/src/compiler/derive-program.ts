@@ -115,7 +115,7 @@ function buildTimeLoweringDriver(): ReturnType<typeof createLynxClientDriver> {
 	const props = driver.props!;
 	return {
 		...driver,
-		templates: COMPILED_TEMPLATE_HOSTS,
+		templateHosts: COMPILED_TEMPLATE_HOSTS,
 		props: Object.freeze({
 			encode(context: UniversalHostPropCodecContext<LynxClientContainer>) {
 				if (context.name.startsWith('main-thread:')) {

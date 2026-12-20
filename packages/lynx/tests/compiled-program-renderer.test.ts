@@ -549,7 +549,7 @@ describe('@octanejs/lynx compact compiled-program renderer', () => {
 			events: [],
 		};
 
-		expect(driver.templates!.defer('list', workletRow)).toBe(true);
-		expect(driver.templates!.defer('view', workletRow)).toBe(false);
+		expect(driver.templateHosts!.defer('list', workletRow)).toBe(true);
+		expect(driver.templateHosts!.defer('view', workletRow)).toBe(false);
 	});
 });

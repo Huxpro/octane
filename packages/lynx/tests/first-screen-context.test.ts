@@ -121,9 +121,9 @@ describe('Lynx first-screen context adoption', () => {
 		backgroundRoot = createLynxRoot();
 		await backgroundRoot.render(Background, props);
 		expect(
-			inbound.find((message) => message.type === 'main-ready' && 'firstTree' in message),
+			inbound.find((message) => message.type === 'main-ready' && 'firstTreePainted' in message),
 		).toMatchObject({
-			firstTree: { root: 1, version: 1 },
+			firstTreePainted: 1,
 			capabilities: { templateProgram: 1, templateRuns: 1 },
 		});
 		expect(dom.window.document.querySelector('#context-a')).toBe(firstA);
