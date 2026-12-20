@@ -63,6 +63,12 @@ const UNIVERSAL_RENDERER_REGION = Symbol.for('octane.universal.renderer-region')
 const RENDERER_REGION_OWNER = Symbol.for('octane.renderer-region.owner');
 const LAZY_COMPONENT = Symbol.for('octane.lazy');
 const UNIVERSAL_COMPONENT_REVISION = Symbol('octane.universal.component-revision');
+/**
+ * The component a default-compare \`memo\` wrapper renders. A native core whose
+ * own reconciler already skips a hook-free component on shallow-equal props may
+ * render that component directly; a custom comparator never carries this mark.
+ */
+const UNIVERSAL_MEMO_INNER = Symbol.for('octane.universal.memo-inner');
 
 const NO_CHILDREN = Symbol('octane.universal.no-children');
 const NO_KEY = Symbol('octane.universal.no-key');
@@ -338,6 +344,14 @@ export interface UniversalProgramPlan {
 	readonly ranges: readonly UniversalProgramRange[];
 	/** Resident host-node indexes that carry authored background refs. */
 	readonly refs?: readonly number[];
+	/**
+	 * Compact scalar encoders for resident values, in `values` order.
+	 *
+	 * A graph-proved native backend may emit this instead of `wire`: `c` is a
+	 * class value, `i` an id, `t` a text-host `text` prop, and `v` the ordinary
+	 * scalar route. Source-safe backends keep the complete descriptor below.
+	 */
+	readonly wireValueKinds?: string;
 	/**
 	 * Whole-root Lynx Element Template identity emitted only by an explicitly
 	 * selected SDK Template Definition backend.
@@ -8247,6 +8261,9 @@ export function memo<P>(
 	Object.defineProperty(wrapper, UNIVERSAL_COMPONENT_REVISION, {
 		get: () => universalComponentRevision(component),
 	});
+	if (compare === undefined && metadata !== UNIVERSAL_LAZY_METADATA) {
+		Object.defineProperty(wrapper, UNIVERSAL_MEMO_INNER, { value: component });
+	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		__profileComponentSource(wrapper, component);
 	}
