@@ -533,6 +533,25 @@ AssertionError: expected false to be true // Object.is equality
 
 所以候选本身是绿的，和 live base 合并后也是绿的；但 #413 上记录的那次 27 项 CI 是在旧 base 上跑的。
 
+### 5.3 CI 里的 MTS profile gate 在 `new-lynx` 上也会挂
+
+本报告的 PR（#421）只加了两个 Markdown 文件，base 是 `c2889216`。它的第一次 CI 在
+「Smoke Lynx stage instruments」失败：
+
+```text
+[mts] octane-profile @1000: 14.8 ms named over 130 samples, + 0.0 ms adoption, first tree adopt after 0 ms
+[mts] octane-profile @1000: 10.7 ms named over 114 samples, + 0.0 ms adoption, first tree adopt after 0 ms
+[mts] octane-profile @1000: 11.3 ms named over 112 samples, + 0.0 ms adoption, first tree adopt after 0 ms
+Error: main-thread profile left 40.2% unmatched, above the 40.0% ceiling.
+```
+
+`test (24)` 和 `CI provenance` 两个汇总 job 随之失败，其余 23 项通过。这和 #413 正文记的那次
+（42.7%）是同一个 gate：`--max-unmatched-share 0.4`（`.github/workflows/ci.yml:758`），判定在
+`benchmarks/lynx-table/stages/mts-profile-coverage.mjs:49-52`，每次只取 3 个 rep 的中位数。
+它在不含候选任何改动的 `new-lynx` 上就会越线，所以落地这批 PR 时它挂了不能说明候选有 regression，
+通过了也不能说明没有。建议在开始按 §6 落地之前先把这个 gate 的余量或 rep 数调掉，否则 18 个 PR
+每个都要赌一次。
+
 ## 6. 落地顺序
 
 ### 6.1 现状
