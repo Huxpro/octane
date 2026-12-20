@@ -5398,7 +5398,7 @@ function materializeStableComponentList(
 			// boundary retry restarts from the complete list.
 			attempt.retainedCount++;
 			const output: BlueprintNode[] = [];
-			for (const { key: rowKey, row } of rows) {
+			for (const { row } of rows) {
 				const record = row.owner;
 				const component = record.component!;
 				const rowOwner = adoptChildOwner(owner, record);
@@ -6924,7 +6924,6 @@ function prepareCollapsedTemplateProgram(
 			staticProps = output === null ? EMPTY_STATIC_HOST_PROPS : Object.freeze(output);
 		}
 		const bindings: UniversalHostTemplateProgramBinding[] = [];
-		let eventful = false;
 		const types = new Set<string>();
 		for (const [name, slot] of node.bindings ?? []) {
 			const definition = root.classifyEvent(name);
@@ -6935,7 +6934,6 @@ function prepareCollapsedTemplateProgram(
 				const priority = definition.priority ?? 'default';
 				wireEvents.push(Object.freeze({ node: index, type: definition.type, priority }));
 				events.push({ node: index, prop: name, slot, type: definition.type, priority });
-				eventful = true;
 				continue;
 			}
 			const valueIndex = values.length;
@@ -8715,20 +8713,6 @@ function universalTransitionBatchForRecordUpdate(
 	};
 	if (scopeRoot.hookScopeStandIn === true && scopeRoot.hookScopeTransitions !== true) return null;
 	return universalTransitionBatchForUpdate();
-}
-
-function scheduleUniversalOwnerMicrotask(record: UniversalOwnerRecord, callback: () => void): void {
-	const scopeRoot = record.root as {
-		hookScopeStandIn?: boolean;
-		hookScopeTransitions?: boolean;
-	};
-	if (scopeRoot.hookScopeStandIn !== true || scopeRoot.hookScopeTransitions === true) {
-		record.root.__scheduleMicrotask(callback);
-		return;
-	}
-	const scheduler = readGlobalMicrotaskScheduler();
-	if (scheduler !== undefined) scheduler.call(globalThis, callback);
-	else void Promise.resolve().then(callback);
 }
 
 function stageUniversalTransitionUpdate(
@@ -11826,11 +11810,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private acceptedBatchVersion = 0;
 	treeFeatures = 0;
 	handlers = new Map<number, CommittedEvent>();
-	private eventDefinitions: Map<string, UniversalEventDefinition | null> | null = null;
-	private staticHostProps: WeakMap<
-		UniversalHostPlan,
-		Readonly<Record<string, unknown>> | null
-	> | null = null;
 	templatePrograms: WeakMap<
 		CompiledCollapsedTemplateProgram,
 		PreparedCollapsedTemplateProgram | null
@@ -11874,7 +11853,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private hostAttachments: UniversalHostAttachmentState | null = null;
 	collapsedTemplates: Set<LogicalRecord> | null = null;
 	readonly templates: UniversalHostTemplateSupport | null;
-	private codecResourceHandle: ((id: string | number) => UniversalResourceHandle) | null = null;
 	/**
 	 * The driver's `updates.same`, resolved once. Null when the driver claims no
 	 * prop names, which is what keeps the diff sites free of a per-prop call for

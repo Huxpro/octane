@@ -59,7 +59,7 @@ export const compiled = analyzeCompiledModule('export function A() {}', '/A.js')
 
 // A configuration normalized once keeps working as compiler input.
 export const normalized = normalizeRendererConfig(options.renderers);
-export const target: 'dom' | 'universal' | 'valdi' = resolveRendererForFile(
+export const target: 'dom' | 'lynx' | 'universal' | 'valdi' = resolveRendererForFile(
 	normalized,
 	'/src/App.tsrx',
 ).target;
