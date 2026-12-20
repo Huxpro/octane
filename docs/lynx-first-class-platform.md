@@ -1,6 +1,7 @@
 # Lynx 作为一等平台：去掉对 universal-core 的依赖
 
-状态：**方案，待 review**（2026-12-20）。还没有开始实现，也没有对外发东西。
+状态：**方案；§8 的决定按 manager（S50594）定的工作假设执行，Huxpro 可以推翻**（2026-12-20）。
+还没有开始实现，也没有对外发东西。
 
 目标（Huxpro，2026-12-20）：new-lynx 路线完全不依赖 `universal-core`，Lynx 平台和
 DOM 平台一样是一等公民。
@@ -43,7 +44,7 @@ PR。所有 `file:line` 都指 `new-lynx` 的 `c2889216`（含 #418，不含 #41
    改成编译期报错（`useInsertionEffect`、`useFormStatus` / `requestFormReset`、真正 opaque
    的 runtime 访问）；有一类已经是编译期报错、不变（`ViewTransition`、`Suspense` /
    `ErrorBoundary` 组件、`createElement`、`Children`）。**改成报错的那几项是用户可观察的
-   行为变化，要 Huxpro 定**（§8）。
+   行为变化**，manager 已按工作假设定了，Huxpro 可以推翻（§8）。
 6. **迁移（§5）：** 6 条线、约 30 个 PR。「能和上游 catch-up 并行」严格定义为**只碰 fork
    独有的文件**（`block-*`、`compiled-program-*`、`program-coverage.js`、新文件）。第一批：P0.2、
    P0.3、K1a（Block 侧的类型词汇）、P0.1 的 corpus 和 harness、R-a / R-b 的 runtime 部分。
@@ -348,7 +349,7 @@ catch-up merge 之后做（上游的 universal-core 和 owner-kernel 都动过�
 | 跨模块组件 | `<Row />`，`Row` 来自另一个 `.tsrx` | collector 记 `component` / keyed row 记 `external-component`（`compile-universal.js:2614-2623`、`:2481-2496`），整个 entry 回 Universal | **支持**。ES import binding 本身不可重新赋值，compiler 只需要知道它是组件；运行时检查 Lynx 组件的 brand，不是 Lynx 编译出来的组件给明确的错误 | R-a |
 | 动态组件 | `<props.C />`、重新赋值的组件变量 | `component` / `dynamic-component`，回 Universal | **支持**，作为动态组件区域：identity 变了就 remount | R-a |
 | fragment | `<>…</>` | `fragment`（`:2594-2596`），回 Universal | **支持**。静态位置的 fragment 在编译期展平；作为值出现时归入 renderable hole | R-b |
-| renderable hole | `{items}`、`{cond && <A/>}`、数组、primitive 和元素之间切换 | `renderable-hole`（`:2714-2733`），回 Universal | **支持**编译期能分类的形状：`text-or-range`、`element-or-empty`、keyed element 数组（§5.2 R-b）。**unkeyed 数组和混合形状改成编译期报错**，见 §8 | R-b |
+| renderable hole | `{items}`、`{cond && <A/>}`、数组、primitive 和元素之间切换 | `renderable-hole`（`:2714-2733`），回 Universal | **支持**编译期能分类的形状：`text-or-range`、`element-or-empty`、keyed element 数组（§5.2 R-b）。unkeyed 数组和混合形状**暂按支持设计**，是否改成编译期报错等 #427 的数据（§8 ⑤） | R-b |
 | 组件根 host 上的事件 | `return <view bindtap={f}>…</view>` | `program-root-event`（`:2658-2685`），回 Universal | **支持**：根自己的事件 site 和 parent 插入点分开编址 | R-d |
 | 未知名字的 spread | `<view {...p} />` | 模板拒绝（`lynxTemplateEligible` `:5608`）→ `partial-program-coverage`，回 Universal | **支持**，compact wire 加 `SPREAD` op（上游 plan §4.3） | R-c |
 | 宿主元素上的 `key` | `<view key={k}>` | 模板拒绝（`:5614`） | 静态 `key` 编译期去掉；动态 `key` 编译成单子区域，变了就 remount | R-b |
@@ -356,10 +357,10 @@ catch-up merge 之后做（上游的 universal-core 和 owner-kernel 都动过�
 | 静态非空 `ref` | `ref="x"` | 模板拒绝（`:5611`） | **编译期报错**（Octane 没有 string ref） | C4 |
 | `lazy` | `const P = lazy(() => import('./P'))` | `unsupported-runtime-use`，回 Universal | **支持**：lazy chunk 在求值时注册自己的模板，上游 plan §4.2 的 `DEFINE` | R-g |
 | matrix 外、kernel 已实现的 hook | `useId`、`useOptimistic`、`useActionState`、`useImperativeHandle`、`useEffectEvent`、`useLinkedState`、`useDebugValue` | `unsupported-runtime-use`，回 Universal | **支持**：K2 之后 hook 本来就是 kernel 的那份，逐个补 Block 上的可观察测试再放行 | R-f |
-| `useInsertionEffect` | CSS-in-JS 库 | Universal 能跑；Block 运行时 `refuse()`（`block-component.ts:822`、`:1115`） | **编译期报错**（推荐），见 §8 | C4 |
-| `useFormStatus`、`requestFormReset` | 表单 action | Universal 能 import（Lynx 没有 `<form>`，语义上是空转） | **编译期报错**（推荐），见 §8 | C4 |
+| `useInsertionEffect` | CSS-in-JS 库 | Universal 能跑；Block 运行时 `refuse()`（`block-component.ts:822`、`:1115`） | **编译期报错**（§8 ④） | C4 |
+| `useFormStatus`、`requestFormReset` | 表单 action | Universal 能 import（Lynx 没有 `<form>`，语义上是空转） | **编译期报错**（§8 ④） | C4 |
 | namespace import | `import * as O from 'octane'; O.useState()` | `opaque-runtime-access`，回 Universal | **支持**静态成员访问（编译期解析成具名 import） | R-h |
-| 真正 opaque 的 runtime 访问 | `export * from 'octane'`、`import('octane')`、把 namespace 当值传走 | `opaque-runtime-access`，回 Universal | **编译期报错**，见 §8 | C4 |
+| 真正 opaque 的 runtime 访问 | `export * from 'octane'`、`import('octane')`、把 namespace 当值传走 | `opaque-runtime-access`，回 Universal | **编译期报错**（§8 ④） | C4 |
 | portal | `{createPortal(<view/>, t)}` | Block core，但 application 回 `general`（`program-coverage.js:1360-1371`） | **支持**，compact wire 能编址 renderer-owned parent | R-e |
 | `main-thread:*` 属性 | `main-thread:bindtap={fn}` | Block core，application 回 `general`（#399） | **支持**，compact wire 加 `WORKLET` lane；compact runtime 里已有代码（`compiled-program-worklets.ts:21-33`），只是选择器到不了 | R-e |
 | 显式 root | `import { createLynxRoot } from '@octanejs/lynx'` | application 回 `general`（`program-coverage.js:492-497`） | **支持**：compiled-program application 提供显式 root API | R-e |
@@ -446,8 +447,18 @@ hole 分类成有限的几种 site kind：
 - keyed element 数组：`{items.map(x => <Row key={x.id} />)}`，复用 keyed range 和 LIS。
 
 JSX 当值用的时候，每个字面量编译成一个匿名的 template-component；运行时只接受带 Lynx brand 的值，
-不解释 plan。unkeyed 数组、混合形状先报编译错误（加进 §4 和 §8 第 4 条的清单）。first screen 和
-adoption 写进 R-b 的验收。这样 R-b 不会把 Universal 的通用 reconciler 搬回 Lynx。
+不解释 plan。first screen 和 adoption 写进 R-b 的验收。
+
+unkeyed 数组和混合形状（§8 ⑤，未定）：在 #427 的回退 warning 有数据之前，R-b **按支持设计**，
+不先做成报错。做法是再加两个 site kind，仍然在编译期分类、运行时只认带 brand 的值：
+
+- unkeyed element 数组：按 index 对齐（React 对无 key 数组的语义），长度变化走尾部 RUN / REMOVE，
+  不跑 LIS；
+- 混合形状：一个多态 region，值的种类（text / element / 数组 / 空）变了就整体 remount 这个
+  region，种类不变时落回上面对应的 site kind。
+
+如果数据显示这两类很少，Huxpro / manager 可以决定改成编译期报错，删掉这两个 site kind 即可，
+不影响其余三种。这样 R-b 不会把 Universal 的通用 reconciler 搬回 Lynx。
 
 **D：dev 和 prod 同一套 core**
 
@@ -541,7 +552,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | Lynx runtime 的位置 | 新写 `packages/lynx/src/compiled/` | Block core 原地演进 | 文件可以在 X2 之后改名进 `compiled/`，不影响接口 |
 | 发码器的位置 | 全在 `compile-lynx.js` | IR 在 `compile-lynx.js`，发码器留在 `packages/lynx/src/compiler/`，经 backend 注入 | 上游如果要求 compiler 自包含，再把发码器搬进 compiler；ABI 是 data-only 的，搬家不改接口 |
-| Universal opt-out | 默认切换后留一个 minor release 的 `backend: 'universal'` | X1 之后没有 opt-out | 要 Huxpro 定是否给一个过渡期（§8 第 2 条） |
+| Universal opt-out | 默认切换后留一个 minor release 的 `backend: 'universal'` | X1 之后没有 opt-out | 工作假设：不留（§8 ②），Huxpro 可以推翻 |
 | signals 和 Strong | Phase 5 的必需项 | 不在本目标里 | K2b 时在 kernel 留 read-collection 的口子（上游 plan §5.1），不实现 |
 | 表示的选择（A / B / C） | Phase 2 实测决定 | 已经是 C（resident compact program） | 不重新选；上游如果实测出不同结论，按 R9 的成本工作再看 |
 | template id | `moduleKey:index` + shape digest | 现在是 program address（`rspack-plugin-octane/src/program-addresses.js`） | C3 时对齐上游的形状 |
@@ -559,44 +570,45 @@ S50590 的说明，和对本方案的影响：
 | import 白名单（`lower.mjs:20`）必须和 `src/renderer.ts` 的 exports 一致，有测试守着 | — | C3 / K3 照做：`@octanejs/lynx/renderer` 的 exports 和 compiler 的 Lynx 白名单由一个测试绑定 |
 | runtime 自己写（`src/runtime.ts` 约 900 行，`src/hooks.ts` 约 220 行），不用 universal-core 也不用 kernel；keyed list 是 prefix / suffix + LIS | Suspense 没有，`use(promise)` 运行时抛错（`hooks.ts:204`） | 说明 S3（私有 kernel）在功能集小的时候是便宜的；本方案要的 surface（transition、Suspense、Activity、render-phase update）大得多，仍推荐 S1 |
 | 动态区域全支持：跨模块组件、hole 里的任意 renderable（文本、数组、keyed 值、条件分支）、多根 fragment；fragment 用 `s` / `r` 两张 sibling 表，不用 anchor 节点 | — | R-a / R-b 的可行性证据；fragment 的 sibling 表可以借鉴，避免 anchor 节点的 PAPI 成本 |
-| 不支持的写法编译期报错（`lower.mjs:35` 的 `unsupported()`），信息里写怎么改用整个 app 的 `backend: 'universal'` | — | 和 §4 的做法一致；opt-out 要不要留见 §8 第 2 条 |
+| 不支持的写法编译期报错（`lower.mjs:35` 的 `unsupported()`），信息里写怎么改用整个 app 的 `backend: 'universal'` | — | 和 §4 的做法一致；工作假设是不留 opt-out（§8 ②） |
 | render 直接写 host、不能中途放弃 | 抛错留下写了一半的树：context 变化时 layout effect 读到旧内容；mount 途中抛错后那个位置一直坏着。补了 drain-before-effects、`tear()` / `discard()`、按树的顺序排 effect 才对齐 | Block 的 attempt / ACK / commit 分离本来就避开了这个问题；R-b 的动态区域必须保持「先收集再提交」，不能为了省事在 render 里直接发帧 |
 | class fields 在 es2019 下编成 `Object.defineProperty`，mount 慢了近一倍，改成对象字面量才解决 | — | R 线新加的 per-instance 记录用对象字面量，不用 class fields；值得在 P0.2 旁边加一个 lint 或 review 检查 |
 | 更新发现仍是重跑整个组件、逐 slot 比较；1,000 行表选中一行约 11.7 M 条指令（`bench/results/2026-12-20-octane-direct/select-by-rows/`） | — | 和 #421 §4 的 R5 结论一致，R5 的工作不因本方案改变 |
 
-## 8. 要人定的
+## 8. 决定（manager 的工作假设）
 
-1. **@Huxpro：「不依赖 universal-core」是否允许依赖一个从它抽出来、两边共享的
-   `owner-kernel`？** 推荐允许（S1，65%）：这是上游的决定 3，而且避免第三份 hook 语义。
-   如果你的意思是 Lynx 要像 DOM 那样自己一份，那就是 S3，K2 换成「复制进 `packages/lynx`」，
-   上游 merge 时 hook 修复要手工搬。
-2. **@Huxpro：过渡期要不要一个显式的 Universal opt-out？** X1 之前回退一直在（静默的，
-   P0.3 之后有 warning）；X1 之后，§4 里「支持」那一类如果还有没做完的，用户只能改代码。
-   推荐：X1 只在 R 线全部合完之后合，**不**留 opt-out（new-lynx 不发 npm，没有外部用户要迁移）。
-   另一个选择是照上游留一个 minor 的 opt-out。不管选哪个，选项名现在就对齐上游的 `backend`（`'compiled' | 'universal'`），替换 fork 的 `core: 'block' | 'universal'`。
-3. **@Huxpro：X2 / X3（删 Universal 路径）的门槛是正确性，还是也要性能？** R11 的报告
-   现在是 NO-GO（依据是和 ReactLynx 比）。推荐门槛是：正确性（双 backend 对拍全绿、P0.2 清零）
-   + 在 Block 今天就 eligible 的应用上不比现在慢；和 ReactLynx 的比较继续是 R11 的目标，
-   不挡退场。因为退场删的是更慢的那条路。
-4. **@Huxpro：§4 里改成编译期报错的写法**（用户可观察的行为变化）：
-   - `useInsertionEffect`：今天 Universal 能跑，Block 运行时拒绝；推荐编译期报错。另一个选择是
-     在 frame 发出前、ACK 前跑，但 attempt 可能被丢弃，语义和 React 的「mutation 之前」不一样。
-   - `useFormStatus`、`requestFormReset`：Lynx 没有 `<form>`；推荐编译期报错。
-   - `bindtap="字符串"`、`ref="字符串"`：今天在 Universal 下静默无效；推荐编译期报错。
-   - `export * from 'octane'`、`import('octane')`、把 namespace 当值传走：推荐编译期报错，
-     静态的 `O.useState()` 支持。
-   - 跨 renderer 区域：今天 Block 运行时拒绝、Universal 能跑；推荐编译期报错。
-   - hole 里的 unkeyed 数组（`{items.map(x => <Row />)}` 不写 key）和混合形状（同一个 hole 有时
-     是字符串、有时是元素数组）：今天在 Universal 下能跑；推荐编译期报错，要求写 key 或拆成
-     `@if` / `@for`。这一条影响面最大，建议先看 P0.3 的 warning 数据再定。
+Huxpro 要求少找他汇报、由 manager 安排。下面是 **manager（S50594）2026-12-20 按 Huxpro 的目标定的
+工作假设**，各条线照此执行；**Huxpro 可以推翻任何一条**，推翻时按括号里的「另一个选择」改。
+
+1. **可以依赖共享的 `owner-kernel`，按 S1 做。**「不依赖 universal-core」读作：Lynx 的 bundle 和
+   编译路径里没有 `universal-core` / Universal plan；从 universal-core 抽出来、和上游共用的平台
+   无关 kernel 不算。（另一个选择：S3，K2b 换成「复制进 `packages/lynx`」，上游 merge 时 hook
+   修复要手工搬。）
+2. **过渡期不留 Universal opt-out。** X1 只在 R 线全部合完之后合。选项名现在就对齐上游的
+   `backend`（`'compiled' | 'universal'`），替换 fork 的 `core: 'block' | 'universal'`；X1 之后只剩
+   `'compiled'`。（另一个选择：照上游留一个 minor 的 `backend: 'universal'`。）
+3. **删 Universal 路径（X2 / X3）的门槛：** 正确性（双 backend 对拍全绿、P0.2 清零）+ 在 Block
+   今天就 eligible 的应用上不比现在慢。R11 和 ReactLynx 比的 NO-GO **不挡**退场，那仍是 R11 的
+   目标。（另一个选择：退场也要求 R11 GO。）
+4. **改成编译期报错，每一类报错都带迁移提示，并进 changeset**（C4 加诊断，X1 生效）：
+   - `useInsertionEffect`：今天 Universal 能跑，Block 运行时拒绝。迁移提示：改用
+     `useLayoutEffect`。
+   - `useFormStatus`、`requestFormReset`：Lynx 没有 `<form>`。迁移提示：用自己的 pending state。
+   - `bindtap="字符串"`、`ref="字符串"`：今天在 Universal 下静默无效。迁移提示：传函数 / ref 对象。
+   - `export * from 'octane'`、`import('octane')`、把 namespace 当值传走（静态的 `O.useState()`
+     支持，R-h）。迁移提示：改成具名 import。
+   - 跨 renderer 区域：今天 Block 运行时拒绝、Universal 能跑。迁移提示：把另一个 renderer 放进
+     独立的 root。
+5. **hole 里的 unkeyed 数组和混合形状：未定。** 等 S50615 的回退 warning（#427）有真实数据再定。
+   在那之前 R-b 按「支持」设计（§5.2 R-b 的两个附加 site kind），不先做成报错。
 
 ## 9. 我不放心的
 
 - **K2b 的量。** 修正后的 spike（§3.5）说明它要切 attempt + owner，`CURRENT_ATTEMPT` 出现 68
   次，量没有测。如果 catch-up 之后实测超过 2 周，考虑 S3 作为过渡。
-- **R-b 收窄之后仍然是新东西。** 编译期分类的 site kind 避免了通用 reconciler，但 unkeyed 数组和
-  混合形状会变成编译错误，真实代码里有多少要靠 P0.3 的 warning 数据才知道。first screen 和
-  adoption 要能处理这几种 site kind。
+- **R-b 收窄之后仍然是新东西。** 编译期分类的 site kind 避免了通用 reconciler。unkeyed 数组和
+  混合形状暂按支持设计（§8 ⑤），多态 region 的 remount 语义和 first screen / adoption 要一起验；
+  这两类在真实代码里有多少，要看 #427 的数据。
 - **IR 对拍（C4）只能覆盖 derive 路径今天成功的写法。** 新支持的写法（R 线）没有旧 IR 可以对，
   只能靠 P0.1 的双 backend 对拍，而它的 corpus 今天还不存在（§1.5）。X2 之前由 D3 把对拍结果
   固化成快照或语义断言。
