@@ -18,9 +18,12 @@
    eligibility 证明；模板里没有 `main-thread:*` 属性和 portal。其中 eligibility 不接受
    **跨模块 import 的组件**：把行组件挪到另一个 `.tsrx` 文件，production 默认构建就整体回到
    Universal core + `general` application。这一条我用真实 Rspeedy 构建验证过（§2.2）。
-2. **dev / watch / HMR 构建永远走 Universal。** 里程碑 1 和 R4 的验收写的是「正常开发与生产构建
-   均能执行」，现在只有 production 做到。后果不只是性能：dirty replay 只在 production 存在，
-   #397、#398、#404 这一类「replay 漏了重算」的 bug 在开发时不可能出现。
+2. **默认的 dev / watch / HMR 构建走 Universal。** 里程碑 1 和 R4 的验收写的是「正常开发与生产
+   构建均能执行」，现在默认只有 production 做到。dev 下显式写 `core: 'block'` 会得到 Block core 和
+   带 `compiler-program-ir` 的 background renderer（`plugin.js:189-190`，`program-coverage.js:1486`
+   的显式分支不看 production），再加 `hmr: false` 才会编出 dirty replay
+   （`compile-universal.js:4029-4037` 只在 hmr / profile 时拒绝）；application 仍是 `general`。
+   所以默认配置下，#397、#398、#404 这一类「replay 漏了重算」的 bug 在开发时碰不到。
 3. **回退是静默的。** 自动选择落到 Universal 时不打印任何东西，原因只写在 main-thread asset 的
    `info` 里。#372 要求的「诊断 + 整 root 的显式兼容选择」只对 `experimentalElementTemplate`
    做了（#405）。
@@ -28,9 +31,11 @@
    每次 `setState` 都重跑一次 `App` 函数体；但行不重跑（select 只重跑 2 行，update10th 只重跑
    100 行）。反过来，issue 没提到的两类写法代价大得多：inline host 行、以及行 prop 里有一次调用或
    成员读取时，任何一次无关的标量更新都会对全部 N 行重新求值（§4）。
-5. **「最终 BTS 图没有 Universal」目前不成立，也没有测试守着。** production Block 构建的 chunk 里
-   仍然留着 `core/transport.ts`、`core/delta-shadow.ts`、`core/protocol.ts`、`core/run-program.ts`
-   和 `octane/src/universal-core.ts`。它们的代码靠 tree-shaking 和 DCE 去掉多少，没有任何断言
+5. **「最终 BTS 图没有 Universal」在模块级不成立；去掉多少代码没测，也没有测试守着。** production
+   Block 构建的 chunk 里仍然有 `core/transport.ts`、`core/delta-shadow.ts`、`core/protocol.ts`、
+   `core/run-program.ts` 这几个模块（经 `root.ts` 的死分支可达），以及 `octane/src/universal-core.ts`
+   （后者按 R2 的设计必然在：`block-component.ts` 从它取 `createUniversalHookScope`）。这是模块
+   identifier 列表，不是 tree-shaking / DCE 之后剩下的代码；剩下多少我没测，也没有断言
    （§3 R10）。`host-driver.ts`、`main-renderer.ts`、`client-driver.ts` 确实不在。
 6. **仓库里的 R11 报告已经过时。** `docs/reports/lynx-issue383-final-qualification/README.md`
    还写着「candidate creation is materially slower and becomes DNF at 10k」，而 #372/#383 评论里
@@ -58,7 +63,7 @@
 
 ### 1.3 我不放心的地方
 
-- **dev 和 prod 跑的是两套 core、两套更新发现。** 这是目前最大的工程风险，比任何单项性能缺口都大。
+- **默认的 dev 和 prod 跑的是两套 core、两套更新发现。** 这是目前最大的工程风险，比任何单项性能缺口都大。
 - **replay 这类优化的正确性靠人工审出来。** 这批 fix PR 里有三个（#397、#398、#404）是同一类
   stale capture。继续放宽 replay 证明之前，应该先有「replay ≡ 完整重跑」的机械对拍（§4.4 的 PR 1）。
 - **Block 路径的端到端测试没有用产品的模块集合。** `compiled-program-product-application.test.ts`
@@ -598,11 +603,11 @@ Element Template 回收和这批修复。
   2. #401 从 draft 改成 ready。
   3. base PR 落完后，#395 的分支要 merge 一次 `new-lynx` 并按 #413 的记录解 5 个文件。
   4. 上面的模拟按 squash 合并做；squash 之后 stacked PR 只能用 rebase `--onto` 改 base（#398、
-     #412 各手解 1 处）。**已定的做法是 merge commit，不 squash**（Huxpro 在 S50594 定的）：#395 用
+     #412 各手解 1 处）。**已定的做法是 merge commit，不 squash**（已定，Huxpro）：#395 用
      merge commit 落地后，stacked PR 的历史里已经有 #395，直接把 base 改到 `new-lynx` 即可，不需要
      rebase 或 force-push，每个修复保留自己的 commit。改完 base 之后它们才第一次跑完整 CI，每个都
      等绿再合。
-  5. 落地前先修 §5.3 的 MTS profile gate：加 rep 数，不放宽 0.4 的阈值（S50594 定的）。
+  5. 落地前先修 §5.3 的 MTS profile gate：加 rep 数，不放宽 0.4 的阈值（已定）。
 - **两个不影响落地、但建议开 follow-up 的点**：
   - #399 让带 `main-thread:*` 的应用不进 compiled-program（正确性修复），compact runtime 里已有的
     worklet / `main-thread:ref` 代码因此从 production 选择器不可达，docblock 也没更新
