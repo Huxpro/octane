@@ -1,7 +1,8 @@
 # new-lynx 与 upstream 对齐方案
 
-状态：**提案，等 @Huxpro 拍板**（2026-12-20）。本文只做分析和试合并，没有往
-upstream 发任何东西，也没有合并任何 PR。
+状态：**已定方案 A**（2026-12-20，Huxpro 选定；catch-up 由另一个会话执行）。
+同时定的方向：new-lynx 路线完全不依赖 `universal-core`，Lynx 和 DOM 一样是一等平
+台（§5.2）。本文只做分析和试合并，没有往 upstream 发任何东西，也没有合并任何 PR。
 
 - fork：`Huxpro/octane`，`new-lynx` = `c2889216f`（2026-09-30），候选
   `integration/optimal-lynx-candidate` = `4e67fa04a`（PR #413 的 head）。
@@ -259,7 +260,11 @@ upstream plan 对 fork 的判断（§2.4、§10 决定 1）：
    2. compiler glue 5 个文件，让 compiler 能加载，此时 DOM 的测试应该恢复；
    3. `universal-core.ts`：以 upstream 的版本为底，hook cell 用 upstream 的
       `owner-kernel/hooks.ts`，fork 的其它 kernel slice 搬到 `owner-kernel/`
-      下，Lynx 专用的 program / template capability 重新加回去；
+      下。fork 加在 `universal-core.ts` 里的 Lynx 专用 program / template
+      capability 不再加回 core：按 §5.2 的方向，catch-up 时把它们挪进
+      `packages/lynx`（或 `owner-kernel/` 里真正 host-neutral 的部分）。如果
+      为了让现有 Lynx 路径先跑通而临时加回，要在 PR 里列清单，并明确由 R1/R2
+      移出；
    4. `compile-universal.js`；
    5. `packages/lynx` 的 transport 和 main-thread；
    6. rspack / rspeedy plugin、benchmarks、CI。
@@ -269,10 +274,29 @@ upstream plan 对 fork 的判断（§2.4、§10 决定 1）：
    比。
 5. 之后每 1–2 周 merge 一次 upstream，R1/R2 的新代码按 §4.3 的「怎么收」落位。
 
+### 5.2 已定的方向：Lynx 不依赖 `universal-core`
+
+Huxpro 定的方向是 new-lynx 路线完全不依赖 `universal-core`，Lynx 和 DOM 一样是
+一等平台。它和 upstream plan（§3.2–§3.4、§6）一致：upstream 也要让 Lynx 的
+compiled 产物图里没有 universal 的执行路径，只共享 owner kernel。对本方案的影
+响：
+
+- §3.3 的 825 个 type error 里，真正的那约 490 个来自 fork 在 core 里加的
+  Lynx 专用 export（`UniversalProgramPlan` 等）。这些按方向应搬出 core，而不是
+  在每次 merge 时重新合进 `universal-core.ts`。搬得越早，定期 merge 越便宜。
+- 共享的只有 host-neutral 的 owner kernel（hook、scheduler、attempt、commit
+  phase），放 `packages/octane/src/owner-kernel/`，和 upstream 同名同位置。
+- R1（#373）、R2（#374）验收时加一条：Lynx 两侧产物的 import 图不经过
+  `universal-core` / `octane/universal/native`（upstream plan §6 的
+  bundle-reachability 检查可以直接用）。
+- 现有从 universal plan 派生的 Lynx 路径（`derive-program.ts`、whole-entry
+  fallback）在 R1–R4 跑通前还要能用，所以 catch-up 期间可能仍要依赖 core；这
+  是过渡状态，要有清单和退出的 owner。
+
 ## 6. 要人定的
 
-- @Huxpro：选 A / B / C 里的哪个。
-- @Huxpro：fork 长期是要回 upstream 还是独立。这决定 R1 的新接口要不要迁就
-  upstream 的命名和位置。
+- ~~@Huxpro：选 A / B / C 里的哪个。~~ 已定 A（2026-12-20）。
+- @Huxpro：fork 长期是要回 upstream 还是独立。选了 A 之后，R1 的新接口默认按
+  upstream 的命名和位置来（§4.3）；如果长期独立，这条可以放松。
 - @Huxpro：要不要和 upstream 就 #1055 通个气（评论、issue 或 PR 都是对外动
   作，本文没有做）。upstream 的 plan 已经公开引用了 fork 的 #372。
