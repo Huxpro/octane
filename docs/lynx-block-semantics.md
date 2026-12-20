@@ -114,33 +114,6 @@ or an iOS claim. The immutable inputs, result hashes, rejected-candidate
 findings, and scope are recorded in
 [`android-element-template-evidence.json`](../packages/lynx/audit/android-element-template-evidence.json).
 
-## Context boundary cost
-
-A compiler-recognized `.Provider` is a semantic boundary, not a generic
-component feature. Each evaluated Provider copies the current context map once
-to add or replace its value; all consumers below it read that map, so there is
-no map allocation per consumer. The compact main-thread renderer materializes
-one range boundary around the Provider's children for stable ownership, but it
-creates no Universal host or owner records and executes no interpreted
-Universal plan. The Block background carries the same context map alongside the
-rendered resident program and into retained keyed row scopes. The paired
-production build asserts that this shape still selects the compact
-compiled-program product.
-
-## Component-hole cost
-
-A proven nullable component expression allocates one `universalIf` descriptor per
-parent render so the structural kind survives even when the initial value is
-empty. The Block owner retains one range record, one template record per observed
-branch/component/key identity, and at most one live component hook scope at the
-site. A stable identity performs one branch selection, an identity lookup, and a
-shallow props comparison before reusing the resident template and state; it does
-not allocate Universal host records or execute an interpreted Universal host
-plan. Removing or replacing the identity disposes the active scope before the
-new identity is published. A non-tail structural range carries its
-compiler-selected static sibling through the program digest, first-screen plan,
-compact delta frame, and resident range store.
-
 ## Root-host event addressing
 
 A program's root host is the node its parent inserts, and it can also carry
@@ -176,6 +149,33 @@ binding order, and `wire.events[i]` and `events[i]` describe the same site.
 The two tables must keep the same length and order, which is what the main
 thread's listener parameters and the background's listener run are indexed by.
 A node may carry at most one site per Lynx event type.
+
+## Context boundary cost
+
+A compiler-recognized `.Provider` is a semantic boundary, not a generic
+component feature. Each evaluated Provider copies the current context map once
+to add or replace its value; all consumers below it read that map, so there is
+no map allocation per consumer. The compact main-thread renderer materializes
+one range boundary around the Provider's children for stable ownership, but it
+creates no Universal host or owner records and executes no interpreted
+Universal plan. The Block background carries the same context map alongside the
+rendered resident program and into retained keyed row scopes. The paired
+production build asserts that this shape still selects the compact
+compiled-program product.
+
+## Component-hole cost
+
+A proven nullable component expression allocates one `universalIf` descriptor per
+parent render so the structural kind survives even when the initial value is
+empty. The Block owner retains one range record, one template record per observed
+branch/component/key identity, and at most one live component hook scope at the
+site. A stable identity performs one branch selection, an identity lookup, and a
+shallow props comparison before reusing the resident template and state; it does
+not allocate Universal host records or execute an interpreted Universal host
+plan. Removing or replacing the identity disposes the active scope before the
+new identity is published. A non-tail structural range carries its
+compiler-selected static sibling through the program digest, first-screen plan,
+compact delta frame, and resident range store.
 
 ## Sibling-range identity cost
 
