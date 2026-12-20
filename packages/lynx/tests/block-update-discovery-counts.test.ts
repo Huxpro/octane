@@ -236,4 +236,41 @@ describe('Block update discovery: work per update', () => {
 	it('at 1000 rows', async () => {
 		expect(await measure(1000)).toEqual(AT_1000_ROWS);
 	});
+
+	// #377's acceptance, mechanized: going from 10 to 1000 rows adds no body runs
+	// to a step, except where the step itself changes rows that scale with the
+	// list, or where update discovery has a known gap. A slice that closes a gap
+	// removes its entry; a step that starts scaling fails here.
+	it('adds no work for unrelated rows', () => {
+		const SCALES_WITH_ROWS = new Set([
+			// Every tenth row changes.
+			'C benchmark table|update10th',
+			// Every row's text reads the changed state.
+			'R rows read state|suffix',
+		]);
+		const KNOWN_GAPS = new Set([
+			// A call in a row prop: the conservative range path reruns every `@for` body.
+			'F fmt(row) row prop|bump',
+			'F fmt(row) row prop|select',
+			// Inline host rows: the same, with no row component to compare.
+			'G inline host rows|bump',
+			'G inline host rows|select',
+			// A member read in a row prop: every hooked row reruns.
+			'D3 stateful rows, props.tag|bump',
+			// A rotation re-evaluates every `@for` body instead of moving one row.
+			'R rows read state|rotate',
+		]);
+		const bodies = (line: string) => {
+			const fields = line.slice(39).trim().split(/\s+/).map(Number);
+			return fields.slice(0, 4); // app row child forBody
+		};
+		const scaling = new Set<string>();
+		AT_10_ROWS.forEach((line, index) => {
+			const key = `${line.slice(0, 28).trim()}|${line.slice(28, 39).trim()}`;
+			if (bodies(line).join() !== bodies(AT_1000_ROWS[index]!).join()) scaling.add(key);
+		});
+		expect([...scaling].filter((key) => !SCALES_WITH_ROWS.has(key)).sort()).toEqual(
+			[...KNOWN_GAPS].sort(),
+		);
+	});
 });
