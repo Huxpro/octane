@@ -596,10 +596,13 @@ Element Template 回收和这批修复。
 - **需要先改的**：
   1. #413 先把 `new-lynx` merge 进来重跑 CI（现在的绿是旧 base 上的）。
   2. #401 从 draft 改成 ready。
-  3. base PR 落完后，#395 的分支要 merge 一次 `new-lynx` 并按 #413 的记录解 5 个文件，再 squash。
-  4. stacked PR 在 #395 squash 之后改 base 到 `new-lynx`，用 rebase `--onto`，不要用 merge。
-     这要对 PR 分支 force-push；#398 和 #412 各手解 1 处。改完 base 之后它们才第一次跑完整 CI，
-     建议每个都等绿再合。
+  3. base PR 落完后，#395 的分支要 merge 一次 `new-lynx` 并按 #413 的记录解 5 个文件。
+  4. 上面的模拟按 squash 合并做；squash 之后 stacked PR 只能用 rebase `--onto` 改 base（#398、
+     #412 各手解 1 处）。**已定的做法是 merge commit，不 squash**（Huxpro 在 S50594 定的）：#395 用
+     merge commit 落地后，stacked PR 的历史里已经有 #395，直接把 base 改到 `new-lynx` 即可，不需要
+     rebase 或 force-push，每个修复保留自己的 commit。改完 base 之后它们才第一次跑完整 CI，每个都
+     等绿再合。
+  5. 落地前先修 §5.3 的 MTS profile gate：加 rep 数，不放宽 0.4 的阈值（S50594 定的）。
 - **两个不影响落地、但建议开 follow-up 的点**：
   - #399 让带 `main-thread:*` 的应用不进 compiled-program（正确性修复），compact runtime 里已有的
     worklet / `main-thread:ref` 代码因此从 production 选择器不可达，docblock 也没更新
@@ -607,10 +610,8 @@ Element Template 回收和这批修复。
   - #410 把 `vitest.config.js` 的 sha256 写进了 `packages/formisch/audit/react-parity.json` 和
     `packages/octane-evals/.../manifest.jsonl`。以后任何改 `vitest.config.js` 的 PR 都要
     `pnpm sync` 重新生成，否则 CI 的 evidence 校验会挂。
-- **另一种落法**（由 @Huxpro 定）：把九个 stacked PR 先合进它们的 base 分支
-  `feat/optimal-lynx-app-adoption`（它们本来就指向它；本地模拟除 #412 的那 1 处文档冲突外全部
-  干净），#395 的分支 merge 一次 `new-lynx`，然后 #395 作为一个 squash 落地。只需要解一次冲突，
-  结果就是 #413 已经验证过的树；代价是九个修复在 `new-lynx` 上没有各自的 commit。
+- **另一种落法**（已不采用）：把九个 stacked PR 先合进 `feat/optimal-lynx-app-adoption`，#395
+  整体 squash。只解一次冲突，但九个修复在 `new-lynx` 上没有各自的 commit。
 
 ## 7. 复现
 
