@@ -6,11 +6,17 @@
  * reasons; it never participates in the decision.
  */
 
+import { existsSync } from 'node:fs';
+
 const PREFIX = '@octanejs/rspeedy-plugin:';
 
 /**
- * Compiler module ids are root-relative with a leading slash; graph-level
- * reasons carry an absolute resource. Print both relative to the project.
+ * Print a module relative to the project when it is inside it.
+ *
+ * A compiler module id is root-relative with a leading slash for a file inside
+ * the project and absolute for one outside it; graph-level reasons carry an
+ * absolute resource. The two spellings overlap, so an id that names an
+ * existing file is taken as absolute. This runs only while rendering a warning.
  */
 function modulePath(module, root) {
 	const normalizedRoot =
@@ -18,6 +24,7 @@ function modulePath(module, root) {
 	if (normalizedRoot !== '' && module.startsWith(`${normalizedRoot}/`)) {
 		return module.slice(normalizedRoot.length + 1);
 	}
+	if (existsSync(module)) return module;
 	return module.replace(/^\//, '');
 }
 
@@ -49,6 +56,8 @@ const KEYED_ROWS = {
 	'external-component': (cause) =>
 		`@for row component <${named(cause.row, 'Row')} /> is imported from another module`,
 	'dynamic-component': () => '@for row renders a dynamic component',
+	unknown: () =>
+		'@for row body is not a single host element or component (for example it starts with @if or holds several nodes)',
 };
 
 const DESCRIPTIONS = {
@@ -64,7 +73,7 @@ const DESCRIPTIONS = {
 	'opaque-runtime-access': (cause) =>
 		`opaque access to the octane runtime (${named(cause.name, 'namespace or dynamic import')})`,
 	'partial-program-coverage': (cause) =>
-		`${cause.total - cause.addressed} of ${cause.total} templates could not be compiled to resident programs; the usual causes are \`key\` on a host element, a string event handler, or a static string ref`,
+		`${cause.total - cause.addressed} of ${cause.total} templates could not be compiled to resident programs: a host element carries a prop the main-thread backend does not emit (\`view\` and \`text\` take only \`class\`, \`id\`, events, and \`main-thread:ref\`, so \`style\`, \`data-*\`, or \`lynx-test-tag\` decline), or \`key\` on a host element, a string event handler, or a static string ref`,
 	'compiled-program-unsupported-main-thread-prop': (cause) =>
 		`main-thread attribute \`${named(cause.name, 'main-thread:*')}\``,
 	'compiled-program-unsupported-template-feature': (cause) =>

@@ -92,6 +92,7 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 			fragment: './src/fallback/fragment.ts',
 			hole: './src/fallback/hole.ts',
 			hostKey: './src/fallback/host-key.ts',
+			hostAttribute: './src/fallback/host-attribute.ts',
 			rootEvent: './src/fallback/root-event.ts',
 			lazy: './src/lazy.ts',
 		});
@@ -116,6 +117,11 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 		expect(entryCauses(warning, 'hostKey')).toEqual([
 			expect.stringMatching(
 				/^src\/fallback\/HostKey\.tsrx {2}1 of 1 templates could not be compiled.*`key` on a host element.*\[partial-program-coverage\]$/,
+			),
+		]);
+		expect(entryCauses(warning, 'hostAttribute')).toEqual([
+			expect.stringMatching(
+				/^src\/fallback\/HostAttribute\.tsrx {2}1 of 1 templates could not be compiled.*`lynx-test-tag`.*\[partial-program-coverage\]$/,
 			),
 		]);
 		expect(entryCauses(warning, 'rootEvent')).toEqual([
@@ -170,6 +176,43 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 			),
 		).toEqual([]);
 	}, 180_000);
+
+	it('keeps a module outside the project absolute and names a non-element @for row', () => {
+		const external = import.meta.filename.replaceAll('\\', '/');
+		const warning = formatLynxSelectionFallbackWarning({
+			core: 'fallback',
+			application: 'fallback',
+			root: '/repo/app',
+			causes: [],
+			entries: [
+				{
+					name: 'main',
+					causes: [
+						{
+							code: 'unsupported-keyed-range-row',
+							module: external,
+							line: 4,
+							column: 2,
+							kind: 'unknown',
+							row: null,
+						},
+						{
+							code: 'unsupported-template-feature',
+							module: '/src/App.tsrx',
+							line: 2,
+							column: 0,
+							kind: 'fragment',
+							name: null,
+						},
+					],
+				},
+			],
+		});
+		expect(warning).toContain(
+			`    - ${external}:4:3  @for row body is not a single host element or component`,
+		);
+		expect(warning).toContain('    - src/App.tsrx:2:1  a fragment <>…</> in a template');
+	});
 
 	it('formats unknown reasons verbatim and returns null when nothing fell back', () => {
 		expect(

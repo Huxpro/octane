@@ -240,7 +240,10 @@ imported from another `.tsrx` module, a fragment, a non-text `{expr}` hole,
 warning covers both an automatic Universal-core fallback and a Block-core build
 that keeps the general application instead of the compiled-program one. A
 template that could not be addressed is reported per module with its template
-count, because the compiler does not record which host prop declined it.
+count, because the compiler does not record which host prop declined it; the
+usual cause is a host prop the main-thread backend does not emit (on `view` and
+`text`, anything beyond `class`, `id`, events, and `main-thread:ref`, such as
+`style`, `data-*`, or `lynx-test-tag`).
 Development and watch builds never select the dedicated path and stay quiet, as
 does an explicit `core: 'universal'`. The warning is diagnostic only: it reads
 the decision after it is made and never changes which path is selected.
