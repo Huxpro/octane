@@ -1,4 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import remapping from '@jridgewell/remapping';
@@ -9,7 +10,6 @@ import {
 	moduleBlockRequest,
 } from 'octane/compiler/bundler';
 import { resolveRendererForFile } from 'octane/compiler/renderers';
-import { require as requireTypeScript } from 'tsx/cjs/api';
 import {
 	clearCssModuleBuildInfo,
 	CSS_MODULE_CONTEXT_KEY,
@@ -72,6 +72,17 @@ function setProgramAddresses(module, value) {
 
 const LOADED_MAIN_THREAD_PROGRAM_BACKENDS = new Map();
 
+/**
+ * tsx (and the esbuild it starts) loads on the first backend request, not with
+ * the loader: a build that names no main-thread program backend never needs it,
+ * and esbuild refuses to initialize under a non-Node `TextEncoder` (jsdom).
+ */
+let requireTypeScript;
+function requireTypeScriptModule(request, parentURL) {
+	requireTypeScript ??= createRequire(import.meta.url)('tsx/cjs/api').require;
+	return requireTypeScript(request, parentURL);
+}
+
 /** Load and verify a serializable renderer-backend reference in this loader process. */
 function loadMainThreadProgramBackend(value, root) {
 	if (value === undefined || !('request' in value)) return value;
@@ -81,7 +92,7 @@ function loadMainThreadProgramBackend(value, root) {
 	if (cached !== undefined) return cached;
 	let loaded;
 	try {
-		loaded = requireTypeScript(value.request, parentURL);
+		loaded = requireTypeScriptModule(value.request, parentURL);
 	} catch (error) {
 		throw new Error(
 			`@octanejs/rspack-plugin: could not load main-thread program backend ` +
