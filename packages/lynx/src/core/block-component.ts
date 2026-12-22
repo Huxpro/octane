@@ -4014,6 +4014,9 @@ export function lynxBlockProgramForComponent<Props>(
 			// A transition lane queued on a cell the sent frame consumed is rewritten
 			// when that frame commits, so a draft's lane bookkeeping would be stale.
 			// Leave such an update to the serialized render after the ACK.
+			// Defensive: no known sequence reaches this, and it only covers
+			// transitions already queued when the draft is prepared. A transition
+			// queued after preparation does not discard the draft.
 			if (LYNX_BLOCK_TRANSITIONS && cells.hasTransitionWork()) return null;
 			for (const slot of inFlight) {
 				if (slots.includes(slot)) continue;
