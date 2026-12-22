@@ -45,7 +45,9 @@ is a Lynx path that does not depend on the Universal renderer.
     only when a report is requested. To regenerate:
     `OCTANE_LYNX_REACHABILITY_REPORT=/path/report.json ./node_modules/.bin/vitest run packages/rspeedy-plugin-octane/tests/universal-reachability.test.ts --project rspeedy-plugin`.
 
-Measured on `integration/optimal-lynx-candidate` at `5d5694d0`.
+Measured on `new-lynx` at `4f319e65`, after the #413 fixes landed. The numbers
+match the earlier measurement on `integration/optimal-lynx-candidate` at
+`5d5694d0` byte for byte.
 
 ## Retained bytes
 
