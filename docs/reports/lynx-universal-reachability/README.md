@@ -45,15 +45,15 @@ is a Lynx path that does not depend on the Universal renderer.
     only when a report is requested. To regenerate:
     `OCTANE_LYNX_REACHABILITY_REPORT=/path/report.json ./node_modules/.bin/vitest run packages/rspeedy-plugin-octane/tests/universal-reachability.test.ts --project rspeedy-plugin`.
 
-Measured on `new-lynx` at `4f319e65`, after the #413 fixes landed. The numbers
-match the earlier measurement on `integration/optimal-lynx-candidate` at
-`5d5694d0` byte for byte.
+Measured on `new-lynx` at `14b5cba0`, after #433 added Block dynamic regions.
+The same Universal modules remain. `universal-core.ts` shrank by 10 to 34 B per
+scenario, and the whole programs grew by about 1.1 KB on BTS and 19 B on MTS.
 
 ## Retained bytes
 
 | Module | compiled-program | thread-functions | host-refs | native-list |
 | --- | ---: | ---: | ---: | ---: |
-| BTS `octane/src/universal-core.ts` | 32,911 | 21,843 | 19,201 | 21,135 |
+| BTS `octane/src/universal-core.ts` | 32,901 | 21,809 | 19,168 | 21,125 |
 | BTS `octane/src/universal-template-program.ts` | 8,813 | 8,813 | 8,813 | 8,813 |
 | BTS `octane/src/universal-kernel.ts` | 3,426 | 3,426 | 3,393 | 3,426 |
 | BTS `lynx/src/core/protocol.ts` | 1,489 | 1,489 | 1,489 | 1,489 |
@@ -61,10 +61,10 @@ match the earlier measurement on `integration/optimal-lynx-candidate` at
 | BTS `lynx/src/core/delta-shadow.ts` | 16 | 16 | 16 | 16 |
 | BTS `lynx/src/core/run-program.ts` | 0 | 0 | 0 | 0 |
 | BTS `lynx/src/core/transport.ts` | 0 | 0 | 0 | 0 |
-| **BTS Universal / program** | **46,923 / 172,402** | **35,587 / 166,181** | **32,912 / 159,037** | **34,879 / 145,643** |
+| **BTS Universal / program** | **46,913 / 173,503** | **35,553 / 167,301** | **32,879 / 160,136** | **34,869 / 146,744** |
 | MTS `lynx/src/main-renderer.ts` | — | 16,156 | — | — |
 | MTS `lynx/src/core/first-screen.ts` | — | 245 | — | — |
-| **MTS Universal / program** | **0 / 78,378** | **16,401 / 104,519** | **0 / 53,253** | **0 / 71,431** |
+| **MTS Universal / program** | **0 / 78,397** | **16,401 / 104,538** | **0 / 53,272** | **0 / 71,450** |
 
 The scenarios, all in `packages/rspeedy-plugin-octane/tests/_fixtures/application/src/`:
 
