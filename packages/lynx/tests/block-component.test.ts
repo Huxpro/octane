@@ -32,6 +32,17 @@ vi.hoisted(() => {
 	(globalThis as unknown as Record<string, unknown>).__OCTANE_LYNX_PROFILE__ = true;
 });
 
+// Plan #423 R-b dynamic regions ship off by default until the compiler lowers
+// them; this file proves the runtime with the capability on, and flips it off
+// once to prove a kinded range refuses in a graph without it.
+const blockFeatures = vi.hoisted(() => ({ dynamicRegions: true }));
+vi.mock('../src/core/block-component-features.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/core/block-component-features.js')>()),
+	get LYNX_BLOCK_DYNAMIC_REGIONS() {
+		return blockFeatures.dynamicRegions;
+	},
+}));
+
 import {
 	createPortal,
 	createContext,
@@ -8230,5 +8241,17 @@ describe('Lynx Block dynamic regions', () => {
 			]),
 		);
 		await expect(keyed.render(Duplicate as never, { ids: null })).rejects.toThrow(/duplicate key/);
+	});
+
+	it('refuses a kinded range when the graph lacks dynamic-region semantics', async () => {
+		blockFeatures.dynamicRegions = false;
+		try {
+			const text = blockColumn<TextProps>();
+			await expect(text.render(textScene('block'), { value: 'a' })).rejects.toThrow(
+				/selected without dynamic-region semantics/,
+			);
+		} finally {
+			blockFeatures.dynamicRegions = true;
+		}
 	});
 });

@@ -10,7 +10,14 @@ import {
 	type UniversalProgramPlan,
 	type UniversalTransaction,
 } from 'octane/universal/native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Plan #423 R-b dynamic regions ship off by default until the compiler lowers
+// them; the region page below needs the capability on.
+vi.mock('../src/core/block-component-features.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/core/block-component-features.js')>()),
+	LYNX_BLOCK_DYNAMIC_REGIONS: true,
+}));
 
 import { emitLynxMainThreadProgram } from '../src/compiler/emit-main-thread-program.js';
 import { deriveLynxProgramIR } from '../src/compiler/derive-program.js';
