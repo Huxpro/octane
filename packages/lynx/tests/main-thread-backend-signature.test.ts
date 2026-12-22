@@ -43,9 +43,9 @@ function backendDigest(): string {
 
 describe('the main-thread backend signature', () => {
 	it('names the emitter that is actually here', () => {
-		expect(signature).toBe('lynx-main-thread-program/35');
+		expect(signature).toBe('lynx-main-thread-program/36');
 		expect(backendDigest()).toBe(
-			'7c2a2f0a53a4ea5600f555d7070d96c85bdd76fe60f959f64736e87fc1e69669',
+			'0bc38ff2db96591ac6255392d3c14a01d148252e2857ae93fe26775a55a5dc0c',
 		);
 	});
 
@@ -59,6 +59,7 @@ describe('the main-thread backend signature', () => {
 			'derive-main-thread-program.ts',
 			'derive-program.ts',
 			'emit-main-thread-program.ts',
+			'host-classification.ts',
 			'index.ts',
 			'ir.ts',
 		]);

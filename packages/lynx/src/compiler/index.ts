@@ -8,13 +8,15 @@
  * module path that would become part of the surface the first time the backend
  * grows a second file.
  *
- * The derivation reaches into `src/core/` in one place, deliberately.
- * `derive-program.ts` lowers a plan through the renderer's own
- * driver, because a build-time lowering that answered "is this an event, and at
- * what priority" differently from the run-time one would paint a first screen
- * from one derivation and update it against the other. That import costs a
- * bundler nothing — a build tool is not the application bundle — and it is the
- * only thing that makes the two derivations incapable of drifting.
+ * Nothing here constructs the run-time renderer driver. `derive-program.ts`
+ * lowers a plan through the same `octane/universal/template-program` functions
+ * the run-time lowering calls, and answers the driver questions that lowering
+ * asks — "is this an event, and at what priority", "how is this value encoded"
+ * — from `host-classification.ts`, data the run-time driver mirrors. A
+ * build-time lowering that answered them differently from the run-time one
+ * would paint a first screen from one derivation and update it against the
+ * other, so `tests/host-classification-parity.test.ts` holds the two copies
+ * equal until the run-time driver reads this module itself.
  */
 export {
 	deriveLynxMainThreadProgram,
@@ -53,4 +55,4 @@ export {
  * rather than a comment. Over-invalidating a cache is the safe direction; a
  * comment-only edit bumping it costs one cold build and nothing else.
  */
-export const signature = 'lynx-main-thread-program/35';
+export const signature = 'lynx-main-thread-program/36';
