@@ -780,7 +780,7 @@ function octaneSourceTestProject({ aliases, ssr = false, test }) {
  * (octane-mcp-server move-to-worker, compiler web-typescript-output), so CI
  * went red on changes that never touched them. Inline projects do not inherit
  * a root `testTimeout`, so the default is applied per project here; a project
- * that sets its own keeps it. Re-check on every upstream catch-up.
+ * that sets its own keeps it. Keep this on every upstream catch-up.
  */
 const CI_TEST_TIMEOUT = 15_000;
 function withCiTestTimeout(projects) {
