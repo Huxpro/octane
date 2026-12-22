@@ -4,7 +4,7 @@
 | arm | round | baseline | after create 5k | clear +5s | clear +30s | clear +60s | cycle 1 | cycle 10 | settled |
 |---|---|---|---|---|---|---|---|---|---|
 | ord | 0 | 69 (native 24) | 414 (native 280) | 380 (native 254) | 377 (native 254) | 377 (native 254) | 375 (native 222) | 254 (native 145) | 196 (native 110) |
-| rc | 0 | 63 (native 26) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) |
+| rc (page never loaded, invalid) | 0 | 63 (native 26) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) |
 | et | 0 | 70 (native 24) | 429 (native 297) | 403 (native 275) | 400 (native 275) | 400 (native 275) | 425 (native 273) | 425 (native 279) | 413 (native 278) |
 | react | 0 | 66 (native 24) | 507 (native 319) | 363 (native 176) | 227 (native 81) | 222 (native 81) | 262 (native 92) | 223 (native 86) | 192 (native 66) |
 | vapor | 0 | 71 (native 24) | 610 (native 333) | 560 (native 300) | 557 (native 300) | 557 (native 300) | 642 (native 341) | 517 (native 147) | 470 (native 121) |
@@ -13,7 +13,7 @@
 | vapor | 1 | 71 (native 24) | 611 (native 333) | 560 (native 300) | 557 (native 300) | 557 (native 300) | 643 (native 341) | 508 (native 146) | 472 (native 124) |
 | react | 1 | 66 (native 24) | 503 (native 315) | 360 (native 173) | 223 (native 78) | 219 (native 78) | 259 (native 88) | 223 (native 86) | 192 (native 65) |
 | et | 1 | 69 (native 24) | 435 (native 298) | 404 (native 275) | 400 (native 275) | 400 (native 275) | 426 (native 274) | 427 (native 281) | 415 (native 280) |
-| rc | 1 | 63 (native 26) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) |
+| rc (page never loaded, invalid) | 1 | 63 (native 26) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) | 63 (native 24) |
 | ord | 1 | 70 (native 24) | 411 (native 281) | 383 (native 256) | 380 (native 256) | 379 (native 256) | 370 (native 217) | 234 (native 129) | 197 (native 110) |
 
 ## ios-mem-large

@@ -31,7 +31,7 @@ record names its file.
 | android-scale10k | 4 | only `et` survives; every other arm aborts (below) |
 | android-mem-cycles | 3 | valid (PSS only) |
 | android-mem-large | 2 | valid **except `rc`**: its page never loaded (flat 63 MB, 18 Views). Cause not investigated; do not read it |
-| ios-ops (JIT on) | 12 | valid; 5 upstream/upnew sessions lost a tap (recreate took longer than the 1.5 s settle) and are excluded, which favours upstream |
+| ios-ops (JIT on) | 12 | valid; 7 sessions (upstream 3, upnew 4) lost a tap (recreate took longer than the 1.5 s settle) and are excluded, which favours upstream |
 | ios-ops-nojit | 8 | **unverified**: launched with `SIMCTL_CHILD_JSC_useJIT=0`, but nothing checked that JSC honoured it, and the numbers barely differ from JIT on |
 | ios-startup (rows 0, 1000) | 8 | valid |
 | ios-mem-large | 2 | valid (M7 below) |

@@ -61,8 +61,9 @@ node --test lib.test.mjs
 ```
 
 iOS needs `OWL_IOS_UDID` and a JSON-RPC touch helper (`attach`, `tap`,
-`screenshot`), because `simctl` cannot tap. `--jsc-jit 0` turns JavaScriptCore's
-JIT off in the simulator, which is the engine mode a shipping iPhone app gets.
+`screenshot`), because `simctl` cannot tap. `--jsc-jit 0` requests JavaScriptCore's
+JIT off (the engine mode a shipping iPhone app gets) via
+`SIMCTL_CHILD_JSC_useJIT=0`; whether JSC honours it is unverified.
 
 Results and what is valid in them: [`results/2026-12-20`](results/2026-12-20/README.md).
 
