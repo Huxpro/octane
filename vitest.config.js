@@ -773,6 +773,24 @@ function octaneSourceTestProject({ aliases, ssr = false, test }) {
 	};
 }
 
+/**
+ * Fork-only (not in upstream octanejs/octane): new-lynx runs CI on standard
+ * GitHub `ubuntu-24.04` runners, where upstream uses blacksmith. Cold compiler
+ * loads there put ordinary tests at 4.5-6 s against Vitest's 5 s default
+ * (octane-mcp-server move-to-worker, compiler web-typescript-output), so CI
+ * went red on changes that never touched them. Inline projects do not inherit
+ * a root `testTimeout`, so the default is applied per project here; a project
+ * that sets its own keeps it. Keep this on every upstream catch-up.
+ */
+const CI_TEST_TIMEOUT = 15_000;
+function withCiTestTimeout(projects) {
+	return projects.map((project) =>
+		project?.test?.testTimeout === undefined
+			? { ...project, test: { ...project?.test, testTimeout: CI_TEST_TIMEOUT } }
+			: project,
+	);
+}
+
 export default defineConfig({
 	test: {
 		...configDefaults,
@@ -784,7 +802,7 @@ export default defineConfig({
 		// (microsoft/playwright#41742, fixed in 1.62), as every worker a Vite dev
 		// server serves does for its HMR client. Root-only, like `silent`.
 		onUnhandledError: (error) => !error.stack?.includes('FFPage._onWebSocketOpened'),
-		projects: [
+		projects: withCiTestTimeout([
 			{ ...tanstackVirtualAdapted, testExecution: { group: 'react-parity' } },
 			{ ...tanstackQueryAdapted, testExecution: { group: 'react-parity' } },
 			{ ...tanstackQueryAdaptedSSR, testExecution: { group: 'react-parity' } },
@@ -9623,6 +9641,6 @@ export default defineConfig({
 					hookTimeout: 60_000,
 				},
 			},
-		],
+		]),
 	},
 });
