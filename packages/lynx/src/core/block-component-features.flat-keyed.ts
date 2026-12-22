@@ -10,3 +10,4 @@ export const LYNX_BLOCK_BRANCH_REGIONS = false;
 export const LYNX_BLOCK_CONTEXT_REGIONS = false;
 export const LYNX_BLOCK_CHILD_REGIONS = false;
 export const LYNX_BLOCK_RESIDENT_WIRE = false;
+export const LYNX_BLOCK_DYNAMIC_REGIONS = false;

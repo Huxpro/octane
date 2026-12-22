@@ -180,6 +180,7 @@ export function createLynxBlockBackgroundCore(
 		eventScope: runUniversalEventScope,
 	});
 	let afterCommitTasks: (() => void)[] = [];
+	let afterDepartureCommitTasks: (() => void)[] = [];
 	let afterInsertionCommitTasks: (() => void)[] = [];
 	let afterLayoutCommitTasks: (() => void)[] = [];
 	let afterPassiveCommitTasks: (() => void)[] = [];
@@ -229,9 +230,13 @@ export function createLynxBlockBackgroundCore(
 			// drain is running. Publish every semantic scope first, then cross the
 			// root-wide insertion and layout boundaries below; otherwise keyed child
 			// scopes could interleave insertion(row A), layout(row A), insertion(row B).
-			while (afterCommitTasks.length !== 0) {
-				const tasks = afterCommitTasks;
-				afterCommitTasks = [];
+			// Departures go first, so a released scope's cleanups precede the
+			// effects of whatever replaced it in every root-wide phase below.
+			while (afterDepartureCommitTasks.length !== 0 || afterCommitTasks.length !== 0) {
+				const departing = afterDepartureCommitTasks.length !== 0;
+				const tasks = departing ? afterDepartureCommitTasks : afterCommitTasks;
+				if (departing) afterDepartureCommitTasks = [];
+				else afterCommitTasks = [];
 				try {
 					runTasks(tasks);
 				} catch (error) {
@@ -282,6 +287,7 @@ export function createLynxBlockBackgroundCore(
 		const tasks = afterAbortTasks;
 		afterAbortTasks = [];
 		afterCommitTasks = [];
+		afterDepartureCommitTasks = [];
 		afterInsertionCommitTasks = [];
 		afterLayoutCommitTasks = [];
 		afterPassiveCommitTasks = [];
@@ -340,6 +346,9 @@ export function createLynxBlockBackgroundCore(
 		},
 		afterCommit(task: () => void): void {
 			afterCommitTasks.push(task);
+		},
+		afterDepartureCommit(task: () => void): void {
+			afterDepartureCommitTasks.push(task);
 		},
 		afterInsertionCommit(task: () => void): void {
 			afterInsertionCommitTasks.push(task);
