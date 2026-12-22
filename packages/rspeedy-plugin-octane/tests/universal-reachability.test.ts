@@ -97,6 +97,10 @@ const LYNX_OWNED_MODULES = new Set([
 	'packages/lynx/src/core/block-component.ts',
 	'packages/lynx/src/core/block-core.ts',
 	'packages/lynx/src/core/block-delta-producer.ts',
+	// Block dynamic regions. Their only Universal imports are type-only.
+	'packages/lynx/src/core/block-dynamic-region-kind.ts',
+	'packages/lynx/src/core/block-dynamic-region.ts',
+	'packages/lynx/src/core/block-dynamic-text-resident.ts',
 	'packages/lynx/src/core/block-program.ts',
 	'packages/lynx/src/core/block-root.ts',
 	'packages/lynx/src/core/client-driver.compiled-program.ts',
