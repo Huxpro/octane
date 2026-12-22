@@ -100,6 +100,8 @@ describe('@octanejs/rspeedy-plugin automatic path fallback warning', () => {
 		expect(warnings).toHaveLength(1);
 		const [warning] = warnings;
 		expect(warning).toContain('fell back to the Universal core');
+		// Each environment compiles and decides separately, so its warning names it.
+		expect(warning).toContain('this production build (environment "lynx") fell back');
 		expect(warning).toContain("core: 'universal'");
 		expect(entryCauses(warning, 'cross')).toEqual([
 			expect.stringMatching(

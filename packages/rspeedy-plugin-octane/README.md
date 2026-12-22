@@ -232,8 +232,10 @@ is the explicit product opt-out; `core: 'block'` retains the existing explicit
 development/benchmark override. An explicit override is reported as such and
 is not presented as an automatic eligibility decision.
 
-A one-shot production build that falls back prints one build warning. It names
-each ineligible entry and, for every authored cause the reports retain, the
+A one-shot production build that falls back prints one build warning per
+environment (a `lynx` plus `web` build prints two, each naming its environment,
+because each compilation decides its path separately). It names each ineligible
+entry and, for every authored cause the reports retain, the
 `module:line:column` site, the authoring pattern (for example a component
 imported from another `.tsrx` module, a fragment, a non-text `{expr}` hole,
 `lazy`, a portal, or a `main-thread:*` attribute), and the reason code. The

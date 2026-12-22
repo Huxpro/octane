@@ -122,16 +122,30 @@ export function formatLynxFallbackCause(cause, root) {
  *   entries: ReadonlyArray<{ name: string, causes: ReadonlyArray<Record<string, unknown> & { code: string }> }>,
  *   causes: ReadonlyArray<Record<string, unknown> & { code: string }>,
  *   root?: string,
+ *   environment?: string,
  * }} options
  * @returns {string | null}
  */
-export function formatLynxSelectionFallbackWarning({ core, application, entries, causes, root }) {
+export function formatLynxSelectionFallbackWarning({
+	core,
+	application,
+	entries,
+	causes,
+	root,
+	environment,
+}) {
 	if (core !== 'fallback' && application !== 'fallback') return null;
+	// A multi-environment build (`lynx` and `web`) runs one compilation per
+	// environment and each one decides its own path, so name the environment or
+	// the two warnings read as an accidental duplicate.
+	const build = environment
+		? `this production build (environment "${environment}")`
+		: 'this production build';
 	const headline =
 		core === 'fallback'
-			? 'this production build fell back to the Universal core and the general Lynx application instead of the dedicated Block path.'
-			: 'this production build uses the Block core but fell back to the general Lynx application instead of the compiled-program application.';
-	const lines = [`${PREFIX} ${headline}`];
+			? 'fell back to the Universal core and the general Lynx application instead of the dedicated Block path.'
+			: 'uses the Block core but fell back to the general Lynx application instead of the compiled-program application.';
+	const lines = [`${PREFIX} ${build} ${headline}`];
 	for (const cause of causes) lines.push(`  - ${formatLynxFallbackCause(cause, root)}`);
 	for (const entry of entries) {
 		if (entry.causes.length === 0) continue;

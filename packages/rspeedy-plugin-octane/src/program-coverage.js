@@ -1899,6 +1899,7 @@ function selectionFallbackWarning(compiler, entries, state, configuredCore) {
 		core: coreFellBack ? 'fallback' : 'selected',
 		application: applicationFellBack ? 'fallback' : 'selected',
 		root: compiler.context,
+		environment: compiler.name,
 		causes: graphReasons.filter((item) => !entryCodes.has(item.code)),
 		entries: entries.map((entry) => {
 			const report = state.reports.get(entry.mainThreadEntry);
