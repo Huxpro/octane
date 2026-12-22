@@ -140,6 +140,7 @@ import {
 } from './block-component-features.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { encodeLynxProgramPropValue } from './host-prop-value.js';
+import { LYNX_PROFILE, lynxWireProfile } from './profiling.js';
 import { LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
 import type { LynxBlockListener } from './block-root.js';
 import type { LynxBlockRegionKind } from './block-dynamic-region-kind.js';
@@ -1897,6 +1898,7 @@ export function lynxBlockProgramForComponent<Props>(
 		contextValues: SemanticContexts,
 		parentVisible: boolean,
 	): SparseRangeRow | null => {
+		if (LYNX_PROFILE) lynxWireProfile().blockRangeBodies++;
 		const produced = list.render(item, index);
 		const invocation = rowComponentInvocation(produced);
 		const component = keyedRowComponentOf(invocation);
@@ -2660,6 +2662,7 @@ export function lynxBlockProgramForComponent<Props>(
 			// The `@for` body, which builds the row's props but does not call it.
 			// Lifted out of `renderRow` for exactly that reason: a row is skippable
 			// only if what it would be called with can be compared first.
+			if (LYNX_PROFILE) lynxWireProfile().blockRangeBodies++;
 			const produced = list.render(item, index);
 			const invocation = rowComponentInvocation(produced);
 			const component = keyedRowComponentOf(invocation);
