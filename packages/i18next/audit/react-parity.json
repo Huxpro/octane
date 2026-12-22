@@ -11,16 +11,9 @@
     "integrity": "sha256:3c306a9b58244804feb98b80951b9c1b9963e525bb6dc77e67ec766c2b702301",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/i18next/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/i18next/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/i18next/tests/differential"],
       "include": ["parity\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -51,24 +44,39 @@
       "environment": "workspace-node",
       "project": "i18next-differential",
       "evidenceOrigin": "repo-authored",
-      "notes": "Runs the same .tsrx fixture against react-i18next 17.0.9 on React and @octanejs/i18next on Octane, comparing provider, hook, Trans, and language-subscription output at mount and across language changes.",
+      "notes": "Runs the same .tsrx fixtures against react-i18next 17.0.9 on React and @octanejs/i18next on Octane, comparing provider, hook, Trans, and language-subscription output at mount and across language changes, and sequential useTranslation suspense until every read settles.",
       "files": [
         {
           "path": "packages/i18next/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "608b4374632ff19c9ca0a0c43949074b43b565c413f9afd7a166c403ae96a2e9",
+          "sha256": "68d23bc8ee351884211ab22cdf1e812e09100edc3886062e36af6b38a22c06a4",
           "cases": [
             {
               "id": "differential:i18next-runtime",
               "testName": "matches hook, provider, Trans, and language subscription output",
               "fullName": "differential: @octanejs/i18next vs react-i18next matches hook, provider, Trans, and language subscription output"
+            },
+            {
+              "id": "differential:i18next-sequential-suspense",
+              "testName": "useTranslation → useTranslation holds the fallback until both namespaces load",
+              "fullName": "differential: @octanejs/i18next vs react-i18next useTranslation → useTranslation holds the fallback until both namespaces load"
+            },
+            {
+              "id": "differential:i18next-translation-then-use-suspense",
+              "testName": "useTranslation → use() holds the fallback until both settle",
+              "fullName": "differential: @octanejs/i18next vs react-i18next useTranslation → use() holds the fallback until both settle"
             }
           ]
         },
         {
           "path": "packages/i18next/tests/_fixtures/runtime-diff.tsrx",
           "role": "support",
-          "sha256": "29c985249b8999c8cc0d810ca2de57a7e36d48fe5a9facff33bb2bdfba3f8173"
+          "sha256": "e595c8fb3bc36a37950b7a3e4ade8aa9f2dc1419f4d548632ab085167bad03c4"
+        },
+        {
+          "path": "packages/i18next/tests/_fixtures/suspense-diff.tsrx",
+          "role": "support",
+          "sha256": "1749fd0e5b601fef49baaa5de07015b28e0287c0e0b549e3ab6284eb869f5c4a"
         },
         {
           "path": "packages/i18next/tests/differential/_setup.ts",
@@ -78,7 +86,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

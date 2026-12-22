@@ -4,10 +4,17 @@
 UI framework — documentation stays in `.mdx`/`.md` and renders as **compiled octane
 components**.
 
+## Installation
+
+```sh
+npm install @octanejs/mdx
+pnpm add @octanejs/mdx
+```
+
 The split mirrors `docs/react-library-compat-plan.md` §2: **@mdx-js/mdx's
 compiler is framework-agnostic and reused verbatim** — with `jsx: true` it
-emits the compiled document as classic JSX *source*, which is exactly the
-React-style `.tsx` dialect octane's own compiler handles. The pipeline is
+emits JSX *source*. A small printer adapter turns the two generated document
+functions into Octane templates before the Octane compiler runs. The pipeline is
 
 ```
 .mdx / .md  →  @mdx-js/mdx (JSX/ESM source)  →  octane/compiler  →  compiled octane module
@@ -44,7 +51,8 @@ hazards. SSR target selection matches the octane plugin: per-module
 auto-detection, `ssr: true|false` to force.
 
 Options: `md: false` (leave `.md` alone), `providerImportSource: null` (disable
-the provider wiring), `remarkPlugins` / `rehypePlugins` / `recmaPlugins`,
+the provider wiring), `strong` (apply Octane Strong checks to the document),
+`overridableTags`, `remarkPlugins` / `rehypePlugins` / `recmaPlugins`,
 `format`, `mdxOptions` (escape hatch). The default remark set is
 `defaultRemarkPlugins` = GFM + frontmatter + `export const frontmatter`.
 
@@ -74,8 +82,55 @@ export function Page() @{
 ```
 
 A mapping can also be passed per-document: `<Doc components={{ h1: FancyHeading }} />`.
-Mapping values are octane components or replacement host tag names (`{ em: 'i' }`);
-the special `wrapper` key is the document layout.
+Mapping values are Octane components. Compatibility documents also accept
+replacement host tag names (`{ em: 'i' }`). The special `wrapper` key is the
+document layout.
+
+The client and server providers are authored as Strong `.tsrx` templates. Both
+generated document functions also compile as templates. Authored JavaScript
+expressions and exported components retain their normal Octane semantics.
+
+### Static hosts and Strong mode
+
+By default, every markdown-generated tag can be overridden through a provider
+or the document's `components` prop. For a site with a fixed set of overrides,
+list those tags at build time:
+
+```ts
+octaneMdx({
+	strong: true,
+	overridableTags: ['table', 'pre'],
+});
+```
+
+All other generated tags become static host templates, including Shiki's many
+highlighting spans. Overrides for omitted tags are ignored in both provider
+and document mappings. An empty list makes every generated host static;
+omitting the option retains full MDX override support. This does not restrict
+named components, authored JSX, or the special `wrapper` layout mapping.
+Provider mappings still merge before document props, and an explicit exported
+layout still takes precedence over `wrapper`.
+
+Keeping every tag overridable requires a component slot for each generated
+host. For heavily highlighted documents this can increase generated code size;
+use a fixed override list when the application only replaces a few tags.
+
+Pass the application's shared Strong setting to `octaneMdx` as well as its
+Octane plugin. Strong checks apply to the whole MDX module, including authored
+expressions; enabling them can reject code accepted in compatibility mode.
+A Strong document rejects strings used as JSX tags, including overrides for
+Markdown elements, named components and `wrapper`. To select a host element,
+declare its component at module scope and pass it in the mapping.
+
+```ts
+import { tag } from 'octane';
+
+const Italic = tag`i`;
+const components = { em: Italic };
+```
+
+The default remains compatibility mode. Use the same options for client and
+server compilation so their hydration structure agrees.
 
 ## API (vs @mdx-js/react)
 
@@ -95,9 +150,9 @@ the special `wrapper` key is the document layout.
 ## SSR + hydration
 
 A document compiled with `mode: 'server'` renders through `octane/server`'s
-`renderToString`, and the resulting HTML **hydrates byte-for-byte** into the
-client-compiled module via `hydrateRoot` (embedded `.tsrx` components adopt
-their server DOM and stay interactive).
+`renderToString`, and `hydrateRoot` adopts the resulting elements and text
+into the client-compiled module. Embedded `.tsrx` components retain their
+server DOM and stay interactive; internal comment anchors may change.
 
 Both mapping routes work on the server:
 
@@ -107,7 +162,7 @@ Both mapping routes work on the server:
   disjoint context stores, so each side ships its own provider; server-mode
   documents read `useMDXComponents` from `@octanejs/mdx/server`
   automatically). A document rendered under the server provider hydrates
-  byte-for-byte into the client `MDXProvider` with the same mapping.
+  by adopting its DOM into the client `MDXProvider` with the same mapping.
 
 ## Syntax highlighting (Shiki)
 
@@ -130,13 +185,20 @@ async — it works in the vite plugin and `compileMdx`, not `compileMdxSync`.
 
 ## Notes
 
-- Markdown-generated elements ride octane's value-position (`createElement`
-  descriptor) path — documents are static content, and embedded `.tsrx`
-  components keep their full compiled fast path.
-- `.mdx` edits fast-refresh in dev: the pipeline wraps the document's default
-  export in octane's runtime `hmr()` and self-accepts, so live mounts re-render
+- Markdown-generated document functions use templates. Dynamic host overrides
+  still need runtime component slots; `overridableTags` lets fixed sites avoid
+  those slots for hosts they never override. This does not promise that arbitrary
+  authored expressions or imported components are descriptor-free.
+- Mapped components receive ordinary Octane template children: render them
+  with `{children}` rather than inspecting or cloning nested element
+  descriptors. A single literal text child remains a string.
+- `.mdx` edits fast-refresh in dev through Octane's template HMR support,
+  so live mounts re-render
   the new body in place (no page reload; the vite plugin enables this in serve
-  mode automatically).
+  mode automatically). Importers keep the named exports they read, such as
+  `frontmatter`, so the update also reaches them when one is no longer
+  identical. An object export, `frontmatter` included, is a new object after
+  every edit.
 
 ## Status
 

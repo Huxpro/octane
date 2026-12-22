@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, hydrateRoot } from '../src/index.js';
+import { createRoot, flushSync, hydrateRoot, startTransition } from '../src/index.js';
+import { createScope } from 'octane/signals';
 import * as ServerRuntime from 'octane/server';
 import { act, mount } from './_helpers.js';
-import { loadServerFixture } from './_server-fixture.js';
+import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 import {
 	DiagnosticBatch,
 	DynamicHost,
@@ -32,6 +33,106 @@ function diagnosticCalls(spy: ReturnType<typeof vi.spyOn>) {
 }
 
 describe('native text change development diagnostic', () => {
+	it.each([
+		['inline', 'mount'],
+		['component', 'mount'],
+		['inline', 'transition'],
+	] as const)(
+		'does not write or warn after abandoning the %s signal-backed control during %s',
+		async (kind, mode) => {
+			const { View } = loadCompiledFixtureSource(
+				`function Field(props) @{ <textarea value={props.draft$} /> }
+function Stop(props) { props.beforeFailure(); throw new Error('failed'); }
+export function View(props) @{
+  @try {
+    <>${kind === 'inline' ? '<textarea value={props.draft$} />' : '<Field draft$={props.draft$} />'}<Stop beforeFailure={props.beforeFailure} /></>
+  } @catch (error) { <p>fallback</p> }
+}`,
+				{
+					id: `/src/AbandonedControl-${kind}.tsrx`,
+					mode: 'client',
+					compileOptions: { dev: !PROD_COMPILE, hmr: false, strong: true },
+				},
+			);
+			const scope = createScope({ scopeKey: `abandoned-control-${kind}-${mode}` });
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const write = vi.spyOn(HTMLTextAreaElement.prototype, 'value', 'set');
+			// Rendering may initialize detached DOM before the body is abandoned.
+			const props = {
+				draft$: scope.signal$('draft', 'draft'),
+				beforeFailure: () => write.mockClear(),
+			};
+			const result =
+				mode === 'transition' ? mount(SpreadText, { hostProps: {} }) : mount(View, props);
+			try {
+				if (mode === 'transition')
+					await act(() => startTransition(() => result.root.render(View, props)));
+				expect(result.container.textContent).toBe('fallback');
+				expect(result.findAll('textarea')).toHaveLength(0);
+				expect(write).not.toHaveBeenCalledWith('draft');
+				expect(
+					error.mock.calls.filter((call) =>
+						String(call[0]).includes('without an `onInput` handler'),
+					),
+				).toHaveLength(0);
+			} finally {
+				result.unmount();
+				scope.dispose();
+			}
+		},
+	);
+
+	it('warns for a live broken control in a detached root', () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		try {
+			root.render(SpreadTextarea, { hostProps: { value: 'broken' } });
+			flushSync(() => {});
+			expect(container.querySelector('textarea')?.value).toBe('broken');
+			expect(
+				error.mock.calls.filter((call) => String(call[0]).includes('without an `onInput` handler')),
+			).toHaveLength(PROD_COMPILE ? 0 : 1);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps dynamic input diagnostics live in Strong modules with cached hook inputs', () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { Input } = loadCompiledFixtureSource(
+			`"use strong";
+import { useEffect } from 'octane';
+export function Input(props) @{
+  const options = { label: props.label };
+  useEffect(() => props.observe(options));
+  <input type={props.type} value="draft" onChange={props.onChange} />
+}`,
+			{
+				id: '/src/StrongInput.tsrx',
+				mode: 'client',
+				compileOptions: { dev: !PROD_COMPILE, hmr: false },
+			},
+		);
+		const props = { type: 'checkbox', label: 'first', observe: noop, onChange: noop };
+		const result = mount(Input, props);
+		try {
+			expect(diagnosticCalls(error)).toHaveLength(0);
+			const input = result.find('input');
+			result.update(Input, { ...props, type: 'text' });
+			expect(result.find('input')).toBe(input);
+			expect(diagnosticCalls(error)).toHaveLength(PROD_COMPILE ? 0 : 1);
+			error.mockClear();
+			result.update(Input, { ...props, type: 'text', label: 'second' });
+			expect(diagnosticCalls(error)).toHaveLength(0);
+			result.update(Input, props);
+			result.update(Input, { ...props, type: 'text' });
+			expect(diagnosticCalls(error)).toHaveLength(PROD_COMPILE ? 0 : 1);
+		} finally {
+			result.unmount();
+		}
+	});
+
 	it('warns once per broken episode and resets after a valid final-props state', () => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const broken = { onChange: noop };
@@ -387,7 +488,7 @@ describe('native text change development diagnostic', () => {
 		const container = document.createElement('div');
 		document.body.appendChild(container);
 		try {
-			container.innerHTML = '<input id="spread-text">';
+			container.innerHTML = '<!--3--><input id="spread-text">';
 			const adopted = container.firstElementChild as HTMLInputElement;
 			adopted.value = 'before-hydration';
 			const root = hydrateRoot(container, SpreadText, {
@@ -400,7 +501,7 @@ describe('native text change development diagnostic', () => {
 			root.unmount();
 
 			error.mockClear();
-			container.innerHTML = '<textarea id="stale"></textarea>';
+			container.innerHTML = '<!--3--><textarea id="stale"></textarea>';
 			const stale = container.firstElementChild;
 			const replacementRoot = hydrateRoot(container, SpreadText, {
 				hostProps: { onChange: noop },
@@ -412,7 +513,7 @@ describe('native text change development diagnostic', () => {
 			replacementRoot.unmount();
 
 			error.mockClear();
-			container.innerHTML = '<input id="direct-create-element">';
+			container.innerHTML = '<!--3--><input id="direct-create-element">';
 			const directServerNode = container.firstElementChild;
 			const directRoot = hydrateRoot(container, DirectCreateElement, {
 				hostProps: { onChange: noop },

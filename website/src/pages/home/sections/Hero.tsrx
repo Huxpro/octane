@@ -1,8 +1,8 @@
 // Hero: the pitch, the two calls to action, and the Counter.tsrx sample — with
 // the live twin of that sample (HeroDemo) running underneath it. The sample is
 // an .mdx module so it rides the same Shiki pipeline as the docs.
-import { useRef } from 'octane';
-import { Link } from '@octanejs/tanstack-router';
+import { useRef, version } from 'octane';
+import { Link } from '@octanejs/tanstack-router/compiled';
 import CodeSample from '../../../content/home-sample.mdx';
 import { HeroDemo } from '../../../components/HeroDemo.tsrx';
 import { useCopyToClipboard } from '../../../hooks/use-copy.ts';
@@ -16,59 +16,7 @@ export function Hero() @{
 	const { copied, copy } = useCopyToClipboard();
 	const copySample = () => copy(sampleEl.current?.innerText ?? '');
 
-	<section class="hero">
-		<div class="hero-copy">
-			<h1 class="hero-title">
-				{'React’s programming model, '}
-				<span class="hero-accent">compiled</span>
-				{'.'}
-			</h1>
-			<p class="hero-sub">
-				{'The successor to '}
-				<a
-					href="https://github.com/infernojs/inferno"
-					target="_blank"
-					rel="noreferrer"
-				>{'Inferno'}</a>
-				{', built around the same focus on performance. It brings React’s hooks, Suspense, and actions to a compiler-first architecture. No virtual DOM, rules of hooks, or dependency arrays you have to maintain yourself. The compiler tracks what your code uses automatically.'}
-			</p>
-			<div class="hero-actions">
-				<Link to="/docs/$slug" params={{ slug: 'quick-start' }} class="btn-primary">
-					Get started
-				</Link>
-				<Link to="/docs/$slug" params={{ slug: 'differences-from-react' }} class="btn-ghost">
-					Differences from React
-				</Link>
-			</div>
-		</div>
-		<div class="hero-code">
-			<div class="hero-code-bar">
-				<span class="dot dot-r"></span>
-				<span class="dot dot-y"></span>
-				<span class="dot dot-g"></span>
-				<span class="hero-code-name">Counter.tsrx</span>
-				<button
-					type="button"
-					class="code-copy"
-					aria-label="Copy the sample to the clipboard"
-					onClick={copySample}
-				>
-					<span
-						class="code-copy-icon"
-						style={'--icon:url("' + (copied ? checkUrl : copyUrl) + '")'}
-						aria-hidden="true"
-					></span>
-					<span>
-						{copied ? 'Copied' : 'Copy'}
-					</span>
-				</button>
-			</div>
-			<div class="hero-code-body" ref={sampleEl}>
-				<CodeSample />
-			</div>
-			<HeroDemo />
-		</div>
-
+	<>
 		<style>
 			.hero {
 				display: grid;
@@ -82,6 +30,25 @@ export function Hero() @{
 					grid-template-columns: 1fr;
 					padding-top: 3rem;
 				}
+			}
+			.hero-version {
+				display: inline-block;
+				margin-bottom: 1.25rem;
+				padding: 0.3rem 0.75rem;
+				border: 1px solid var(--border);
+				border-radius: 9999px;
+				background: var(--surface);
+				color: var(--text-secondary);
+				font-size: 0.8rem;
+				font-family: ui-monospace, Menlo, Consolas, monospace;
+				transition:
+					color 0.15s,
+					border-color 0.15s;
+			}
+			.hero-version:hover {
+				color: var(--danger-text);
+				border-color: var(--accent);
+				text-decoration: none;
 			}
 			.hero-title {
 				font-size: 3.25rem;
@@ -120,7 +87,7 @@ export function Hero() @{
 				transition: background 0.15s;
 			}
 			.hero-actions :global(a.btn-primary:hover) {
-				background: var(--accent-hover);
+				background: var(--accent-fill-hover);
 				text-decoration: none;
 			}
 			.hero-actions :global(a.btn-ghost) {
@@ -213,5 +180,64 @@ export function Hero() @{
 				line-height: 1.5;
 			}
 		</style>
-	</section>
+		<section class="hero">
+			<div class="hero-copy">
+				<a
+					class="hero-version"
+					href="https://www.npmjs.com/package/octane"
+					target="_blank"
+					rel="noreferrer"
+				>
+					{('v' + version) as string}
+				</a>
+				<h1 class="hero-title">
+					{'React’s programming model, '}
+					<span class="hero-accent">compiled</span>
+					{'.'}
+				</h1>
+				<p class="hero-sub">
+					{'The successor to '}
+					<a href="https://github.com/infernojs/inferno" target="_blank" rel="noreferrer">
+						{'Inferno'}
+					</a>
+					{
+						', built around the same focus on performance. It brings React’s hooks, Suspense, and actions to a compiler-first architecture. No virtual DOM, rules of hooks, or dependency arrays you have to maintain yourself. The compiler tracks what your code uses automatically.'
+					}
+				</p>
+				<div class="hero-actions">
+					<Link to="/docs/$slug" params={{ slug: 'quick-start' }} class="btn-primary">
+						Get started
+					</Link>
+					<Link to="/docs/$slug" params={{ slug: 'differences-from-react' }} class="btn-ghost">
+						Differences from React
+					</Link>
+				</div>
+			</div>
+			<div class="hero-code">
+				<div class="hero-code-bar">
+					<span class="dot dot-r"></span>
+					<span class="dot dot-y"></span>
+					<span class="dot dot-g"></span>
+					<span class="hero-code-name">Counter.tsrx</span>
+					<button
+						type="button"
+						class="code-copy"
+						aria-label="Copy the sample to the clipboard"
+						onClick={copySample}
+					>
+						<span
+							class="code-copy-icon"
+							style={'--icon:url("' + (copied ? checkUrl : copyUrl) + '")'}
+							aria-hidden="true"
+						></span>
+						<span>{copied ? 'Copied' : 'Copy'}</span>
+					</button>
+				</div>
+				<div class="hero-code-body" ref={sampleEl}>
+					<CodeSample />
+				</div>
+				<HeroDemo />
+			</div>
+		</section>
+	</>
 }

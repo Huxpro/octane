@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/usehooks-ts",
-  "version": "0.0.28",
+  "version": "0.0.75",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -36,13 +36,13 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --config vitest.config.js --project usehooks-ts --project usehooks-ts-differential --project usehooks-ts-ssr",
-    "typecheck": "tsrx-tsc --noEmit"
+    "typecheck": "octane-tsc -p tsconfig.json"
   },
   "dependencies": {
     "lodash.debounce": "4.0.8"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

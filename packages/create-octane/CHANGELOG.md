@@ -1,5 +1,201 @@
 # create-octane
 
+## 0.0.32
+
+### Patch Changes
+
+- Updated dependencies [64fae12]
+  - @octanejs/cli@0.4.6
+
+## 0.0.31
+
+### Patch Changes
+
+- Updated dependencies [a3b0013]
+- Updated dependencies [26160c0]
+- Updated dependencies [9a4a749]
+  - @octanejs/cli@0.4.5
+
+## 0.0.30
+
+### Patch Changes
+
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+  - @octanejs/cli@0.4.4
+
+## 0.0.29
+
+### Patch Changes
+
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [7d026c4]
+  - @octanejs/cli@0.4.3
+
+## 0.0.28
+
+### Patch Changes
+
+- Updated dependencies [26cfcb9]
+  - @octanejs/cli@0.4.2
+
+## 0.0.27
+
+### Patch Changes
+
+- Updated dependencies [a5e5561]
+  - @octanejs/cli@0.4.1
+
+## 0.0.26
+
+### Patch Changes
+
+- 9170304: `octane create --template data` (and `npm create octane -- --template data`, or `octane init --mode data`) scaffolds the `fullstack` app with `octane/data`: a reading list at `/books` that loads and adds books through a data worker. It writes the contracts (`src/books.data.ts`), their handler (`src/server/data.ts`), the module server function the store calls (`src/data.tsrx`), the data client the build makes the data worker from (`src/data.client.ts`, with `dataClient` in `vite.config.ts`), and the config's `data` module (`src/store.ts`), and installs `zod`. The server renders the list in a store per request and seeds the page with it; the browser's store, opened with `openDataStore` over the data worker, starts from that seed, so hydration loads nothing. Adding a book is a native form (`form` fields on `addBook`, and the handler's `forms` middleware before `/books`), so it works before the page hydrates and without JavaScript; set `FORMS_SECRET` to sign its tokens across server processes.
+- Updated dependencies [930e83a]
+- Updated dependencies [9170304]
+  - @octanejs/cli@0.4.0
+
+## 0.0.25
+
+### Patch Changes
+
+- Updated dependencies [08303f1]
+  - @octanejs/cli@0.3.6
+
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [9507c7b]
+- Updated dependencies [aea2f15]
+  - @octanejs/cli@0.3.5
+
+## 0.0.23
+
+### Patch Changes
+
+- Updated dependencies [21f3bbf]
+- Updated dependencies [3378352]
+  - @octanejs/cli@0.3.4
+
+## 0.0.22
+
+### Patch Changes
+
+- Updated dependencies [d62c24e]
+- Updated dependencies [a222919]
+- Updated dependencies [0c8ec2f]
+- Updated dependencies [134d36c]
+  - @octanejs/cli@0.3.3
+
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [0bdbad9]
+- Updated dependencies [0bdbad9]
+  - @octanejs/cli@0.3.2
+
+## 0.0.20
+
+### Patch Changes
+
+- Updated dependencies [2b78b6b]
+  - @octanejs/cli@0.3.1
+
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [722b602]
+- Updated dependencies [3430ec0]
+- Updated dependencies [d6f5536]
+- Updated dependencies [4fc96cf]
+- Updated dependencies [58ddff8]
+- Updated dependencies [b4e303d]
+- Updated dependencies [86cf9cb]
+  - @octanejs/cli@0.3.0
+
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [eadfb51]
+- Updated dependencies [861096c]
+  - @octanejs/cli@0.2.4
+
+## 0.0.17
+
+### Patch Changes
+
+- Updated dependencies [d8e2d9f]
+- Updated dependencies [a133016]
+- Updated dependencies [74f22dd]
+  - @octanejs/cli@0.2.3
+
+## 0.0.16
+
+### Patch Changes
+
+- Updated dependencies [3557100]
+  - @octanejs/cli@0.2.2
+
+## 0.0.15
+
+### Patch Changes
+
+- Updated dependencies [8996380]
+  - @octanejs/cli@0.2.1
+
+## 0.0.14
+
+### Patch Changes
+
+- Updated dependencies [6651f44]
+- Updated dependencies [6651f44]
+  - @octanejs/cli@0.2.0
+
+## 0.0.13
+
+### Patch Changes
+
+- Updated dependencies [09565b4]
+  - @octanejs/cli@0.1.0
+
+## 0.0.12
+
+### Patch Changes
+
+- Updated dependencies [45ee943]
+  - @octanejs/cli@0.0.12
+
+## 0.0.11
+
+### Patch Changes
+
+- Updated dependencies [5ead1ff]
+  - @octanejs/cli@0.0.11
+
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [888e71d]
+- Updated dependencies [527358c]
+  - @octanejs/cli@0.0.10
+
+## 0.0.9
+
+### Patch Changes
+
+- Updated dependencies [8adc693]
+  - @octanejs/cli@0.0.9
+
 ## 0.0.8
 
 ### Patch Changes

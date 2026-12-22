@@ -9,6 +9,7 @@
  * diagnostic before a sentinel can affect server behavior.
  */
 import { builders as b, parseModule } from '@tsrx/core';
+import { inheritGeneratedOrigin } from './generated-origin.js';
 import { print as esrapPrint } from 'esrap';
 import esrapTsx from 'esrap/languages/tsx';
 
@@ -151,12 +152,16 @@ export function createClientReferenceManifest(entries) {
 /** Return the runtime import/re-export requests that a bundler should resolve. */
 export function findStaticRuntimeImportRequests(source, filename = 'unknown') {
 	let ast;
-	try {
-		ast = parseModule(source, filename);
-	} catch {
-		// The owning compiler/parser will report the useful syntax diagnostic. Import
-		// classification is an adapter prepass and must not replace it.
-		return [];
+	if (source && typeof source === 'object' && source.type === 'Program') {
+		ast = source;
+	} else {
+		try {
+			ast = parseModule(source, filename);
+		} catch {
+			// The owning compiler/parser will report the useful syntax diagnostic. Import
+			// classification is an adapter prepass and must not replace it.
+			return [];
+		}
 	}
 	const requests = new Set();
 	for (const statement of ast.body ?? []) {
@@ -256,34 +261,6 @@ function collectRuntimeExports(ast, filename) {
 		.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 }
 
-/**
- * Generated stub scaffolding has no authored syntax of its own, but every
- * printed node still inherits a source origin so the auxiliary module carries
- * a useful esrap map. The tree is compiler-owned; parsed nodes are never
- * embedded or mutated.
- */
-function inheritGeneratedOrigin(root, origin) {
-	const seen = new WeakSet();
-	const visit = (value) => {
-		if (!value || typeof value !== 'object' || seen.has(value)) return;
-		seen.add(value);
-		if (Array.isArray(value)) {
-			for (const item of value) visit(item);
-			return;
-		}
-		if (typeof value.type === 'string' && value.loc == null && origin?.loc != null) {
-			value.start = origin.start;
-			value.end = origin.end;
-			value.loc = origin.loc;
-		}
-		for (const [key, child] of Object.entries(value)) {
-			if (key !== 'loc' && key !== 'metadata') visit(child);
-		}
-	};
-	visit(root);
-	return root;
-}
-
 function createProgram(body, origin) {
 	return inheritGeneratedOrigin(
 		{
@@ -318,8 +295,19 @@ function clientOnlyStubVisitors() {
 	};
 }
 
+/**
+ * esrap maps every located node's start and end, and a Program starts at
+ * offset 0 whatever comes first, so its mark would shadow the first statement's
+ * own at generated column 0 and map an empty module.
+ */
+export function withoutProgramLoc(node) {
+	if (node.type !== 'Program' || !node.loc) return node;
+	const { loc, ...program } = node;
+	return program;
+}
+
 function printClientOnlyServerStub(program, source, filename, exports) {
-	const printed = esrapPrint(program, clientOnlyStubVisitors(), {
+	const printed = esrapPrint(withoutProgramLoc(program), clientOnlyStubVisitors(), {
 		sourceMapSource: filename,
 		sourceMapContent: source,
 	});
@@ -585,7 +573,20 @@ export function assertNoLiveClientOnlyImports(
 		// smuggle a client-only binding into the server graph.
 		if (node.type === 'TSEnumDeclaration') {
 			if (node.declare !== true) {
-				for (const member of node.members ?? []) visit(member.initializer, member, 'initializer');
+				// Inside an enum, its member names shadow outer bindings: `B = A`
+				// reads the member `A`, not an import named `A`.
+				const members = node.body?.members ?? [];
+				const bindings = new Set();
+				for (const member of members) {
+					const name = member.computed ? null : astName(member.id);
+					if (name !== null) bindings.add(name);
+				}
+				scopes.push(bindings);
+				for (const member of members) {
+					if (member.computed) visit(member.id, member, 'id');
+					visit(member.initializer, member, 'initializer');
+				}
+				scopes.pop();
 			}
 			return;
 		}

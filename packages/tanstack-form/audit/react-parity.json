@@ -38,9 +38,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -51,7 +51,7 @@
       "environment": "workspace-node",
       "project": "tanstack-form-differential",
       "evidenceOrigin": "repo-authored",
-      "notes": "Runs one exact shared values, validation, array, and reset scenario against @tanstack/react-form@1.33.2.",
+      "notes": "Runs one exact shared values, validation, array, and reset scenario against @tanstack/react-form@1.33.5.",
       "files": [
         {
           "path": "packages/tanstack-form/tests/differential/parity.test.ts",
@@ -73,17 +73,17 @@
         {
           "path": "packages/tanstack-form/tests/_fixtures/parity.tsrx",
           "role": "support",
-          "sha256": "99090526cd01879e1a479225af0b9486a15f7f3281e666d10ae5d839103ecc7c"
+          "sha256": "ca950df29bf29707b81cb4efe8a82e0f75042e09adb6e373c94876a9056aad5f"
         },
         {
           "path": "packages/tanstack-form/audit/test-classifications.json",
           "role": "support",
-          "sha256": "a5d4378ef69b3c29e26d40ce774c5ef9149c357318f26de63bfc695f2b616fd4"
+          "sha256": "89e3c5b4b19af23b51146e9f6127b14b0d2570873c0ef07c47e50cf72465d282"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     },
@@ -133,12 +133,12 @@
         {
           "path": "packages/tanstack-form/tests/_fixtures/upstream/useField.tsrx",
           "role": "support",
-          "sha256": "59048dc5ce4fdb02adb39045045639d8215d9d741f462ae44bf44f52b82ee877"
+          "sha256": "ae296aaf53b1477cdeab37d665b0eadeb960e555ebad22225e0ebffb861d6720"
         },
         {
           "path": "packages/tanstack-form/tests/_fixtures/upstream/useForm.tsrx",
           "role": "support",
-          "sha256": "078157bdd42f70365f5b30ae5989a19d2495ce195efeca321ce95d7a6cb065b5"
+          "sha256": "7c2a29a9ed2f327c76cb492a619fd824d5d2aa6c14e302924967490892a139ca"
         },
         {
           "path": "packages/tanstack-form/tests/_fixtures/upstream/useFormGroup.tsrx",
@@ -148,7 +148,7 @@
         {
           "path": "packages/tanstack-form/audit/test-classifications.json",
           "role": "support",
-          "sha256": "a5d4378ef69b3c29e26d40ce774c5ef9149c357318f26de63bfc695f2b616fd4"
+          "sha256": "89e3c5b4b19af23b51146e9f6127b14b0d2570873c0ef07c47e50cf72465d282"
         }
       ]
     },
@@ -181,12 +181,12 @@
         {
           "path": "packages/tanstack-form/typetests/createFormHook.test-d.tsx",
           "role": "support",
-          "sha256": "919249164828917e26354f87a649fac2d2b5fe2b4597296a287af2a39f0458fa"
+          "sha256": "33ded9edadcbaefa35633154c6ee7f2dc880b0d3711cd5f4f73cdd8f2f813470"
         },
         {
           "path": "packages/tanstack-form/typetests/useField.test-d.tsx",
           "role": "support",
-          "sha256": "50cf05a147d2f504334b09cf0b2ac1233ea7240774c695127169e1f5dc16386a"
+          "sha256": "1d70b82de2f48003d1731ed6e14299f6072d2860cc447ef5e254419999e49954"
         },
         {
           "path": "packages/tanstack-form/typetests/useForm.test-d.tsx",
@@ -201,7 +201,7 @@
         {
           "path": "packages/tanstack-form/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "9df6d95808c5ba22be1b2826a2d2c97ea22673dbcc5d840bb862cd4684c7a0aa"
+          "sha256": "c801062e036ac60d1ef914662d1ec111f806b76d7252ef0a763b808e32de94aa"
         }
       ]
     }

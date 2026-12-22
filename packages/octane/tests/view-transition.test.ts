@@ -1,12 +1,13 @@
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 /**
  * ViewTransition feature tests (octane-side coverage beyond the conformance
  * ports in conformance/view-transition.test.ts): addTransitionType types
  * reaching callbacks + per-type class maps, 'none' deactivation, name/class
  * style application inside the transition window, the callback instance's
- * pseudo-element handles, cleanup-before-next-fire, and share viewport decay.
+ * pseudo-element handles, cleanup-on-finish, and share viewport decay.
  * jsdom environment via the shared conformance mock helper.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act } from './_helpers';
 import { createRoot, startTransition, addTransitionType, type Root } from '../src/index.js';
 import { compile } from '../src/compiler/compile.js';
@@ -25,17 +26,28 @@ import {
 	FirstBoundaryRevealApp,
 	ClickUpdateApp,
 	PlainClickApp,
+	RenderErrorApp,
+	NestedSiblingsApp,
+	StagedTemplateApp,
+	BoundaryRowsApp,
+	CaptureFreeBoundaryRows,
 } from './_fixtures/view-transition-features.tsrx';
+import { installTestClock, type TestClock } from 'octane/testing';
+
+let clock: TestClock;
+beforeEach(() => {
+	clock = installTestClock();
+});
+afterEach(() => {
+	clock.uninstall();
+});
 
 function evalServer(source: string, filename: string): Record<string, any> {
-	let code = compile(source, filename, { mode: 'server' }).code;
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane(?:\/server)?['"];?/g,
-		(_match, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export function (\w+)/g, '__exports.$1 = function $1');
-	return new Function('__rt', '__exports', code + '\nreturn __exports;')(ServerRuntime, {});
+	return loadCompiledFixtureSource(source, {
+		id: filename,
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
 
 describe('ViewTransition server output', () => {
@@ -102,6 +114,69 @@ describe('ViewTransition server output', () => {
 		expect(html).not.toContain('vt-exit-x');
 		expect(html).not.toContain('vt-enter=');
 		expect(html).not.toContain('vt-exit=');
+	});
+
+	it('keeps ordinary Suspense arm markup in buffered and streamed output', async () => {
+		const mod = evalServer(
+			`
+				import { use } from 'octane';
+				export function Content() @{
+					@try { <x-arm id="content" title="ordinary">{'ready'}</x-arm> }
+					@pending { <i>{'waiting'}</i> }
+				}
+				export function Pending(props) @{
+					@try { <span id="settled" title="ordinary">{use(props.promise) as string}</span> }
+					@pending { <x-arm id="fallback" data-phase="waiting">{'waiting'}</x-arm> }
+				}
+			`,
+			'ordinary-suspense-arms.tsrx',
+		);
+		const content = document.createElement('div');
+		content.innerHTML = ServerRuntime.renderToString(mod.Content).html;
+		const contentArm = content.querySelector('#content')!;
+		expect(contentArm.getAttribute('title')).toBe('ordinary');
+		expect(contentArm.textContent).toBe('ready');
+
+		const fallback = document.createElement('div');
+		fallback.innerHTML = ServerRuntime.renderToString(mod.Pending, {
+			promise: new Promise<string>(() => {}),
+		}).html;
+		const fallbackArm = fallback.querySelector('#fallback')!;
+		expect(fallbackArm.getAttribute('data-phase')).toBe('waiting');
+		expect(fallbackArm.textContent).toBe('waiting');
+
+		let resolve!: (value: string) => void;
+		const promise = new Promise<string>((done) => {
+			resolve = done;
+		});
+		const chunks: string[] = [];
+		let finish!: () => void;
+		const ended = new Promise<void>((done) => {
+			finish = done;
+		});
+		ServerRuntime.renderToPipeableStream(mod.Pending, { promise }).pipe({
+			write: (chunk: string) => chunks.push(chunk),
+			end: finish,
+		});
+		const shell = document.createElement('div');
+		shell.innerHTML = chunks.join('');
+		const shellFallback = shell.querySelector('#fallback')!;
+		expect(shellFallback.getAttribute('data-phase')).toBe('waiting');
+		expect(shellFallback.textContent).toBe('waiting');
+		resolve('streamed');
+		await ended;
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		try {
+			container.innerHTML = chunks.join('');
+			activateStreamedMarkup(container);
+			const settled = container.querySelector('#settled')!;
+			expect(settled.getAttribute('title')).toBe('ordinary');
+			expect(settled.textContent).toBe('streamed');
+		} finally {
+			container.remove();
+			resetStreamRuntimeGlobals();
+		}
 	});
 
 	it('annotates and claims the first visible element past quoted tag delimiters', () => {
@@ -179,7 +254,7 @@ describe('ViewTransition server output', () => {
 			expect(content.textContent).toBe('ready');
 			expect(content.getAttribute('vt-name')).toBe('outer-name');
 			expect(content.getAttribute('vt-update')).toBe('fade');
-			expect(content.getAttribute('vt-share')).toBe('pair');
+			expect(content.getAttribute('vt-share')).toBe('fade');
 		} finally {
 			container.remove();
 			resetStreamRuntimeGlobals();
@@ -261,6 +336,116 @@ describe('ViewTransition features', () => {
 		(document as never as Record<string, any>)['startViewTransition'] = origSVT;
 	});
 
+	it('skips ViewTransition rows that close over nothing but the item', async () => {
+		const counted = (id: string, label: string) => {
+			let reads = 0;
+			return {
+				id,
+				get label() {
+					reads += 1;
+					return label + ':' + reads;
+				},
+			};
+		};
+		const kept = [counted('r0', 'a'), counted('r2', 'c')];
+		await act(() => {
+			root.render(CaptureFreeBoundaryRows, {
+				rows: [kept[0]!, counted('r1', 'b'), kept[1]!],
+			});
+		});
+		const hosts = [...container.querySelectorAll('li')];
+		expect(hosts.map((li) => li.textContent)).toEqual(['a:1', 'b:1', 'c:1']);
+
+		// A fresh array keeps the two survivor objects and replaces the middle row.
+		// The survivors' labels must stay at their first read.
+		await act(() => {
+			root.render(CaptureFreeBoundaryRows, {
+				rows: [kept[0]!, counted('r1', 'b2'), kept[1]!],
+			});
+		});
+		const rows = [...container.querySelectorAll('li')];
+		expect(rows.map((li) => li.textContent)).toEqual(['a:1', 'b2:1', 'c:1']);
+		expect(rows[0]).toBe(hosts[0]);
+		expect(rows[2]).toBe(hosts[2]);
+	});
+
+	it('animates exactly the list rows whose boundary content changed', async () => {
+		const updated: string[] = [];
+		const onUpdate = (instance: { name: string }) => updated.push(instance.name);
+		const rowsOf = (labels: string[]) => labels.map((label, i) => ({ id: 'r' + i, label }));
+		const first = rowsOf(['a', 'b', 'c', 'd']);
+		await act(() => {
+			startTransition(() => root.render(BoundaryRowsApp, { rows: first, tone: 'x', onUpdate }));
+		});
+		const hosts = [...container.querySelectorAll('li')];
+
+		// Same row objects in a fresh array, one replaced: only that row's boundary updates.
+		const second = [first[0], { id: 'r1', label: 'b, now much longer' }, first[2], first[3]];
+		await act(() => {
+			startTransition(() => root.render(BoundaryRowsApp, { rows: second, tone: 'x', onUpdate }));
+		});
+		expect(container.querySelector('#r1')!.textContent).toBe('b, now much longer');
+		expect(updated).toHaveLength(1);
+		expect([...container.querySelectorAll('li')]).toEqual(hosts);
+
+		// A captured parent value changes every row: every row re-renders and none is stale.
+		updated.length = 0;
+		await act(() => {
+			startTransition(() => root.render(BoundaryRowsApp, { rows: second, tone: 'y', onUpdate }));
+		});
+		expect([...container.querySelectorAll('li')].map((li) => li.dataset.tone)).toEqual([
+			'y',
+			'y',
+			'y',
+			'y',
+		]);
+		expect([...container.querySelectorAll('li')]).toEqual(hosts);
+	});
+
+	async function captureUnchangedSibling(outerUpdate: string) {
+		const props = { text: 'Short', outerUpdate };
+		await act(() => {
+			startTransition(() => {
+				root.render(NestedSiblingsApp, props);
+			});
+		});
+		const unchanged = container.querySelector('#unchanged') as HTMLElement;
+		const sides = { old: '', new: '' };
+		const origSVT = (document as never as Record<string, any>)['startViewTransition'];
+		(document as never as Record<string, any>)['startViewTransition'] = (opts: {
+			update: () => void;
+		}) =>
+			origSVT({
+				update: () => {
+					sides.old = unchanged.style.getPropertyValue('view-transition-name');
+					opts.update();
+					sides.new = unchanged.style.getPropertyValue('view-transition-name');
+				},
+			});
+		try {
+			await act(() => {
+				startTransition(() => {
+					root.render(NestedSiblingsApp, { ...props, text: 'Much longer content here' });
+				});
+			});
+		} finally {
+			(document as never as Record<string, any>)['startViewTransition'] = origSVT;
+		}
+		return sides;
+	}
+
+	// An old-only snapshot would play the nested update class over the ancestor's new snapshot, which already paints the element.
+	it('pairs the old capture of an unchanged nested boundary under an updating ancestor', async () => {
+		const sides = await captureUnchangedSibling('auto');
+		expect(sides.old).not.toBe('');
+		expect(sides.new).toBe(sides.old);
+	});
+
+	it('gives an unchanged nested boundary no new capture when no ancestor updates', async () => {
+		const sides = await captureUnchangedSibling('none');
+		expect(sides.new).toBe('');
+	});
+
 	it("a type map resolving 'none' deactivates the boundary (no callback)", async () => {
 		let updates = 0;
 		const props = {
@@ -293,7 +478,7 @@ describe('ViewTransition features', () => {
 		expect(updates).toBe(1);
 	});
 
-	it('share decays to exit/enter when the exiting side is out of the viewport', async () => {
+	it('does not activate an offscreen shared pair', async () => {
 		let shares = 0,
 			exits = 0,
 			enters = 0;
@@ -316,8 +501,8 @@ describe('ViewTransition features', () => {
 		});
 		shares = exits = enters = 0;
 
-		// Move the exiting element far off-screen: the pre-drain rect capture
-		// sees it out of the viewport, so the named pair decays (React's rule).
+		// Both captures are outside the viewport. The named pair is ineligible
+		// for sharing and neither side has a visible enter or exit animation.
 		Element.prototype.getBoundingClientRect = function () {
 			return new DOMRect(0, -5000, 100, 20);
 		};
@@ -329,8 +514,8 @@ describe('ViewTransition features', () => {
 		});
 
 		expect(shares).toBe(0);
-		expect(exits).toBe(1);
-		expect(enters).toBe(1);
+		expect(exits).toBe(0);
+		expect(enters).toBe(0);
 	});
 
 	it('routes a standalone Suspense reveal through startViewTransition (boundary updates)', async () => {
@@ -392,6 +577,36 @@ describe('ViewTransition features', () => {
 		expect(enters).toBe(1);
 	});
 
+	it('never starts a transition on the inert template document of a staged boundary', async () => {
+		const documentStart = (document as any).startViewTransition;
+		delete (document as any).startViewTransition;
+		const owners: Document[] = [];
+		// Browsers expose the method on every Document and return null without a browsing context.
+		Object.defineProperty(Document.prototype, 'startViewTransition', {
+			configurable: true,
+			value(this: Document, input: { update: () => void | Promise<void> }) {
+				owners.push(this);
+				return this.defaultView === null ? null : documentStart.call(this, input);
+			},
+		});
+		try {
+			await act(() => {
+				root.render(StagedTemplateApp, { page: false });
+			});
+			await act(() => {
+				startTransition(() => {
+					root.render(StagedTemplateApp, { page: true });
+				});
+			});
+		} finally {
+			delete (Document.prototype as any).startViewTransition;
+			(document as any).startViewTransition = documentStart;
+		}
+		expect(container.textContent).toBe('page');
+		expect(owners.length).toBeGreaterThan(0);
+		expect(owners.every((owner) => owner === document)).toBe(true);
+	});
+
 	it('routes delegated click transitions through startViewTransition, including while in flight', async () => {
 		let updates = 0;
 		await act(() => {
@@ -404,36 +619,55 @@ describe('ViewTransition features', () => {
 		expect(vt.calls).toHaveLength(0);
 		expect(container.querySelector('div')?.textContent).toBe('Short');
 
-		// The mock's update callback is synchronous but its finished promise settles
-		// in a microtask. A second immediate click therefore exercises the controller's
-		// in-flight path instead of merely repeating the idle case.
-		await act(async () => {
-			const button = container.querySelector('button')!;
-			button.click();
-			button.click();
-			await Promise.resolve();
-		});
+		// A delegated click's transition flushes in a later host task (#1864), which
+		// routes it through startViewTransition. Hold the first transition's
+		// `finished` promise open so the second click's batch lands while it is in
+		// flight and exercises the controller's in-flight path instead of repeating
+		// the idle case.
+		const finishes: Array<() => void> = [];
+		(document as never as Record<string, unknown>)['startViewTransition'] = (
+			input: (() => void) | { update: () => void },
+		) => {
+			const options = typeof input === 'function' ? { update: input } : input;
+			vt.calls.push({ options });
+			options.update();
+			return {
+				ready: Promise.resolve(),
+				finished: new Promise<void>((resolve) => finishes.push(resolve)),
+				skipTransition() {},
+			};
+		};
+		const button = container.querySelector('button')!;
+		button.click();
+		await Promise.resolve();
+		expect(vt.calls).toHaveLength(0);
+		await clock.advance(0);
+		expect(vt.calls).toHaveLength(1);
+		button.click();
+		await clock.advance(0);
+		// The second transition waits for the first to finish rather than
+		// interrupting it.
+		expect(vt.calls).toHaveLength(1);
+		finishes[0]();
+		await act(async () => {});
 
 		expect(vt.calls).toHaveLength(2);
 		expect(updates).toBe(2);
 		expect(container.querySelector('div')?.textContent).toBe('Short');
+		// Settle the second transition so no in-flight state outlives this test.
+		for (const finish of finishes) finish();
+		await act(async () => {});
 	});
 
-	it('skips an asynchronous native transition when a click touches no boundary', async () => {
+	it('starts no native transition when a click touches no boundary', async () => {
 		let calls = 0;
-		let skips = 0;
 		(document as never as Record<string, unknown>)['startViewTransition'] = (
-			update: () => void,
+			input: (() => void) | { update: () => void },
 		) => {
 			calls++;
+			const update = typeof input === 'function' ? input : input.update;
 			const updated = Promise.resolve().then(update);
-			return {
-				ready: updated,
-				finished: updated,
-				skipTransition: () => {
-					skips++;
-				},
-			};
+			return { ready: updated, finished: updated, skipTransition() {} };
 		};
 
 		await act(() => root.render(PlainClickApp));
@@ -442,12 +676,12 @@ describe('ViewTransition features', () => {
 			await Promise.resolve();
 		});
 
-		expect(calls).toBe(1);
-		expect(skips).toBe(1);
+		// A document transition here would hit-test the next click to <html>.
+		expect(calls).toBe(0);
 		expect(container.querySelector('div')?.textContent).toBe('Count: 1');
 	});
 
-	it('runs the previous callback cleanup before the next activation fires', async () => {
+	it('runs each callback cleanup when its native animation finishes', async () => {
 		const log: string[] = [];
 		const props = {
 			text: 'One',
@@ -470,13 +704,47 @@ describe('ViewTransition features', () => {
 				root.render(CleanupApp, { ...props, text: 'Two much longer' });
 			});
 		});
-		expect(log).toEqual(['fire']);
+		expect(log).toEqual(['fire', 'cleanup']);
 
 		await act(() => {
 			startTransition(() => {
 				root.render(CleanupApp, { ...props, text: 'Three even longer still' });
 			});
 		});
-		expect(log).toEqual(['fire', 'cleanup', 'fire']);
+		expect(log).toEqual(['fire', 'cleanup', 'fire', 'cleanup']);
+	});
+
+	it('surfaces a render error thrown inside an animated transition to the caller', async () => {
+		const recoverable: unknown[] = [];
+		const errorContainer = document.createElement('div');
+		document.body.appendChild(errorContainer);
+		const errorRoot = createRoot(errorContainer, {
+			onRecoverableError: (error) => {
+				recoverable.push(error);
+			},
+		});
+		try {
+			await act(() => {
+				startTransition(() => {
+					errorRoot.render(RenderErrorApp, { error: null });
+				});
+			});
+			expect(errorContainer.textContent).toBe('ok');
+
+			// The same uncaught render error an unwrapped commit reports: act()
+			// rejects with it, and the recoverable channel stays reserved for native
+			// transition failures.
+			await expect(
+				act(() => {
+					startTransition(() => {
+						errorRoot.render(RenderErrorApp, { error: new Error('boom') });
+					});
+				}),
+			).rejects.toThrow('boom');
+			expect(recoverable).toEqual([]);
+		} finally {
+			errorRoot.unmount();
+			errorContainer.remove();
+		}
 	});
 });

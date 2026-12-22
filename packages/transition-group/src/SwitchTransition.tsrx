@@ -97,9 +97,9 @@ export function SwitchTransition(props: SwitchTransitionProps) @{
 		}
 	}
 
-	<TransitionGroupContext.Provider
-		value={{ isMounting: !appeared.current }}
-	>{output}</TransitionGroupContext.Provider>
+	<TransitionGroupContext value={{ isMounting: !appeared.current }}>
+		{output}
+	</TransitionGroupContext>
 }
 
 export default SwitchTransition;

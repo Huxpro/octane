@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Context, Middleware } from '@octanejs/app-core';
+import type { Context, Middleware, RpcRequestOptions } from '@octanejs/app-core';
+import { executeServerFunction, executeServerFunctionStream } from 'octane/server';
 import { createHandler } from '../src/server/production.js';
 import { getRequestContext, tryGetRequestContext } from '../src/server/request-context.js';
 import { createRpcRegistry } from '../src/server/rpc-registry.js';
+import { handleRpcRequest } from '../src/server/rpc.js';
 
 const TEMPLATE = `<!doctype html>
 <html><head><!--ssr-head--></head><body><div id="root"><!--ssr-body--></div>
@@ -256,7 +259,17 @@ describe('server-function HTTP security', () => {
 
 	it('preserves authorization middleware responses for a trusted cross-origin request', async () => {
 		const authorization = vi.fn(
-			() => new Response('Unauthorized', { status: 401, headers: { Vary: 'Accept-Encoding' } }),
+			() =>
+				new Response('Unauthorized', {
+					status: 401,
+					headers: {
+						Vary: 'Accept-Encoding',
+						'Access-Control-Expose-Headers': 'Retry-After, X-Request-Id',
+						'Retry-After': '60',
+						'X-Request-Id': 'request-123',
+						'Octane-RPC-Outcome': 'completed',
+					},
+				}),
 		);
 		const { action, handler } = createRpcHandler({
 			allowedOrigins: ['https://trusted.octane.test'],
@@ -270,9 +283,53 @@ describe('server-function HTTP security', () => {
 		expect(await response.text()).toBe('Unauthorized');
 		expect(response.headers.get('access-control-allow-origin')).toBe('https://trusted.octane.test');
 		expect(response.headers.get('vary')).toBe('Accept-Encoding, Origin');
+		expect(response.headers.get('retry-after')).toBe('60');
+		expect(response.headers.get('x-request-id')).toBe('request-123');
+		expect(response.headers.get('octane-rpc-outcome')).toBe('rejected');
+		expect(
+			response.headers
+				.get('access-control-expose-headers')
+				?.toLowerCase()
+				.split(',')
+				.map((name) => name.trim()),
+		).toEqual(expect.arrayContaining(['retry-after', 'x-request-id', 'octane-rpc-outcome']));
 		expect(authorization).toHaveBeenCalledOnce();
 		expect(action).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['retry-after, OCTANE-rpc-OUTCOME', ['retry-after', 'octane-rpc-outcome']],
+		['*', ['*', 'octane-rpc-outcome']],
+		['', ['octane-rpc-outcome']],
+		[undefined, ['octane-rpc-outcome']],
+	] as const)(
+		'preserves the middleware expose list %s alongside the RPC outcome',
+		async (expose, names) => {
+			const headers = new Headers({ 'Retry-After': '60' });
+			if (expose !== undefined) headers.set('Access-Control-Expose-Headers', expose);
+			const middleware = vi.fn(() => new Response('Rate limited', { status: 429, headers }));
+			const { action, handler } = createRpcHandler({
+				allowedOrigins: ['https://trusted.octane.test'],
+				middlewares: [middleware],
+			});
+			const response = await handler(
+				rpcRequest({ headers: { Origin: 'https://trusted.octane.test' } }),
+			);
+
+			expect(response.status).toBe(429);
+			expect(await response.text()).toBe('Rate limited');
+			expect(response.headers.get('octane-rpc-outcome')).toBe('rejected');
+			expect(
+				response.headers
+					.get('access-control-expose-headers')
+					?.toLowerCase()
+					.split(',')
+					.map((name) => name.trim()),
+			).toEqual(expect.arrayContaining([...names]));
+			expect(middleware).toHaveBeenCalledOnce();
+			expect(action).not.toHaveBeenCalled();
+		},
+	);
 
 	it('exposes only sanitized RPC errors to an explicitly trusted cross-origin browser', async () => {
 		const secret = 'private database password';
@@ -562,6 +619,57 @@ describe('server-function HTTP security', () => {
 		expect(action).not.toHaveBeenCalled();
 		expect(loggedError).toHaveBeenCalledOnce();
 	});
+});
+
+describe('streamed RPC response cancellation', () => {
+	it.each(['body', 'request'] as const)(
+		'releases a late upstream after %s cancellation before the first response read',
+		async (cancellation) => {
+			const setup = Promise.withResolvers<AsyncIterable<string>>();
+			const started = Promise.withResolvers<void>();
+			const cancellationController = new AbortController();
+			const cancelled = vi.fn();
+			const upstream = new ReadableStream<string>({ cancel: cancelled }, { highWaterMark: 0 });
+			const iterable = upstream.values();
+			const options: RpcRequestOptions = {
+				asyncContext: new AsyncLocalStorage(),
+				resolveFunction: () => () => {
+					started.resolve();
+					return setup.promise;
+				},
+				executeServerFunction,
+				streamServerFunction: executeServerFunctionStream,
+			};
+			const response = await handleRpcRequest(
+				new Request('https://octane.test/_$_ripple_rpc_$_/deadbeef', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Accept: 'application/x-octane-rpc+ndjson',
+					},
+					body: '[1,["array",[]]]',
+					signal: cancellationController.signal,
+				}),
+				options,
+			);
+			await started.promise;
+			try {
+				expect(response.status).toBe(200);
+				expect(response.bodyUsed).toBe(false);
+				if (cancellation === 'request') cancellationController.abort();
+				else await response.body!.cancel();
+				setup.resolve(iterable);
+				await setImmediate();
+				expect(cancelled).toHaveBeenCalledOnce();
+				expect(upstream.locked).toBe(false);
+			} finally {
+				setup.resolve(iterable);
+				cancellationController.abort();
+				await response.body!.cancel().catch(() => {});
+				await iterable.return?.();
+			}
+		},
+	);
 });
 
 describe('server-function id registry', () => {

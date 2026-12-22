@@ -10,16 +10,9 @@
     "integrity": "sha256:d062e21bae0c864c3559707c0451edabc0aac32a22eda239064a3faa7c9f1b21",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/vaul/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/vaul/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/vaul/tests"],
       "include": ["\\.test\\.ts$"],
@@ -41,9 +34,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -80,7 +73,7 @@
         {
           "path": "scripts/react-parity/playwright-full-runner.mjs",
           "role": "support",
-          "sha256": "20701aea9b5e5f5249a2559f847aac79cb28f9e0bb5d24d3ef50b06101205a02"
+          "sha256": "23bfcd3ad08ac13b98aa002a8c55fb05f986d98096f557f716c9124e1df2da65"
         },
         {
           "path": "packages/vaul/audit/provenance.json",
@@ -161,7 +154,7 @@
         {
           "path": "packages/vaul/tsconfig.json",
           "role": "support",
-          "sha256": "a42fbdc850941411a0bda3a8aafa26008bfc772b7964e447a8c042e3096e1605"
+          "sha256": "ce5308bbf5481fc976e394aab7d0e563d036cecca4f388cdb393e891e3a75132"
         },
         {
           "path": "packages/vaul/typetests/assertions.md",
@@ -283,7 +276,7 @@
         {
           "path": "packages/vaul/tests/browser/harness/main.tsrx",
           "role": "support",
-          "sha256": "0c1d24f0e67a7b9013389d54bdd80871cf1b63fdd61b6ac0fdb7c058ef644b35"
+          "sha256": "9928a6e21b49fe5565d75c34aab9ddd9994d108d469ed329d9e4fecbd1df51f7"
         },
         {
           "path": "packages/vaul/tests/browser/harness/index.html",

@@ -14,15 +14,8 @@
 import { useRef, useMemo, useEffect } from 'octane';
 import { hydrate } from '@tanstack/query-core';
 import { resolveClient } from './context.ts';
-import type { OctaneNode } from 'octane';
-import type { DehydratedState, HydrateOptions, QueryClient } from '@tanstack/query-core';
-
-type HydrationBoundaryProps = {
-	state?: unknown;
-	options?: HydrateOptions;
-	queryClient?: QueryClient;
-	children?: OctaneNode;
-};
+import type { DehydratedState } from '@tanstack/query-core';
+import type { HydrationBoundaryProps } from './types';
 
 export function HydrationBoundary(props: HydrationBoundaryProps) @{
 	const client = resolveClient(props.queryClient);
@@ -49,10 +42,11 @@ export function HydrationBoundary(props: HydrationBoundaryProps) @{
 				} else {
 					const hydrationIsNewer =
 						dehydratedQuery.state.dataUpdatedAt > existingQuery.state.dataUpdatedAt ||
-							dehydratedQuery.promise && existingQuery.state.status !== 'pending' &&
-								existingQuery.state.fetchStatus !== 'fetching' &&
-								dehydratedQuery.dehydratedAt !== undefined &&
-								dehydratedQuery.dehydratedAt > existingQuery.state.dataUpdatedAt;
+						(dehydratedQuery.promise &&
+							existingQuery.state.status !== 'pending' &&
+							existingQuery.state.fetchStatus !== 'fetching' &&
+							dehydratedQuery.dehydratedAt !== undefined &&
+							dehydratedQuery.dehydratedAt > existingQuery.state.dataUpdatedAt);
 					if (hydrationIsNewer) {
 						existingQueries.push(dehydratedQuery);
 					}
@@ -77,7 +71,5 @@ export function HydrationBoundary(props: HydrationBoundaryProps) @{
 		}
 	}, [client, hydrationQueue]);
 
-	<>
-		{props.children}
-	</>
+	<>{props.children}</>
 }

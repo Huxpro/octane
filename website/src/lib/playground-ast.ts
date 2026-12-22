@@ -36,6 +36,10 @@ const primitiveText = (value: unknown): string => {
 const childPath = (path: string, key: string, array: boolean): string =>
 	array ? `${path}[${key}]` : `${path}.${key}`;
 
+// Not structural: `metadata` holds pre-transform copies of nodes, and
+// `@tsrx/core` keeps the parser's tokens on the Program.
+const SKIPPED_KEYS = new Set(['metadata', 'loc', 'tsrx_tokens', 'tsrx_keyword_tokens']);
+
 /**
  * Convert the parser's object graph into a cycle-safe tree for display. Every
  * enumerable field remains visible; shared/cyclic values become an explicit
@@ -147,7 +151,7 @@ export function preparePlaygroundAst(value: unknown): PreparedPlaygroundAst {
 					childPath(path, childKey, array),
 					node,
 					depth + 1,
-					structural && childKey !== 'metadata',
+					structural && !SKIPPED_KEYS.has(childKey),
 				),
 			);
 		}
@@ -185,7 +189,7 @@ export function collectAuthoredRanges(value: unknown): AstRange[] {
 			ranges.push({ from, to });
 		}
 		for (const key in record) {
-			if (key === 'metadata' || key === 'loc') continue;
+			if (SKIPPED_KEYS.has(key)) continue;
 			visit(record[key]);
 		}
 	};
@@ -235,7 +239,7 @@ export function findDeepestAstNode(
 export interface AstPreviewController {
 	setAst(ast: unknown, filename: string, options?: { label?: string; notice?: string }): void;
 	setUnavailable(message: string, filename: string): void;
-	reveal(offset: number, scroll: boolean): void;
+	reveal(offset: number, scroll: boolean, kind?: 'automatic'): void;
 	clear(): void;
 	destroy(): void;
 }
@@ -461,7 +465,8 @@ export function createAstPreview(
 			options.onNodeRange(null, false);
 			renderAst();
 		},
-		reveal(offset, scroll) {
+		reveal(offset, scroll, kind) {
+			if (kind === 'automatic' && pinnedNode !== null) return;
 			const node = prepared ? findDeepestAstNode(prepared, offset) : null;
 			// Same target as the last pointer sample and nothing pinned to undo:
 			// the tree and the editor already show exactly this.

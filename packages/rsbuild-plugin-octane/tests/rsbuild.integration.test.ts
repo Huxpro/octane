@@ -83,7 +83,12 @@ async function build(root: string, rsbuildConfig: Record<string, unknown>) {
 	await instance.build();
 }
 
-function writeRoutedApp(root: string, render: 'buffered' | 'streaming' = 'buffered') {
+function writeRoutedApp(
+	root: string,
+	render: 'buffered' | 'streaming' = 'buffered',
+	{ trustProxy = false } = {},
+) {
+	const descriptorSlot = render === 'buffered';
 	write(root, 'public/favicon.svg', '<svg data-rsbuild-public="ready"></svg>\n');
 	write(
 		root,
@@ -98,7 +103,7 @@ function writeRoutedApp(root: string, render: 'buffered' | 'streaming' = 'buffer
 	write(
 		root,
 		'src/Page.tsrx',
-		`import { vendorLabel } from './vendor.js';
+		`${descriptorSlot ? "import { Slot } from './slot-barrel.ts';\n" : ''}import { vendorLabel } from './vendor.js';
 import './page.css';
 
 (globalThis as typeof globalThis & {
@@ -106,10 +111,25 @@ import './page.css';
 }).__loadRsbuildDeferredHydrationAsset = () => import('./deferred-hydration.js?octane-hydrate=0');
 
 export function Page() @{
-	<main class="route vendor" data-rsbuild-ssr="ready">Rsbuild route{vendorLabel as string}</main>
+	${descriptorSlot ? '<Slot><main class="route vendor" data-rsbuild-ssr="ready">Rsbuild route{vendorLabel as string}</main></Slot>' : '<main class="route vendor" data-rsbuild-ssr="ready">Rsbuild route{vendorLabel as string}</main>'}
 }
 `,
 	);
+	if (descriptorSlot) {
+		write(
+			root,
+			'src/Slot.tsrx',
+			`import { Children, cloneElement, descriptorChildren } from 'octane';
+
+function Impl(props: { children?: unknown }) {
+	return cloneElement(Children.only(props.children), { 'data-descriptor-slot': 'marked' });
+}
+
+export const Slot = descriptorChildren(Impl);
+`,
+		);
+		write(root, 'src/slot-barrel.ts', `export { Slot } from './Slot.tsrx';\n`);
+	}
 	write(root, 'src/page.css', '.route { color: rebeccapurple; }\n');
 	write(
 		root,
@@ -197,11 +217,181 @@ export default defineConfig({
 					ok: true,
 					integration: 'rsbuild',
 					rpc: is_rpc_request(context.url.pathname),
+					origin: context.url.origin,
 				})),
 			}),
 		],
 	},
-	server: { render: ${JSON.stringify(render)} },
+	server: { render: ${JSON.stringify(render)}, trustProxy: ${JSON.stringify(trustProxy)} },
+});
+`,
+	);
+}
+
+/** A routed app whose config names a `data` module: one store per request, seeded into the page. */
+function writeDataApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(
+		root,
+		'src/data.ts',
+		`import { createDataStore, read, type DataStore, type StandardSchema } from 'octane/data';
+
+const list: StandardSchema<unknown, string[]> = {
+	'~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value: value as string[] }) },
+};
+export const notes = read({ name: 'notes', output: list });
+
+const fixture = globalThis as typeof globalThis & {
+	__fixtureDataRequests?: string[];
+	__fixtureStores?: DataStore[];
+};
+
+export default function open(seed: string | null): DataStore {
+	const store = createDataStore({
+		seed,
+		transport: async (request) => {
+			(fixture.__fixtureDataRequests ??= []).push(request.name);
+			return { ok: true, value: ['Tides', 'Kelp'] };
+		},
+	});
+	(fixture.__fixtureStores ??= []).push(store);
+	return store;
+}
+`,
+	);
+	write(
+		root,
+		'src/Notes.tsrx',
+		`import { useState } from 'octane';
+import { useDataStore, useRead } from 'octane/data/octane';
+import { notes } from './data.ts';
+
+function List() @{
+	const list = useRead(useDataStore().read(notes));
+	<ul data-notes="">
+		@for (const note of list; key note) {
+			<li>{note}</li>
+		}
+	</ul>
+}
+
+export function Notes() @{
+	const [clicks, setClicks] = useState(0);
+	<main>
+		<button data-clicks="" onClick={() => setClicks((count) => count + 1)}>{'clicks ' + clicks}</button>
+		@try {
+			<List />
+		} @pending {
+			<p>{'Loading'}</p>
+		}
+	</main>
+}
+`,
+	);
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RenderRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	build: { outDir: 'build', minify: false },
+	data: '/src/data.ts',
+	router: { routes: [new RenderRoute({ path: '/', entry: '/src/Notes.tsrx' })] },
+	server: { render: 'streaming' },
+});
+`,
+	);
+}
+
+function writeRouterApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(
+		root,
+		'src/routes.ts',
+		`import { redirect, route } from 'octane/router';
+import { Board, Home, Shell } from './views.tsrx';
+
+const fixture = globalThis as typeof globalThis & { __loaderCalls?: string[] };
+function ran(name: string) {
+	if (typeof window !== 'undefined') (fixture.__loaderCalls ??= []).push(name);
+}
+
+export default [
+	route('/', {
+		component: Shell,
+		children: [
+			route('/', {
+				loader: () => {
+					ran('home');
+					return 'Home';
+				},
+				head: () => ({ title: 'Home' }),
+				component: Home,
+			}),
+			route('board/$id', {
+				loader: ({ params }) => {
+					ran('board');
+					return 'Board ' + params.id;
+				},
+				component: Board,
+			}),
+			route('old', {
+				beforeLoad: () => {
+					throw redirect('/board/1');
+				},
+			}),
+		],
+	}),
+];
+`,
+	);
+	write(
+		root,
+		'src/views.tsrx',
+		`import { Link, Outlet, useLoaderData } from 'octane/router';
+
+export function Shell() @{
+	<div>
+		<Link id="to-board" to="/board/1" preload={false}>{'Board'}</Link>
+		<Outlet />
+	</div>
+}
+
+export function Home() @{
+	<h1 data-home="">{useLoaderData<string>()}</h1>
+}
+
+export function Board() @{
+	<h1 data-board="">{useLoaderData<string>()}</h1>
+}
+`,
+	);
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RouterRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	build: { outDir: 'build', minify: false },
+	router: { routes: [new RouterRoute({ path: '/', routes: '/src/routes.ts' })] },
 });
 `,
 	);
@@ -470,7 +660,10 @@ export function App() @{
 			write(
 				root,
 				'node_modules/octane/package.json',
-				JSON.stringify({ name: 'octane', exports: './index.cjs' }) + '\n',
+				JSON.stringify({
+					name: 'octane',
+					exports: { '.': './index.cjs', './internal/client': './index.cjs' },
+				}) + '\n',
 			);
 			write(
 				root,
@@ -645,6 +838,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 		const body = await response.text();
 		expect(response.status).toBe(200);
 		expect(body).toContain('data-rsbuild-ssr="ready"');
+		expect(body).toContain('data-descriptor-slot="marked"');
 		expect(body).toContain('Rsbuild route');
 		expect(body).toContain('rsbuild-layout-deferred-hydration-chunk-proof: 0');
 		for (const cssFile of assetMap['/src/Page.tsrx'].css) expect(body).toContain(cssFile);
@@ -741,6 +935,124 @@ document.querySelector('#root')!.textContent = typeof Counter;
 			expect(rpcResponse.status, scenario.name).toBe(scenario.status);
 		}
 	}, 120_000);
+
+	it("opens the config's data store per request, seeds the page, and hydrates from the seed", async () => {
+		writeDataApp(root);
+		await build(root, { plugins: [pluginOctane({ hmr: false })] });
+
+		const fixture = globalThis as typeof globalThis & {
+			__fixtureDataRequests?: string[];
+			__fixtureStores?: Array<{ retired: boolean }>;
+		};
+		delete fixture.__fixtureDataRequests;
+		delete fixture.__fixtureStores;
+		const entry = pathToFileURL(join(root, 'build/server/entry.js'));
+		entry.searchParams.set('data-test', String(Date.now()));
+		const server = (await import(entry.href)) as {
+			handler: (request: Request) => Promise<Response>;
+		};
+		const response = await server.handler(new Request('http://example.test/'));
+		const html = await response.text();
+		expect(response.status).toBe(200);
+		expect(html).toContain('<li>Tides</li>');
+		// The seed follows the page's content, just before </body>.
+		const seedAt = html.indexOf('<script id="__octane_seed:data" type="application/json">');
+		expect(seedAt).toBeGreaterThan(html.indexOf('<li>Kelp</li>'));
+		expect(seedAt).toBeLessThan(html.lastIndexOf('</body>'));
+		expect(fixture.__fixtureDataRequests).toEqual(['notes']);
+		// One store for the request, retired once its response ended.
+		expect(fixture.__fixtureStores).toHaveLength(1);
+		expect(fixture.__fixtureStores![0]!.retired).toBe(true);
+
+		const instance = await createRsbuild({
+			cwd: root,
+			rsbuildConfig: {
+				plugins: [pluginOctane({ hmr: false })],
+				dev: { lazyCompilation: false },
+				mode: 'development',
+				server: { host: '127.0.0.1' },
+			} as any,
+		});
+		const started = await instance.startDevServer({ getPortSilently: true });
+		let page: import('playwright').Page | undefined;
+		try {
+			const browser = await getBrowser();
+			page = await browser.newPage();
+			const errors: string[] = [];
+			page.on('console', (message) => {
+				if (message.type() === 'error') errors.push(message.text());
+			});
+			page.on('pageerror', (error) => errors.push('pageerror: ' + String(error)));
+			await page.goto(`http://127.0.0.1:${started.port}/`, { waitUntil: 'load' });
+			// Interactive once hydrated.
+			await page.locator('[data-clicks]').click();
+			await page.locator('[data-clicks]', { hasText: 'clicks 1' }).waitFor({ timeout: 30_000 });
+			expect(await page.locator('[data-notes] li').allTextContents()).toEqual(['Tides', 'Kelp']);
+			// The browser's store started from the seed, so it asked for nothing.
+			expect(
+				await page.evaluate(
+					() => (globalThis as { __fixtureDataRequests?: string[] }).__fixtureDataRequests,
+				),
+			).toBeUndefined();
+			expect(errors).toEqual([]);
+		} finally {
+			await page?.close();
+			await started.server.close();
+		}
+	}, 180_000);
+
+	it('serves a RouterRoute from the production handler and hydrates it in dev', async () => {
+		writeRouterApp(root);
+		await build(root, { plugins: [pluginOctane({ hmr: false })] });
+		const entry = pathToFileURL(join(root, 'build/server/entry.js'));
+		entry.searchParams.set('router-test', String(Date.now()));
+		const server = (await import(entry.href)) as {
+			handler: (request: Request) => Promise<Response>;
+		};
+		const response = await server.handler(new Request('http://example.test/'));
+		const html = await response.text();
+		expect(response.status).toBe(200);
+		expect(html).toContain('<title>Home</title>');
+		expect(html).toContain('id="__octane_seed:router"');
+		const moved = await server.handler(new Request('http://example.test/old'));
+		expect(moved.status).toBe(307);
+		expect(moved.headers.get('location')).toBe('http://example.test/board/1');
+
+		const instance = await createRsbuild({
+			cwd: root,
+			rsbuildConfig: {
+				plugins: [pluginOctane({ hmr: false })],
+				dev: { lazyCompilation: false },
+				mode: 'development',
+				server: { host: '127.0.0.1' },
+			} as any,
+		});
+		const started = await instance.startDevServer({ getPortSilently: true });
+		let page: import('playwright').Page | undefined;
+		try {
+			const browser = await getBrowser();
+			page = await browser.newPage();
+			const errors: string[] = [];
+			page.on('console', (message) => {
+				if (message.type() === 'error') errors.push(message.text());
+			});
+			page.on('pageerror', (error) => errors.push('pageerror: ' + String(error)));
+			const loaderCalls = () =>
+				page!.evaluate(() => (globalThis as { __loaderCalls?: string[] }).__loaderCalls);
+			await page.goto(`http://127.0.0.1:${started.port}/`, { waitUntil: 'networkidle' });
+			expect(await page.locator('[data-home]').textContent()).toBe('Home');
+			// Hydration was seeded: the browser ran no loader.
+			expect(await loaderCalls()).toBeUndefined();
+			// Hydrated, so the link navigates in place and runs only the board's loader.
+			await page.locator('#to-board').click();
+			await page.locator('[data-board]', { hasText: 'Board 1' }).waitFor({ timeout: 30_000 });
+			expect(await loaderCalls()).toEqual(['board']);
+			expect(errors).toEqual([]);
+		} finally {
+			await page?.close();
+			await started.server.close();
+		}
+	}, 180_000);
 
 	it('emits stable client-only chunks and hydrates one adopted generic region', async () => {
 		writeClientOnlyRendererApp(root);
@@ -876,7 +1188,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 	}, 180_000);
 
 	it('streams routed HTML and server routes through the Rsbuild Environment API in dev', async () => {
-		writeRoutedApp(root, 'streaming');
+		writeRoutedApp(root, 'streaming', { trustProxy: true });
 		const instance = await createRsbuild({
 			cwd: root,
 			rsbuildConfig: {
@@ -912,7 +1224,16 @@ document.querySelector('#root')!.textContent = typeof Counter;
 				ok: true,
 				integration: 'rsbuild',
 				rpc: false,
+				origin,
 			});
+			const proxiedResponse = await fetch(`${origin}/api/health`, {
+				headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'app.example.com' },
+			});
+			expect((await proxiedResponse.json()).origin).toBe('https://app.example.com');
+			// The whole path is //evil.example/api/health, which no route matches.
+			const hostShapedPath = await fetch(`${origin}//evil.example/api/health`);
+			expect(hostShapedPath.status).toBe(404);
+			expect(await hostShapedPath.text()).not.toContain('"integration":"rsbuild"');
 
 			write(
 				root,

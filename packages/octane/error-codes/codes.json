@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 58,
+  "nextCode": 382,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -138,7 +138,7 @@
       "message": "Server-rendered use() rejected",
       "argumentCount": 0,
       "runtime": ["client", "server"],
-      "status": "active"
+      "status": "retired"
     },
     "24": {
       "message": "Element type is invalid: expected a string (for a built-in element) or a function (for a component), but got: %s.",
@@ -168,7 +168,7 @@
       "message": "Target container is not a DOM element.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "29": {
       "message": "Cannot update an unmounted root.",
@@ -270,7 +270,7 @@
       "message": "Server-rendered use() rejected (function)",
       "argumentCount": 0,
       "runtime": ["server"],
-      "status": "active"
+      "status": "retired"
     },
     "46": {
       "message": "Expected %s listener to be a function, instead got a value of `%s` type.",
@@ -306,42 +306,1991 @@
       "message": "Hydration mismatch: the server-rendered node did not match the client render; the mismatched subtree was rebuilt on the client.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "52": {
       "message": "Hydration mismatch: root adoption was abandoned after a server/client shape divergence; the root was rebuilt on the client.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "53": {
       "message": "Hydration mismatch: the server rendered more root content than the client; the stale remainder was discarded.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "54": {
       "message": "Hydration mismatch: the client rendered text where the server rendered none; the client text was built fresh.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "55": {
       "message": "Hydration mismatch: the server rendered a different child shape where the client renders a component; the stale range was discarded and the component was built on the client.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "56": {
       "message": "Hydration mismatch: the server rendered more list items than the client; the extra server items were discarded.",
       "argumentCount": 0,
       "runtime": ["client"],
-      "status": "active"
+      "status": "retired"
     },
     "57": {
       "message": "prerenderToNodeStream requires a Node.js runtime with process.getBuiltinModule; use prerender() in non-Node environments.",
       "argumentCount": 0,
       "runtime": ["server"],
+      "status": "active"
+    },
+    "58": {
+      "message": "Unsupported native-read compiler/runtime version.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "60": {
+      "message": "A component suspended without a Suspense boundary during synchronous server rendering. Use prerender() or a streaming renderer to await it.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "61": {
+      "message": "Hydration mismatch: the server-rendered text differed from the client; the text was updated to the client value.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "retired"
+    },
+    "62": {
+      "message": "Hydration mismatch: the server rendered extra children in a text element; the stale children were discarded.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "retired"
+    },
+    "59": {
+      "message": "%s requires an active server component.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "64": {
+      "message": "Multiple errors were thrown during act.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "63": {
+      "message": "Target container is not a DOM element. Pass an Element, Document, or DocumentFragment. If document.body is null after document hydration, update the existing document root or render a document shell containing <body>.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "65": {
+      "message": "Internal SSR invariant violated: ASYNC_SCOPE is not an extension of the active frame's async scope. Please file an Octane issue.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "66": {
+      "message": "An independent Hydrate boundary cannot change ownership after mount.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "67": {
+      "message": "Signal control identity mismatch for \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "68": {
+      "message": "A signal control cannot join values from different document owners.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "69": {
+      "message": "Independent Hydrate requires a build manifest in RenderOptions.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "70": {
+      "message": "Independent Hydrate activation chunk is missing from the build manifest.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "71": {
+      "message": "Unsupported Octane server signal binding ABI.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "72": {
+      "message": "Octane DOM binding text range does not match its template.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "73": {
+      "message": "Octane DOM bindings require unique list keys.",
+      "argumentCount": 0,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "74": {
+      "message": "Unsupported Octane signal binding ABI.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "75": {
+      "message": "Hydration binding leases require a supported fixed native view without structural regions or unsupported writers.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "76": {
+      "message": "DOM binding hydration leases are supported only by hydrateRoot().",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "77": {
+      "message": "Hydration binding leases require active fixed native views owned by this container.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "78": {
+      "message": "A hydration binding lease can be claimed only once.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "79": {
+      "message": "Unsupported native signal transition.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "retired"
+    },
+    "80": {
+      "message": "Independent Hydrate cannot activate a `%s` strategy because its lexical parent never runs on the client. Use load(), idle(), visible(), media(), interaction(), or never(), or remove `independent`.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "81": {
+      "message": "An optimistic source needs a live Octane scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "82": {
+      "message": "Action operation \"%s\" is no longer writable.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "83": {
+      "message": "An optimistic write requires ready source authority.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "84": {
+      "message": "An action cannot adopt authority for a different query selection.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "85": {
+      "message": "Only a writable or query source can adopt an authoritative value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "86": {
+      "message": "An action needs current authority to compare receipt revisions.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "87": {
+      "message": "An authority revision comparator must return a finite number.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "88": {
+      "message": "The pinned query selection is no longer current.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "89": {
+      "message": "optimistic$ requires an Octane signal source.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "90": {
+      "message": "An optimistic source cannot use conflicting authority revision policies.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "91": {
+      "message": "An optimistic subscription needs an active signal owner.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "92": {
+      "message": "An optimistic write must belong to action$ or use operation.set().",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "93": {
+      "message": "Action operation \"%s\" may have been accepted.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "94": {
+      "message": "action$ requires crypto.randomUUID() for operation identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "95": {
+      "message": "operation.set() requires a signal from optimistic$().",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "96": {
+      "message": "Action operation \"%s\" is settled.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "97": {
+      "message": "operation.adopt() requires exactly one optimistic source.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "98": {
+      "message": "The action is settled.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "99": {
+      "message": "until() requires a read.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "100": {
+      "message": "until() timeout must be a nonnegative number.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "101": {
+      "message": "until() requires a pinned optimistic source.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "102": {
+      "message": "The action is %s.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "103": {
+      "message": "The optimistic owner was retired.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "104": {
+      "message": "The pinned optimistic selection is no longer current.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "105": {
+      "message": "The optimistic confirmation timed out.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "106": {
+      "message": "optimistic$ requires a signal source.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "107": {
+      "message": "An authority revision policy must be a comparator function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "108": {
+      "message": "action$ requires a handler and an optional nonempty key.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "109": {
+      "message": "Attempt reads require an Octane signal handle.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "110": {
+      "message": "Frozen derived candidates are not supported.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "111": {
+      "message": "The derived attempt is no longer active.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "112": {
+      "message": "A derived signal cannot read itself.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "113": {
+      "message": "Signal \"%s\" has no selected value.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "114": {
+      "message": "An async iterator must return an iteration result.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "115": {
+      "message": "The stream completed without yielding a value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "116": {
+      "message": "A signal control requires a native value/checked property and a signal.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "117": {
+      "message": "This control property already has a signal binding. Dispose it before rebinding.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "118": {
+      "message": "A signal control subscription must return cleanup.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "119": {
+      "message": "A checked signal must contain a boolean.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "120": {
+      "message": "A multiple select signal must contain an array.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "121": {
+      "message": "A value signal must contain a string.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "122": {
+      "message": "derived$ requires a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "123": {
+      "message": "A signal document owner requires a document.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "124": {
+      "message": "A streamed signal hydration owner is already installed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "125": {
+      "message": "%s must be a nonempty string.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "126": {
+      "message": "A signal seed must match scope \"%s\" and version 1.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "127": {
+      "message": "Signal seeds require unique, valid ready node entries.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "128": {
+      "message": "An unavailable latest entry cannot contain a ready value or request.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "129": {
+      "message": "Async seed entries require a query identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "130": {
+      "message": "Only async seed entries may contain a query identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "131": {
+      "message": "Signal traceLimit must be an integer from 0 through 10000.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "132": {
+      "message": "Signal key \"%s\" already exists in this scope.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "133": {
+      "message": "Signal seed kind does not match \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "134": {
+      "message": "Signal key \"%s\" already has kind \"%s\".",
+      "argumentCount": 2,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "135": {
+      "message": "Candidate frames require live, non-adopting nodes.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "136": {
+      "message": "Async derived candidates are not supported by this prototype.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "137": {
+      "message": "A query resource requires a description.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "138": {
+      "message": "Read or write a signal through its owning scope or its handle.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "139": {
+      "message": "A signal action requires a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "140": {
+      "message": "Local hook scopes do not create SSR seeds.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "141": {
+      "message": "Distinct scopes in one presented graph need distinct scopeKey values.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "142": {
+      "message": "Local hook scopes do not adopt shared-state seeds.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "143": {
+      "message": "The signal adoption lease has been released.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "144": {
+      "message": "The presented frame has no compatible ready value for \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "145": {
+      "message": "The presented query definition does not match \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "146": {
+      "message": "Missing adoption frame for signal scope \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "147": {
+      "message": "createScope requires scopeKey.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "148": {
+      "message": "A direct signal needs an Octane scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "149": {
+      "message": "A direct derived signal needs an Octane scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "150": {
+      "message": "A direct query needs an Octane scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "151": {
+      "message": "Signal scope \"%s\" has been disposed.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "152": {
+      "message": "Signals cannot be changed during a computation, render, or adoption frame.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "153": {
+      "message": "Signal \"%s\" depends on its own unfinished computation.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "154": {
+      "message": "Streamed signal failed with code \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "155": {
+      "message": "Initial document signals require an implicit document owner.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "156": {
+      "message": "Initial document signals must be installed once, before any signal reads or writes.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "157": {
+      "message": "A document lifecycle requires its document owner.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "158": {
+      "message": "A module signal needs an active signal owner. Render it in an Octane root or use runWithSignalOwner().",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "159": {
+      "message": "Module signal identity is assigned by the Octane compiler. Use an explicit key outside compiled code.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "160": {
+      "message": "Signal declaration options must be an object.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "161": {
+      "message": "A signal declaration key must be a nonempty string.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "162": {
+      "message": "A signal binding requires a signal handle.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "163": {
+      "message": "Only an async signal can be retried.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "164": {
+      "message": "Only a writable signal accepts set().",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "165": {
+      "message": "A signal subscriber must be a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "166": {
+      "message": "derived$ requires a synchronous computation.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "167": {
+      "message": "A completed native render requires a renderer transaction.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "168": {
+      "message": "Native reads require a renderer transaction.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "169": {
+      "message": "A native capture must be accepted before publication.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "170": {
+      "message": "Initial document signals require a matching version 1 scope seed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "171": {
+      "message": "Initial document signals require unique, valid node entries.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "172": {
+      "message": "Unavailable initial document entries cannot contain ready data.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "173": {
+      "message": "Initial document async entries require a query identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "174": {
+      "message": "Only initial document async entries may contain a query identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "175": {
+      "message": "Native signal revisions changed during server rendering.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "176": {
+      "message": "Native signal revisions changed before server output was accepted.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "177": {
+      "message": "Native signal revisions changed during server serialization.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "178": {
+      "message": "A completed native server read has no serializable ready value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "179": {
+      "message": "Multiple data scopes claim native server key %s.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "180": {
+      "message": "Conflicting native signal seed for %s:%s.",
+      "argumentCount": 2,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "181": {
+      "message": "Invalid native signal hydration manifest.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "182": {
+      "message": "Invalid or duplicate native signal hydration scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "183": {
+      "message": "Invalid initial document signal references.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "184": {
+      "message": "Invalid or duplicate initial document signal reference.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "185": {
+      "message": "Native signal hydration requires its initial document signal seed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "186": {
+      "message": "Missing or duplicate initial document signal reference.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "187": {
+      "message": "Overlapping initial document signal reference and boundary history.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "188": {
+      "message": "Multiple data scopes claim native hydration key %s.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "189": {
+      "message": "A signal owner environment requires current, run, and capture.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "190": {
+      "message": "A default signal owner requires a provider.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "191": {
+      "message": "A signal owner callback is required.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "192": {
+      "message": "A server signal query observer requires an observation factory.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "193": {
+      "message": "query$ requires selector and loader functions.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "194": {
+      "message": "Native hydration has no %s seed for %s:%s.",
+      "argumentCount": 3,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "195": {
+      "message": "query requires a nonempty key and a loader function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "196": {
+      "message": "Unsupported signal query kind.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "197": {
+      "message": "The streamed signal completed without yielding a value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "198": {
+      "message": "A stream query must return an async iterable.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "199": {
+      "message": "A stream query returned an invalid iterator.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "200": {
+      "message": "A resource must describe a query request.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "201": {
+      "message": "Streamed candidates are not supported by this prototype.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "202": {
+      "message": "Incompatible query definitions use the same key \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "203": {
+      "message": "The signal candidate has retired.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "204": {
+      "message": "The request description is still pending.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "205": {
+      "message": "Frozen scalar candidates are not supported.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "206": {
+      "message": "Nested signal candidates are not supported.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "207": {
+      "message": "Only live candidate-capable owners are supported.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "208": {
+      "message": "Rebase the signal candidate before writing.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "209": {
+      "message": "Native signal presentation is not installed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "210": {
+      "message": "The candidate owner changed lifetime.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "211": {
+      "message": "Candidate dependency escaped its frame.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "retired"
+    },
+    "212": {
+      "message": "The native read candidate has retired.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "retired"
+    },
+    "213": {
+      "message": "A signal document lifecycle requires a live document and build identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "214": {
+      "message": "Early independent Hydrate intent queue overflow; reload the document.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "215": {
+      "message": "Invalid independent Hydrate manifest.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "216": {
+      "message": "Independent Hydrate boundary identity mismatch.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "217": {
+      "message": "Independent Hydrate activation export is not a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "218": {
+      "message": "Invalid independent Hydrate sidecar.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "219": {
+      "message": "Independent Hydrate build identity mismatch.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "220": {
+      "message": "Independent Hydrate sidecar has no boundary.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "221": {
+      "message": "Independent Hydrate boundary already registered.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "222": {
+      "message": "Streamed renderer response limits must be positive safe integers.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "223": {
+      "message": "A streamed renderer frame exceeded its byte budget.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "224": {
+      "message": "Streamed renderer delivery exceeded its pending budget.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "225": {
+      "message": "Streamed renderer delivery timed out.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "226": {
+      "message": "Streamed renderer delivery failed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "227": {
+      "message": "An Octane streamed renderer receiver is already installed in this realm.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "228": {
+      "message": "The pre-module streamed renderer mailbox overflowed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "229": {
+      "message": "Streamed renderer exceeded its open result budget.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "230": {
+      "message": "Streamed renderer result timed out.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "231": {
+      "message": "Streamed renderer entrypoint was removed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "232": {
+      "message": "The streamed renderer response has no body.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "233": {
+      "message": "Malformed streamed renderer frame.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "234": {
+      "message": "Streamed renderer response was canceled.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "235": {
+      "message": "Streamed renderer response timed out.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "236": {
+      "message": "The streamed renderer response exceeded its total byte budget.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "237": {
+      "message": "The streamed renderer response ended mid-frame.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "238": {
+      "message": "The streamed renderer response ended before a result terminal.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "239": {
+      "message": "Streamed renderer response failed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "240": {
+      "message": "The streamed region range is detached.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "241": {
+      "message": "The streamed region range is malformed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "242": {
+      "message": "Duplicate streamed control key \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "243": {
+      "message": "A full streamed region must be one balanced range.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "244": {
+      "message": "Streamed HTML cannot preserve live control \"%s\".",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "245": {
+      "message": "Required streamed region styles are unavailable.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "246": {
+      "message": "Historical read-frame adoption failed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "247": {
+      "message": "This region does not support renderer deltas.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "248": {
+      "message": "Register the exact current selection first.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "249": {
+      "message": "The streamed region markers do not share a parent.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "250": {
+      "message": "Streamed region content revisions must be nonnegative safe integers.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "251": {
+      "message": "Stream receiver limits must be positive safe integers.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "252": {
+      "message": "Streamed result timed out.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "253": {
+      "message": "Invalid streamed selection identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "254": {
+      "message": "Streamed selection has the wrong authority.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "255": {
+      "message": "Cannot attach a result to a stale selection.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "256": {
+      "message": "A streamed result already has a consumer.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "257": {
+      "message": "Invalid or duplicate streamed result sequence.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "258": {
+      "message": "A streamed result must begin with open.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "259": {
+      "message": "A streamed result cannot open twice.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "260": {
+      "message": "A promise result emitted more than one value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "261": {
+      "message": "A promise result completed without one value.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "262": {
+      "message": "Streamed result mailbox exceeded its bound.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "263": {
+      "message": "Invalid or duplicate placement sequence.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "264": {
+      "message": "Streamed renderer frame failed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "265": {
+      "message": "Streamed receiver was disposed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "266": {
+      "message": "Streamed signal hydration requires buildId and documentId.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "267": {
+      "message": "The streamed signal selection bootstrap is missing or incompatible.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "268": {
+      "message": "The pre-module streamed signal selection mailbox overflowed.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "269": {
+      "message": "A streamed signal selection has the wrong authority.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "270": {
+      "message": "Document initialization requires full initial signal scopes.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "271": {
+      "message": "DOM class groups require a valid compiler-issued class receipt.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "272": {
+      "message": "A DOM host cannot mix class groups from different binding views.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "273": {
+      "message": "A DOM class group does not match its compiler-issued receipt.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "274": {
+      "message": "This DOM class group already has a binding.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "275": {
+      "message": "Cannot prepare a disposed DOM class group.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "276": {
+      "message": "Cannot commit an outdated DOM class group preparation.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "277": {
+      "message": "A DOM binding hydration lease must be active and have only one root owner.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "278": {
+      "message": "A DOM presentation ref must be a callback, object, or ref array.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "279": {
+      "message": "A native event binding must resolve to a function.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "280": {
+      "message": "Conditional hydration requires a compiler-proven caller shape.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "281": {
+      "message": "Structural hydration leases require compiler-owned native nodes.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "282": {
+      "message": "Native rest hydration requires an eligible closed child view.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "283": {
+      "message": "Structural hydration leases do not support lists or opaque regions.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "284": {
+      "message": "Structural hydration leases require primitive text.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "285": {
+      "message": "Structural hydration leases require a supported child view.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "286": {
+      "message": "DOM presentation cannot adopt mismatched compiler-owned ranges or nodes.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active",
+      "note": "One cause is browser page translation rewriting framework-owned DOM. External text wrappers and added nodes are unsupported. Add translate=\"no\" to the owned root in the initial server-rendered HTML; for Google page translation, add <meta name=\"google\" content=\"notranslate\"> to the document head. These opt-outs depend on the tool honoring them."
+    },
+    "287": {
+      "message": "This opaque view cannot be constructed without its external owner.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "288": {
+      "message": "A DOM presentation projection must return its synchronous scalar values.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "289": {
+      "message": "A DOM presentation signal text requires a primitive value.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "290": {
+      "message": "A DOM presentation initializer must return its synchronous scalar values.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "291": {
+      "message": "A DOM presentation branch projection returned an unknown arm.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "292": {
+      "message": "A DOM presentation child slot requires a compiler-owned fragment.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "293": {
+      "message": "A DOM presentation activation must return cleanup or undefined.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "294": {
+      "message": "DOM presentation requires synchronous getSnapshot() and subscribe() methods.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "295": {
+      "message": "A DOM presentation mount requires a parent and its optional insertion anchor.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "296": {
+      "message": "DOM presentation requires a synchronous snapshot, not a thenable.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "297": {
+      "message": "Hydration binding leases require an adopted fixed native view without structural regions or controls.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "298": {
+      "message": "This DOM presentation range already has a binding. Dispose it before rebinding.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "299": {
+      "message": "A DOM presentation subscription must return cleanup.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "300": {
+      "message": "A DOM presentation list requires a synchronous iterable.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "301": {
+      "message": "A DOM presentation list cannot contain duplicate keys.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "302": {
+      "message": "A DOM control binding requires its compiler-selected adapter.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "303": {
+      "message": "A constructible class group requires its compiler baseline initializer.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "304": {
+      "message": "A DOM projection subscription must return cleanup.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "305": {
+      "message": "A DOM binding projection group requires a computation.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "306": {
+      "message": "A DOM presentation key must be a string or finite number.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "307": {
+      "message": "A DOM presentation key has invalid serialized identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "308": {
+      "message": "Octane DOM bindings: an imported signal accessor performed a live read without a subscription; bind the handle directly or pass an explicit sample through BindingSource.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "309": {
+      "message": "A DOM binding signal requires the native binding protocol.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "310": {
+      "message": "A DOM binding signal subscription must return cleanup.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "311": {
+      "message": "A whole-style DOM binding requires a style object, CSS text or null.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "312": {
+      "message": "A DOM style subscription must return cleanup.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "313": {
+      "message": "adoptBindings() requires an Octane-compiled .tsrx or .tsx call and a supported static view.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "314": {
+      "message": "mountBindings() requires an Octane-compiled .tsrx or .tsx call.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "315": {
+      "message": "A DOM class token binding requires one nonempty class token.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "316": {
+      "message": "This DOM property already has a binding. Dispose it before rebinding.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "317": {
+      "message": "DOM bindings require the matching compiler-stamped root.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "318": {
+      "message": "DOM bindings cannot adopt a mismatched static element topology.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active",
+      "note": "One cause is browser page translation rewriting framework-owned DOM. External text wrappers and added nodes are unsupported. Add translate=\"no\" to the owned root in the initial server-rendered HTML; for Google page translation, add <meta name=\"google\" content=\"notranslate\"> to the document head. These opt-outs depend on the tool honoring them."
+    },
+    "319": {
+      "message": "DOM bindings cannot adopt an incomplete static element topology.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "320": {
+      "message": "DOM bindings require unique compiler-issued target addresses.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "321": {
+      "message": "DOM bindings cannot adopt a mismatched addressed element topology.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active",
+      "note": "One cause is browser page translation rewriting framework-owned DOM. External text wrappers and added nodes are unsupported. Add translate=\"no\" to the owned root in the initial server-rendered HTML; for Google page translation, add <meta name=\"google\" content=\"notranslate\"> to the document head. These opt-outs depend on the tool honoring them."
+    },
+    "322": {
+      "message": "DOM bindings cannot adopt an incomplete addressed element topology.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "323": {
+      "message": "DOM binding text must be a synchronous scalar.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "324": {
+      "message": "A whole-style DOM binding requires serialized CSS text or null.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "325": {
+      "message": "DOM bindings require synchronous getSnapshot() and subscribe() methods.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "326": {
+      "message": "DOM bindings require a synchronous snapshot, not a thenable.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "327": {
+      "message": "A DOM binding projection must return its synchronous scalar values.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "328": {
+      "message": "A DOM binding targets an unknown element.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "329": {
+      "message": "A DOM binding subscription must return a cleanup function.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "330": {
+      "message": "This DOM binding view requires the general adopter.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "331": {
+      "message": "Invalid independent Hydrate manifest inputs.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "332": {
+      "message": "octane SSR: a component kept throwing already-settled thenables outside use() for %sms. A resource reader should stop suspending once its data has settled.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "333": {
+      "message": "octane SSR: exceeded %s suspense passes \u2014 a component kept throwing thenables outside use(). A resource reader should stop suspending once its data has settled.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "334": {
+      "message": "octane SSR: %s consecutive streaming passes completed no boundary \u2014 a component kept throwing thenables outside use(). A resource reader should stop suspending once its data has settled.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "335": {
+      "message": "octane SSR: %s root streaming passes completed without producing a shell \u2014 a component kept throwing thenables outside use(). A resource reader should stop suspending once its data has settled.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "336": {
+      "message": "`<textarea>` children must be text: strings, numbers, or arrays of them. One child was %s. A textarea's content is its default value, so it cannot contain elements; render them outside the textarea or pass a string.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "337": {
+      "message": "Structural hydration leases do not support @try regions.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "338": {
+      "message": "Hydration mismatch: a server-rendered range had no closing marker, so the client rendered the boundary or root that contains it instead. Something changed the server HTML after rendering, for example an HTML minifier or proxy that strips comments.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "339": {
+      "message": "Hydration failed because the server rendered HTML didn't match the client. As a result this tree will be regenerated on the client.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "340": {
+      "message": "There was an error while hydrating, so the nearest Suspense boundary, Hydrate island, or the root rendered on the client instead.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "341": {
+      "message": "The server could not finish this Suspense boundary, because it suspended during a synchronous render such as renderToString, which cannot wait for data. Switched to client rendering.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "342": {
+      "message": "A descriptor carried a function form action, but no element factory installed form actions. This is a bug in the Octane compiler.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "343": {
+      "message": "A keyed list rollback record restored a different shape than it recorded. This is a bug in Octane.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "344": {
+      "message": "Provide a compiled context with <CompiledContext context={context}>.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "345": {
+      "message": "CompiledContext requires compiled template children.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "346": {
+      "message": "CompiledOutlet requires a compiled component function with no returned renderable.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "347": {
+      "message": "The server could not finish this Suspense boundary, likely due to an error during server rendering. Switched to client rendering.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "348": {
+      "message": "Hydration failed because the server rendered this root for a different version of Octane's hydration protocol, so the root rendered on the client instead. Deploy the server and the client from the same Octane version.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "349": {
+      "message": "A committed render left %s pointing at the fragment it was built in. This is a bug in Octane.",
+      "argumentCount": 1,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "350": {
+      "message": "__runOnCatch must be called from an active catch arm.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "351": {
+      "message": "Cannot register behavior on a disposed behavior root.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "352": {
+      "message": "%s must belong to the behavior root container and document.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "353": {
+      "message": "Behavior event names must be non-empty strings.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "354": {
+      "message": "A behavior entry requires an adopt(element, context) function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "355": {
+      "message": "A behavior with identity %s is already registered.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "356": {
+      "message": "Behavior dependency %s is not registered.",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "357": {
+      "message": "The requested behavior conflicts with an existing behavior registration.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "358": {
+      "message": "An external range requires an explicit owner identity.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "359": {
+      "message": "External ownership conflict: pass replace: true to hand this range off.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "360": {
+      "message": "A behavior root requires an element with an owner document.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "361": {
+      "message": "This container already has a behavior root; pass replace: true to replace it.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "362": {
+      "message": "A hook was called outside a component render. If the call is inside a component, the app probably loads more than one copy of Octane, possibly with the same version. Check that the renderer (`createRoot`), the hooks, and `octane/internal/client` all resolve to one installed `octane` package; a custom bundler may need to deduplicate `octane` and its subpaths.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "363": {
+      "message": "A signal effect must be a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "364": {
+      "message": "Candidate frames require live nodes.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "365": {
+      "message": "No <SignalScopeProvider> above this component.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "366": {
+      "message": "A signal's equals option must be a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "367": {
+      "message": "A signal's watched option must be a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "368": {
+      "message": "A signal transaction must be a function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "369": {
+      "message": "A signal transaction must be synchronous: its function returned a promise.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "370": {
+      "message": "createFamily requires a scope from createScope, a create function, and options whose keyOf is a function and whose idle is a non-negative number of milliseconds.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "371": {
+      "message": "A signal family's create function must return a new keyless signal$(null, …) or derived$(null, …) handle of the family's scope.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "372": {
+      "message": "Keyless scopes require a null signal key.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "373": {
+      "message": "Multiple retained signal subscriptions failed to release.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "374": {
+      "message": "useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "375": {
+      "message": "%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
+      "argumentCount": 1,
+      "runtime": ["client"],
+      "status": "active",
+      "note": "A plain `.ts` or `.js` module gets hook slots when it sits inside the app root or its nearest package.json declares `octane`. Without them, each base hook in a custom hook takes the custom hook's call site as its slot, which holds the state of one hook, plus one `useSyncExternalStore`, whose state sits under keys derived from that slot. Modules marked `// octane-no-slot`, matched by the plugin's `exclude`, under a package's `octane.hookSlots.manual` directories, or left unmarked in a `requireDirective` build are not slotted. Development builds report the second such hook; production builds do not check."
+    },
+    "376": {
+      "message": "This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "377": {
+      "message": "Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "378": {
+      "message": "The JavaScript call stack overflowed while server rendering a component %s levels deep. Server rendering keeps stack frames for every level of component nesting, so a very deep tree can exhaust the stack: flatten it, or render in a Worker with a larger resourceLimits.stackSizeMb. At a shallow depth, look for unbounded recursion inside a component instead.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active",
+      "note": "The original RangeError is the error's cause. React recovers from a deep tree by resuming the deep subtree in a fresh task; Octane does not, so the whole render fails. With the default stack, a fresh Node process renders about 1,000 nested components, and more once the process has warmed up."
+    },
+    "379": {
+      "message": "storeBinding requires a store from createStore.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "380": {
+      "message": "useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "381": {
+      "message": "The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent's prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, \"prop\").",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
       "status": "active"
     }
   }

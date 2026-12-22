@@ -11,10 +11,7 @@
     "integrity": "sha256:ebe0f2a2958bf0fc82164bd3def77be8315778d0607de96b0d5977c211a4839a",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/mantine-hooks/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -68,7 +65,7 @@
         {
           "path": "packages/mantine-hooks/tests/_fixtures/state-hooks.tsrx",
           "role": "support",
-          "sha256": "f06221499886956855ff030587878c90f884f5a6f655c85f1f211dc7eea3da18"
+          "sha256": "6165d5e896812569e7a76400244f51bb2b89a424b4edb706247ad675f834ef33"
         },
         {
           "path": "packages/mantine-hooks/tests/differential/_setup.ts",
@@ -78,7 +75,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

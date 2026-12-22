@@ -1,10 +1,13 @@
 {
   "name": "octane",
-  "version": "0.1.47",
+  "version": "0.42.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
+    "./src/agent.ts",
     "./src/compiler/register.js",
+    "./dist/agent.js",
+    "./dist/node/agent.js",
     "./dist/compiler/register.js"
   ],
   "engines": {
@@ -23,6 +26,14 @@
   "main": "src/index.ts",
   "module": "src/index.ts",
   "types": "src/index.ts",
+  "typesVersions": {
+    "*": {
+      "compiler/valdi": [
+        "src/compiler/valdi.d.ts",
+        "dist/compiler/valdi.d.ts"
+      ]
+    }
+  },
   "files": [
     "dist",
     "README.md"
@@ -31,6 +42,50 @@
     "#octane/compiler-parser": {
       "node": "./src/compiler/parser.node.js",
       "default": "./src/compiler/parser.browser.js"
+    },
+    "#octane/signal-actions/graph": {
+      "octane-islands": "./src/signals/action-capability-elsewhere.ts",
+      "default": "./src/signals/action-capability.ts"
+    },
+    "#octane/signal-actions/renderer": {
+      "octane-islands": "./src/signals/action-capability-renderer.ts",
+      "default": "./src/signals/action-capability-elsewhere.ts"
+    },
+    "#octane/signals/node-storage": {
+      "octane-valdi": "./src/signals/node-storage-valdi.ts",
+      "default": "./src/signals/node-storage.ts"
+    },
+    "#octane/signals/server-reads": {
+      "browser": "./src/signals/server-reads-elsewhere.ts",
+      "default": "./src/signals/server-reads.ts"
+    },
+    "#octane/signal-actions/bindings": {
+      "octane-islands": "./src/signals/action-capability-elsewhere.ts",
+      "default": "./src/signals/candidate-producers.ts"
+    },
+    "#octane/dist/signal-actions/graph": {
+      "octane-islands": "./dist/signals/action-capability-elsewhere.js",
+      "default": "./dist/signals/action-capability.js"
+    },
+    "#octane/dist/signal-actions/renderer": {
+      "octane-islands": "./dist/signals/action-capability-renderer.js",
+      "default": "./dist/signals/action-capability-elsewhere.js"
+    },
+    "#octane/dist/signals/node-storage": {
+      "octane-valdi": "./dist/signals/node-storage-valdi.js",
+      "default": "./dist/signals/node-storage.js"
+    },
+    "#octane/dist/signals/server-reads": {
+      "browser": "./dist/signals/server-reads-elsewhere.js",
+      "default": "./dist/signals/server-reads.js"
+    },
+    "#octane/dist/signal-actions/bindings": {
+      "octane-islands": "./dist/signals/action-capability-elsewhere.js",
+      "default": "./dist/signals/candidate-producers.js"
+    },
+    "#octane/dist/data-binding": {
+      "node": "./dist/node/data/octane-binding.js",
+      "default": "./dist/data/octane-binding.js"
     }
   },
   "exports": {
@@ -39,15 +94,54 @@
     "./jsx-dev-runtime": "./src/jsx-runtime.d.ts",
     "./tsrx-iterable": "./src/tsrx-iterable.ts",
     "./tsrx-spread": "./src/tsrx-spread.ts",
+    "./tsrx-boundary": "./src/tsrx-boundary.ts",
     "./react": "./src/react/index.ts",
     "./hydration": "./src/hydration/index.ts",
+    "./hydration/streamed-signals": "./src/hydration/streamed-signals.ts",
+    "./hydration/independent-strategies": "./src/hydration/independent-strategies.ts",
     "./behavior": "./src/behavior-root.ts",
+    "./dom": "./src/dom.ts",
+    "./dom-bindings": "./src/dom-bindings.ts",
+    "./dom-binding-program": "./src/dom-binding-program.ts",
+    "./dom-binding-island": "./src/dom-binding-island.ts",
+    "./dom-binding-classes": "./src/dom-binding-classes.ts",
+    "./dom-binding-signals": "./src/dom-binding-signals.ts",
+    "./dom-binding-controls": "./src/dom-binding-controls.ts",
+    "./dom-binding-styles": "./src/dom-binding-styles.ts",
+    "./dom-binding-projections": "./src/dom-binding-projections.ts",
     "./react/server": "./src/react/server.ts",
     "./server": "./src/server/index.ts",
+    "./worker": "./src/worker.ts",
+    "./data": "./src/data/index.ts",
+    "./data/server": "./src/data/server.ts",
+    "./data/react": "./src/data/react.ts",
+    "./data/octane": "./src/data/octane.ts",
+    "./data/octane/server": "./src/data/octane.server.ts",
+    "./data/manifest": "./src/data/manifest.ts",
+    "./data/client": "./src/data/client.ts",
+    "./router": "./src/router/index.ts",
+    "./router/server": "./src/router/server.ts",
+    "./router/boundary": "./src/router/boundary.ts",
+    "./signals": "./src/signals/index.ts",
+    "./signals/core": "./src/signals/core.ts",
+    "./signals/renderer": "./src/signals/renderer.ts",
+    "./signals/client": "./src/signals/client.ts",
+    "./signals/server": "./src/signals/server.ts",
+    "./signals/universal": "./src/signals/universal.ts",
+    "./signals/react": "./src/signals/react.ts",
     "./internal/client": "./src/internal/client.ts",
     "./internal/server": "./src/internal/server.ts",
+    "./internal/context": "./src/internal/context.ts",
+    "./internal/universal-children": "./src/internal/universal-children.ts",
+    "./internal/signal-read": "./src/internal/signal-read.ts",
+    "./internal/hydration-signal": "./src/signals/hydration-input-source.ts",
+    "./internal/hydration-query": "./src/signals/hydration-query-input.ts",
+    "./internal/server-rpc": "./src/internal/server-rpc.ts",
+    "./internal/data-client": "./src/internal/data-client.ts",
+    "./internal/worker-rpc": "./src/internal/worker-rpc.ts",
     "./static": "./src/static/index.ts",
     "./testing": "./src/testing.ts",
+    "./agent": "./src/agent.ts",
     "./constants": "./src/constants.ts",
     "./profiling": "./src/profiling.ts",
     "./universal": "./src/universal.ts",
@@ -57,9 +151,19 @@
       "types": "./src/compiler/index.d.ts",
       "default": "./src/compiler/index.js"
     },
-    "./compiler/bundler": "./src/compiler/bundler.js",
+    "./compiler/bundler": {
+      "types": "./src/compiler/bundler.d.ts",
+      "default": "./src/compiler/bundler.js"
+    },
     "./compiler/register": "./src/compiler/register.js",
-    "./compiler/renderers": "./src/compiler/renderers.js",
+    "./compiler/renderers": {
+      "types": "./src/compiler/renderers.d.ts",
+      "default": "./src/compiler/renderers.js"
+    },
+    "./compiler/diagnostics": {
+      "types": "./src/compiler/diagnostics.d.ts",
+      "default": "./src/compiler/diagnostics.js"
+    },
     "./compiler/typescript": {
       "types": "./src/compiler/typescript.d.ts",
       "default": "./src/compiler/typescript.js"
@@ -68,7 +172,13 @@
       "types": "./src/compiler/vite.d.ts",
       "default": "./src/compiler/vite.js"
     },
-    "./compiler/volar": "./src/compiler/volar.js"
+    "./compiler/volar": "./src/compiler/volar.js",
+    "./compiler/valdi": {
+      "types": "./src/compiler/valdi.d.ts"
+    },
+    "./strong": "./src/strong.d.ts",
+    "./strong/jsx-runtime": "./src/jsx-runtime-strong.d.ts",
+    "./strong/jsx-dev-runtime": "./src/jsx-runtime-strong.d.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -79,11 +189,40 @@
       "#octane/compiler-parser": {
         "node": "./dist/compiler/parser.node.js",
         "default": "./dist/compiler/parser.browser.js"
+      },
+      "#octane/dist/signal-actions/graph": {
+        "octane-islands": "./dist/signals/action-capability-elsewhere.js",
+        "default": "./dist/signals/action-capability.js"
+      },
+      "#octane/dist/signal-actions/renderer": {
+        "octane-islands": "./dist/signals/action-capability-renderer.js",
+        "default": "./dist/signals/action-capability-elsewhere.js"
+      },
+      "#octane/dist/signals/node-storage": {
+        "octane-valdi": "./dist/signals/node-storage-valdi.js",
+        "default": "./dist/signals/node-storage.js"
+      },
+      "#octane/dist/signals/server-reads": {
+        "browser": "./dist/signals/server-reads-elsewhere.js",
+        "default": "./dist/signals/server-reads.js"
+      },
+      "#octane/dist/signal-actions/bindings": {
+        "octane-islands": "./dist/signals/action-capability-elsewhere.js",
+        "default": "./dist/signals/candidate-producers.js"
+      },
+      "#octane/dist/data-binding": {
+        "node": "./dist/node/data/octane-binding.js",
+        "default": "./dist/data/octane-binding.js"
       }
     },
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
+        "node": {
+          "import": "./dist/node/index.js",
+          "require": "./dist/cjs/index.cjs",
+          "default": "./dist/node/index.js"
+        },
         "import": "./dist/index.js",
         "require": "./dist/cjs/index.cjs",
         "default": "./dist/index.js"
@@ -96,79 +235,374 @@
       },
       "./tsrx-iterable": {
         "types": "./dist/tsrx-iterable.d.ts",
+        "node": "./dist/node/tsrx-iterable.js",
         "default": "./dist/tsrx-iterable.js"
       },
       "./tsrx-spread": {
         "types": "./dist/tsrx-spread.d.ts",
+        "node": "./dist/node/tsrx-spread.js",
         "default": "./dist/tsrx-spread.js"
+      },
+      "./tsrx-boundary": {
+        "types": "./dist/tsrx-boundary.d.ts",
+        "node": "./dist/node/tsrx-boundary.js",
+        "default": "./dist/tsrx-boundary.js"
       },
       "./react": {
         "types": "./dist/react/index.d.ts",
+        "node": "./dist/node/react/index.js",
         "default": "./dist/react/index.js"
       },
       "./hydration": {
         "types": "./dist/hydration/index.d.ts",
+        "node": "./dist/node/hydration/index.js",
         "default": "./dist/hydration/index.js"
+      },
+      "./hydration/streamed-signals": {
+        "types": "./dist/hydration/streamed-signals.d.ts",
+        "node": "./dist/node/hydration/streamed-signals.js",
+        "default": "./dist/hydration/streamed-signals.js"
+      },
+      "./hydration/independent-strategies": {
+        "types": "./dist/hydration/independent-strategies.d.ts",
+        "node": "./dist/node/hydration/independent-strategies.js",
+        "default": "./dist/hydration/independent-strategies.js"
       },
       "./behavior": {
         "types": "./dist/behavior-root.d.ts",
+        "node": "./dist/node/behavior-root.js",
         "default": "./dist/behavior-root.js"
+      },
+      "./dom": {
+        "types": "./dist/dom.d.ts",
+        "node": "./dist/node/dom.js",
+        "default": "./dist/dom.js"
+      },
+      "./dom-bindings": {
+        "types": "./dist/dom-bindings.d.ts",
+        "node": "./dist/node/dom-bindings.js",
+        "default": "./dist/dom-bindings.js"
+      },
+      "./dom-binding-program": {
+        "types": "./dist/dom-binding-program.d.ts",
+        "node": "./dist/node/dom-binding-program.js",
+        "default": "./dist/dom-binding-program.js"
+      },
+      "./dom-binding-island": {
+        "types": "./dist/dom-binding-island.d.ts",
+        "node": "./dist/node/dom-binding-island.js",
+        "default": "./dist/dom-binding-island.js"
+      },
+      "./dom-binding-classes": {
+        "types": "./dist/dom-binding-classes.d.ts",
+        "node": "./dist/node/dom-binding-classes.js",
+        "default": "./dist/dom-binding-classes.js"
+      },
+      "./dom-binding-signals": {
+        "types": "./dist/dom-binding-signals.d.ts",
+        "node": "./dist/node/dom-binding-signals.js",
+        "default": "./dist/dom-binding-signals.js"
+      },
+      "./dom-binding-controls": {
+        "types": "./dist/dom-binding-controls.d.ts",
+        "node": "./dist/node/dom-binding-controls.js",
+        "default": "./dist/dom-binding-controls.js"
+      },
+      "./dom-binding-styles": {
+        "types": "./dist/dom-binding-styles.d.ts",
+        "node": "./dist/node/dom-binding-styles.js",
+        "default": "./dist/dom-binding-styles.js"
+      },
+      "./dom-binding-projections": {
+        "types": "./dist/dom-binding-projections.d.ts",
+        "node": "./dist/node/dom-binding-projections.js",
+        "default": "./dist/dom-binding-projections.js"
+      },
+      "./internal/signal-read": {
+        "types": "./dist/internal/signal-read.d.ts",
+        "node": "./dist/node/internal/signal-read.js",
+        "default": "./dist/internal/signal-read.js"
+      },
+      "./internal/hydration-signal": {
+        "types": "./dist/signals/hydration-input-source.d.ts",
+        "node": "./dist/node/signals/hydration-input-source.js",
+        "default": "./dist/signals/hydration-input-source.js"
+      },
+      "./internal/hydration-query": {
+        "types": "./dist/signals/hydration-query-input.d.ts",
+        "node": "./dist/node/signals/hydration-query-input.js",
+        "default": "./dist/signals/hydration-query-input.js"
+      },
+      "./internal/server-rpc": {
+        "types": "./dist/internal/server-rpc.d.ts",
+        "node": "./dist/node/internal/server-rpc.js",
+        "default": "./dist/internal/server-rpc.js"
+      },
+      "./internal/data-client": {
+        "types": "./dist/internal/data-client.d.ts",
+        "node": "./dist/node/internal/data-client.js",
+        "default": "./dist/internal/data-client.js"
+      },
+      "./internal/worker-rpc": {
+        "types": "./dist/internal/worker-rpc.d.ts",
+        "node": "./dist/node/internal/worker-rpc.js",
+        "default": "./dist/internal/worker-rpc.js"
+      },
+      "./worker": {
+        "types": "./dist/worker.d.ts",
+        "node": "./dist/node/worker.js",
+        "default": "./dist/worker.js"
       },
       "./react/server": {
         "types": "./dist/react/server.d.ts",
+        "node": "./dist/node/react/server.js",
         "default": "./dist/react/server.js"
       },
       "./server": {
         "types": "./dist/server/index.d.ts",
+        "node": {
+          "import": "./dist/node/server/index.js",
+          "require": "./dist/cjs/server/index.cjs",
+          "default": "./dist/node/server/index.js"
+        },
         "import": "./dist/server/index.js",
         "require": "./dist/cjs/server/index.cjs",
         "default": "./dist/server/index.js"
       },
+      "./data": {
+        "types": "./dist/data/index.d.ts",
+        "node": "./dist/node/data/index.js",
+        "default": "./dist/data/index.js"
+      },
+      "./data/server": {
+        "types": "./dist/data/server.d.ts",
+        "node": "./dist/node/data/server.js",
+        "default": "./dist/data/server.js"
+      },
+      "./data/octane": {
+        "types": "./dist/data/octane.d.ts",
+        "node": {
+          "import": "./dist/node/data/octane.js",
+          "require": "./dist/cjs/data/octane.cjs",
+          "default": "./dist/node/data/octane.js"
+        },
+        "import": "./dist/data/octane.js",
+        "require": "./dist/cjs/data/octane.cjs",
+        "default": "./dist/data/octane.js"
+      },
+      "./data/octane/server": {
+        "types": "./dist/data/octane.server.d.ts",
+        "node": {
+          "import": "./dist/node/data/octane.server.js",
+          "require": "./dist/cjs/data/octane.server.cjs",
+          "default": "./dist/node/data/octane.server.js"
+        },
+        "import": "./dist/data/octane.server.js",
+        "require": "./dist/cjs/data/octane.server.cjs",
+        "default": "./dist/data/octane.server.js"
+      },
+      "./data/react": {
+        "types": "./dist/data/react.d.ts",
+        "node": "./dist/node/data/react.js",
+        "default": "./dist/data/react.js"
+      },
+      "./data/manifest": {
+        "types": "./dist/data/manifest.d.ts",
+        "node": "./dist/node/data/manifest.js",
+        "default": "./dist/data/manifest.js"
+      },
+      "./data/client": {
+        "types": "./dist/data/client.d.ts",
+        "node": "./dist/node/data/client.js",
+        "default": "./dist/data/client.js"
+      },
+      "./router": {
+        "types": "./dist/router/index.d.ts",
+        "node": "./dist/node/router/index.js",
+        "default": "./dist/router/index.js"
+      },
+      "./router/boundary": {
+        "types": "./dist/router/boundary.d.ts",
+        "node": "./dist/node/router/boundary.js",
+        "default": "./dist/router/boundary.js"
+      },
+      "./router/server": {
+        "types": "./dist/router/server.d.ts",
+        "node": "./dist/node/router/server.js",
+        "default": "./dist/router/server.js"
+      },
+      "./signals": {
+        "types": "./dist/signals/index.d.ts",
+        "node": {
+          "import": "./dist/node/signals/index.js",
+          "require": "./dist/cjs/signals/index.cjs",
+          "default": "./dist/node/signals/index.js"
+        },
+        "import": "./dist/signals/index.js",
+        "require": "./dist/cjs/signals/index.cjs",
+        "default": "./dist/signals/index.js"
+      },
+      "./signals/core": {
+        "types": "./dist/signals/core.d.ts",
+        "node": {
+          "import": "./dist/node/signals/core.js",
+          "require": "./dist/cjs/signals/core.cjs",
+          "default": "./dist/node/signals/core.js"
+        },
+        "import": "./dist/signals/core.js",
+        "require": "./dist/cjs/signals/core.cjs",
+        "default": "./dist/signals/core.js"
+      },
+      "./signals/renderer": {
+        "types": "./dist/signals/renderer.d.ts",
+        "node": {
+          "import": "./dist/node/signals/renderer.js",
+          "require": "./dist/cjs/signals/renderer.cjs",
+          "default": "./dist/node/signals/renderer.js"
+        },
+        "import": "./dist/signals/renderer.js",
+        "require": "./dist/cjs/signals/renderer.cjs",
+        "default": "./dist/signals/renderer.js"
+      },
+      "./signals/client": {
+        "types": "./dist/signals/client.d.ts",
+        "node": {
+          "import": "./dist/node/signals/client.js",
+          "require": "./dist/cjs/signals/client.cjs",
+          "default": "./dist/node/signals/client.js"
+        },
+        "import": "./dist/signals/client.js",
+        "require": "./dist/cjs/signals/client.cjs",
+        "default": "./dist/signals/client.js"
+      },
+      "./signals/server": {
+        "types": "./dist/signals/server.d.ts",
+        "node": {
+          "import": "./dist/node/signals/server.js",
+          "require": "./dist/cjs/signals/server.cjs",
+          "default": "./dist/node/signals/server.js"
+        },
+        "import": "./dist/signals/server.js",
+        "require": "./dist/cjs/signals/server.cjs",
+        "default": "./dist/signals/server.js"
+      },
+      "./signals/universal": {
+        "types": "./dist/signals/universal.d.ts",
+        "node": {
+          "import": "./dist/node/signals/universal.js",
+          "require": "./dist/cjs/signals/universal.cjs",
+          "default": "./dist/node/signals/universal.js"
+        },
+        "import": "./dist/signals/universal.js",
+        "require": "./dist/cjs/signals/universal.cjs",
+        "default": "./dist/signals/universal.js"
+      },
+      "./signals/react": {
+        "types": "./dist/signals/react.d.ts",
+        "node": "./dist/node/signals/react.js",
+        "default": "./dist/signals/react.js"
+      },
       "./internal/client": {
         "types": "./dist/internal/client.d.ts",
+        "node": {
+          "import": "./dist/node/internal/client.js",
+          "require": "./dist/cjs/internal/client.cjs",
+          "default": "./dist/node/internal/client.js"
+        },
         "import": "./dist/internal/client.js",
+        "require": "./dist/cjs/internal/client.cjs",
         "default": "./dist/internal/client.js"
       },
       "./internal/server": {
         "types": "./dist/internal/server.d.ts",
+        "node": {
+          "import": "./dist/node/internal/server.js",
+          "require": "./dist/cjs/internal/server.cjs",
+          "default": "./dist/node/internal/server.js"
+        },
         "import": "./dist/internal/server.js",
+        "require": "./dist/cjs/internal/server.cjs",
         "default": "./dist/internal/server.js"
+      },
+      "./internal/universal-children": {
+        "types": "./dist/internal/universal-children.d.ts",
+        "node": {
+          "import": "./dist/node/internal/universal-children.js",
+          "require": "./dist/cjs/internal/universal-children.cjs",
+          "default": "./dist/node/internal/universal-children.js"
+        },
+        "import": "./dist/internal/universal-children.js",
+        "require": "./dist/cjs/internal/universal-children.cjs",
+        "default": "./dist/internal/universal-children.js"
+      },
+      "./internal/context": {
+        "types": "./dist/internal/context.d.ts",
+        "node": {
+          "import": "./dist/node/internal/context.js",
+          "require": "./dist/cjs/internal/context.cjs",
+          "default": "./dist/node/internal/context.js"
+        },
+        "import": "./dist/internal/context.js",
+        "require": "./dist/cjs/internal/context.cjs",
+        "default": "./dist/internal/context.js"
       },
       "./static": {
         "types": "./dist/static/index.d.ts",
+        "node": "./dist/node/static/index.js",
         "default": "./dist/static/index.js"
       },
       "./testing": {
         "types": "./dist/testing.d.ts",
+        "node": "./dist/node/testing.js",
         "default": "./dist/testing.js"
+      },
+      "./agent": {
+        "types": "./dist/agent.d.ts",
+        "node": "./dist/node/agent.js",
+        "default": "./dist/agent.js"
       },
       "./constants": {
         "types": "./dist/constants.d.ts",
+        "node": "./dist/node/constants.js",
         "default": "./dist/constants.js"
       },
       "./profiling": {
         "types": "./dist/profiling.d.ts",
+        "node": "./dist/node/profiling.js",
         "default": "./dist/profiling.js"
       },
       "./universal": {
         "types": "./dist/universal.d.ts",
+        "node": "./dist/node/universal.js",
         "default": "./dist/universal.js"
       },
       "./universal/native": {
         "types": "./dist/universal-native.d.ts",
+        "node": "./dist/node/universal-native.js",
         "default": "./dist/universal-native.js"
       },
       "./universal/template-program": {
         "types": "./dist/universal-template-program.d.ts",
+        "node": "./dist/node/universal-template-program.js",
         "default": "./dist/universal-template-program.js"
       },
       "./compiler": {
         "types": "./dist/compiler/index.d.ts",
         "default": "./dist/compiler/index.js"
       },
-      "./compiler/bundler": "./dist/compiler/bundler.js",
+      "./compiler/bundler": {
+        "types": "./dist/compiler/bundler.d.ts",
+        "default": "./dist/compiler/bundler.js"
+      },
       "./compiler/register": "./dist/compiler/register.js",
-      "./compiler/renderers": "./dist/compiler/renderers.js",
+      "./compiler/renderers": {
+        "types": "./dist/compiler/renderers.d.ts",
+        "default": "./dist/compiler/renderers.js"
+      },
+      "./compiler/diagnostics": {
+        "types": "./dist/compiler/diagnostics.d.ts",
+        "default": "./dist/compiler/diagnostics.js"
+      },
       "./compiler/typescript": {
         "types": "./dist/compiler/typescript.d.ts",
         "default": "./dist/compiler/typescript.js"
@@ -177,7 +611,19 @@
         "types": "./dist/compiler/vite.d.ts",
         "default": "./dist/compiler/vite.js"
       },
-      "./compiler/volar": "./dist/compiler/volar.js"
+      "./compiler/volar": "./dist/compiler/volar.js",
+      "./compiler/valdi": {
+        "types": "./dist/compiler/valdi.d.ts"
+      },
+      "./strong": {
+        "types": "./dist/strong.d.ts"
+      },
+      "./strong/jsx-runtime": {
+        "types": "./dist/jsx-runtime-strong.d.ts"
+      },
+      "./strong/jsx-dev-runtime": {
+        "types": "./dist/jsx-runtime-strong.d.ts"
+      }
     }
   },
   "scripts": {
@@ -189,20 +635,25 @@
   "dependencies": {
     "@tsrx/core": "catalog:default",
     "@types/react": "catalog:default",
+    "@types/react-dom": "catalog:default",
     "@volar/language-core": "catalog:default",
     "@volar/typescript": "catalog:default",
+    "csstype": "catalog:default",
     "devalue": "catalog:default",
     "es-module-lexer": "catalog:default",
-    "esrap": "catalog:default",
-    "oxc-tsrx": "catalog:default"
+    "esrap": "catalog:default"
   },
   "peerDependencies": {
+    "@tsrx/oxc": "catalog:default",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "typescript": "^5.9.3",
+    "typescript": "^5.9.3 || ^6.0.0 || >=7.1.0-0",
     "vite": "^8.0.16"
   },
   "peerDependenciesMeta": {
+    "@tsrx/oxc": {
+      "optional": true
+    },
     "react": {
       "optional": true
     },
@@ -217,15 +668,18 @@
     }
   },
   "devDependencies": {
+    "@tsrx/oxc": "catalog:default",
     "@tsrx/react": "catalog:default",
     "@wagmi/connectors": "catalog:default",
     "@wagmi/core": "catalog:default",
     "esbuild": "catalog:default",
+    "fake-indexeddb": "catalog:default",
     "happy-dom": "catalog:default",
     "playwright": "catalog:default",
     "react": "catalog:default",
     "react-dom": "catalog:default",
     "typescript": "catalog:default",
+    "typescript-native": "catalog:native",
     "viem": "catalog:default",
     "vite": "catalog:default",
     "vitest": "catalog:default"

@@ -2,13 +2,12 @@
 
 Octane is Dominic Gannaway's successor to Inferno: a React-shaped UI framework
 with hooks, `memo`, context, portals, Suspense, and transitions, compiled ahead
-of time from `.tsrx`. The runtime, compiler, SSR, hydration, and large test suite
-work, but this is alpha and APIs still move.
+of time from `.tsrx`. It works end to end, but this is beta and APIs still move.
 
 Trust the source over any summary, this file included:
 
-- `packages/octane/src/runtime.ts`: the client runtime. It is long and heavily
-  commented, and those comments are the design spec.
+- `packages/octane/src/runtime/`: the client runtime, one module per concept,
+  re-exported by `runtime.ts`. Its comments are the design spec.
 - `packages/octane/src/runtime.server.ts` and `src/server/`: SSR. `docs/ssr.md`
   documents the public surface.
 - `packages/octane/src/compiler/`: the `.tsrx` compiler.
@@ -16,26 +15,26 @@ Trust the source over any summary, this file included:
 - `docs/differences-from-react.md`: the divergence contract.
 - `docs/packages.md`: the generated package inventory, checked by CI.
 
-Fix defects in the package that owns the behavior and add the regression there.
-Do not hide framework defects behind app workarounds, weak tests, generated
-output, or test-only behavior; retain the integration scenario as end-to-end
-evidence.
-
 ## The workflows live in skills, so load the skill first
 
-Branch, PR, issue, bug, and audit procedures live in skills. Load one when its
-trigger first arises, even if it is a later step you chose:
+Load the matching skill when its trigger first arises, including later steps:
 
 - `create-a-pr`: before any branch, commit, changeset, or PR.
 - `handle-issue`: a GitHub issue number or link.
 - `bug-hunter`: a failing test, a regression, or behavior that differs from
   expectation.
+- `resolve-octane-defect`: a defect in Octane or an Octane library. Open a fix PR
+  in the owning package with regression coverage, or file an issue. Retain any
+  integration scenario as end-to-end evidence. Never mask the defect with a
+  workaround, weak tests, generated output, or test-only behavior.
 - `octane-core-extend`: before editing `packages/octane/src`.
 - `performance-audit`: a change that can move render, SSR, hydration, compiler
   output, or bundle cost.
-- `octane-react-library-port`: a new or existing `@octanejs/*` binding.
-- `react-library-port`: legacy compatibility trigger; immediately follow
-  `octane-react-library-port`.
+- `perf-review`: a PR touching runtime, compiler output, or binding hot paths.
+- `concise-code`: planning a change beyond a few lines, and the diff before a PR.
+- `update-bindings`: audit, maintain, or reduce existing bindings.
+- `octane-react-library-port`: new ports or copied React code.
+- `react-library-port`: legacy router.
 - `authoring-tsrx`: writing a new `.tsrx` file.
 - `triage`: the owning area is unclear.
 
@@ -58,9 +57,9 @@ Octane looks like React but differs deliberately. Check
 `docs/differences-from-react.md` before changing any of these:
 
 - Hooks are keyed by compiler-assigned call-site slot, not call order, so a hook
-  may sit behind a condition or after an early return. A slot-keyed hook in a
-  plain JS loop is a compile error: use the keyed `@for` directive or a child
-  component. `use()` and `useContext` are exempt.
+  may sit behind a condition or after an early return; skipped, it keeps its
+  state. A slot-keyed hook in a plain JS loop is a compile error: use the keyed
+  `@for` directive or a child component. `use()` and `useContext` are exempt.
 - An omitted dependency array is inferred by the compiler, not a bug. An explicit
   array keeps React's exact behavior and is never rewritten; `null` means "run
   every render".
@@ -99,7 +98,8 @@ Read a nearby `.tsrx` file first. The parts with no JavaScript equivalent:
   `@for (const x of xs; key x.id)`/`@empty`, `@switch`/`@case`/`@default`, and
   `@try`/`@pending`/`@catch`. Plain JS control flow stays in setup.
 
-Full reference: `.rulesync/rules/tsrx-authoring.md`.
+Full reference, including scoped `<style>` blocks and themes:
+`.rulesync/rules/tsrx-authoring.md`.
 
 ## Types
 
@@ -109,8 +109,8 @@ becomes `any`, including the package's own exported components. It is ambient, s
 it ships in the tarball and applies to any program that includes it.
 `pnpm tsrx-decls:check` enforces this.
 
-Typecheck any program containing `.tsrx` with `tsrx-tsc --noEmit`, never plain
-`tsc`. Octane-owned `.tsx` files carry a leading `/** @jsxImportSource octane */`
+Typecheck any program containing `.tsrx` with `octane-tsc -p <tsconfig>`, never
+plain `tsc`. Octane-owned `.tsx` files carry a leading `/** @jsxImportSource octane */`
 pragma. Use `OctaneNode` for renderables, never `React.ReactNode`.
 
 ## Published packages
@@ -124,18 +124,18 @@ consuming application compiles the source with its own toolchain.
 ```bash
 pnpm test          # full Vitest run
 pnpm typecheck
-pnpm typecheck:files [path...]     # defaults to staged and unstaged files
+pnpm typecheck:files [path...]
 pnpm sync
-pnpm format:files [path...]        # defaults to staged and unstaged files
-pnpm format:files:check [path...]  # defaults to staged and unstaged files
+pnpm format:files [path...]
+pnpm format:files:check [path...]
 pnpm format:check                  # optional repo-wide gate
 ```
 
 Before any push, run `pnpm sync` and commit its generated changes.
 
-Scoped typecheck and Prettier commands default to staged and unstaged Git diffs;
-explicit files or directories override that default. `format:files` writes and
-`format:files:check` is read-only. Use repo-wide checks only when needed.
+The `:files` commands default to staged and unstaged files; explicit paths
+override that. `format:files` writes; `format:files:check` is read-only. Use
+repo-wide checks only when needed.
 
 `pnpm test` runs package prechecks, then one root Vitest invocation for every
 project in `vitest.config.js`; it does not fan out through package `test`
@@ -146,9 +146,9 @@ tests. CLI options override the config.
 For binding parity test setup, follow `docs/react-parity-testing.md` and the
 `octane-react-library-port` skill.
 
-Add a changeset for user-facing package changes; stay on the `patch` track while
-Octane is 0.x. Runtime, compiler, scheduler, reconciler, SSR/hydration, and build
-pipeline changes follow `.rulesync/rules/core-engineering.md`.
+Add changesets for user-facing changes. All 0.x packages allow `patch` and
+`minor` releases; `major` waits for 1.0. See `CONTRIBUTING.md`. Engine
+changes follow `.rulesync/rules/core-engineering.md`.
 
 Never mutate a parsed AST during compilation: rewrites are copy-on-write. Tests
 deep-freeze adopted parser ASTs, so an in-place write throws at the offending

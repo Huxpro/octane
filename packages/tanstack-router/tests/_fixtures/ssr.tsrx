@@ -1,3 +1,4 @@
+import { Suspense, use } from 'octane';
 import {
 	Body,
 	Head,
@@ -10,7 +11,7 @@ import {
 	createRootRoute,
 	createRoute,
 	createRouter,
-	routerContext,
+	routerContext as RouterContext,
 } from '@octanejs/tanstack-router';
 import type { AnyRouter } from '@tanstack/router-core';
 
@@ -42,12 +43,12 @@ function MultipleManagerDocument() @{
 }
 
 export function ManagedHeadOwners(props: { router: AnyRouter; secondary: boolean }) @{
-	<routerContext.Provider value={props.router}>
+	<RouterContext value={props.router}>
 		<HeadContent />
 		@if (props.secondary) {
 			<HeadContent />
 		}
-	</routerContext.Provider>
+	</RouterContext>
 }
 
 function IndexPage() @{
@@ -61,11 +62,55 @@ function IndexPage() @{
 	</>
 }
 
+function AsyncChunk(props: { promise: Promise<string>; id: string }) @{
+	const text = use(props.promise);
+	<p id={props.id}>{text as string}</p>
+}
+
+function makeStaggeredSuspensePage() {
+	const p1 = new Promise<string>((r) => setTimeout(() => r('wave-one'), 10));
+	const p2 = new Promise<string>((r) => setTimeout(() => r('wave-two'), 25));
+	const p3 = new Promise<string>((r) => setTimeout(() => r('wave-three'), 40));
+	return function StaggeredSuspensePage() @{
+		<>
+			<main id="content">
+				<Suspense
+					fallback={@{
+						<em>wait-1</em>
+					}}
+				>
+					<AsyncChunk id="c1" promise={p1} />
+				</Suspense>
+				<Suspense
+					fallback={@{
+						<em>wait-2</em>
+					}}
+				>
+					<AsyncChunk id="c2" promise={p2} />
+				</Suspense>
+				<Suspense
+					fallback={@{
+						<em>wait-3</em>
+					}}
+				>
+					<AsyncChunk id="c3" promise={p3} />
+				</Suspense>
+			</main>
+			<style>
+				#content {
+					color: rgb(34, 56, 78);
+				}
+			</style>
+		</>
+	};
+}
+
 export function makeSsrRouter(
 	options: {
 		routeSsr?: boolean | 'data-only';
 		scrollRestoration?: boolean;
 		multipleManagers?: boolean;
+		staggeredSuspense?: boolean;
 	} = {},
 ) {
 	const rootRoute = createRootRoute({
@@ -82,7 +127,7 @@ export function makeSsrRouter(
 	const indexRoute = createRoute({
 		getParentRoute: () => rootRoute,
 		path: '/',
-		component: IndexPage,
+		component: options.staggeredSuspense ? makeStaggeredSuspensePage() : IndexPage,
 		ssr: options.routeSsr,
 	});
 	const router = createRouter({

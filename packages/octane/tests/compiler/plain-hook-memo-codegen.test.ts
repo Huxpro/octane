@@ -10,7 +10,62 @@ import { decodeMappings } from '../_source-map.js';
 const SOURCE = `import { useMemo } from 'octane';
 export function useValue(value) { return useMemo(() => ({ value }), [value]); }`;
 
+// The leading statements of `code` that correspond to `authored`, as syntax
+// trees with each leaf's text (template quasis keep their raw escapes), so a
+// reprint may change layout and optional semicolons but not the syntax.
+function authoredShapes(code: string, authored: string) {
+	const count = ts.createSourceFile('authored.ts', authored, ts.ScriptTarget.Latest).statements
+		.length;
+	const ast = ts.createSourceFile('output.ts', code, ts.ScriptTarget.Latest, true);
+	function shape(node: ts.Node): unknown {
+		const children: unknown[] = [];
+		ts.forEachChild(node, (child) => {
+			children.push(shape(child));
+		});
+		const kind = ts.SyntaxKind[node.kind];
+		return children.length > 0 ? [kind, ...children] : `${kind} ${node.getText(ast)}`;
+	}
+	return ast.statements.slice(0, count).map(shape);
+}
+
 describe('plain-module memo compilation', () => {
+	it.each([false, true])(
+		'preserves parenthesized types with native fallback %s',
+		(nativeFallback) => {
+			const source = `import { useMemo } from 'octane';
+${nativeFallback ? 'export type Preserve = <const T>(value: T) => T;' : ''}
+export type StateAction<S> = S | ((previous: S) => S);
+export function useValue(initial: boolean | (() => boolean), slot: symbol) {
+  return useMemo(() => typeof initial === 'function' ? initial() : initial, [initial], slot);
+}`;
+			const out = slotHooks(source, 'parenthesized-types.ts', {
+				manualSlots: true,
+				inlineHookMemo: true,
+			});
+			expect(out).not.toBeNull();
+			const compiled = ts.transpileModule(out!.code, {
+				fileName: 'parenthesized-types.ts',
+				reportDiagnostics: true,
+				compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+			});
+			expect(compiled.diagnostics).toEqual([]);
+			const ast = ts.createSourceFile(
+				'parenthesized-types.ts',
+				out!.code,
+				ts.ScriptTarget.Latest,
+				true,
+			);
+			const action = ast.statements.find(
+				(statement): statement is ts.TypeAliasDeclaration =>
+					ts.isTypeAliasDeclaration(statement) && statement.name.text === 'StateAction',
+			)!;
+			expect(ts.isUnionTypeNode(action.type)).toBe(true);
+			if (ts.isUnionTypeNode(action.type)) {
+				expect(ts.isParenthesizedTypeNode(action.type.types[1])).toBe(true);
+			}
+		},
+	);
+
 	it('preserves the TypeScript module surface and emits an authored source map', () => {
 		const source = `/** @jsxImportSource octane */
 import { useMemo } from 'octane';
@@ -46,6 +101,111 @@ export function useValue<T>(value: T) {
 				.flat()
 				.some((segment) => segment[2] === originalLine),
 		).toBe(true);
+	});
+
+	it('reprints syntax that a parent printer owns without changing it', () => {
+		// esrap prints each of these node types from its parent's visitor:
+		// template elements, import specifiers and attributes, switch cases,
+		// catch clauses, and method overload signatures.
+		const authored = `import { useMemo } from 'octane';
+import format, * as formats from './format';
+import data from './data.json' with { type: 'json' };
+export { formatted } from './formatted' with { type: 'json' };
+export * from './all' with { type: 'json' };
+class Formatter {
+  read(): string;
+  read(value?: string) { return value ?? formats.fallback; }
+}
+function describe(kind: string, count: number): string {
+  switch (kind) {
+    case 'raw':
+      return String.raw\`\\n\${count}\\u0041\`;
+    default:
+      try {
+        return \`\${format(kind)}:\\t\${\`[\${count}]\`}\\\`\`;
+      } catch (error: unknown) {
+        return new Formatter().read(String(error ?? data));
+      }
+  }
+}
+type Key = \`key-\${string}-end\`;
+`;
+		const out = slotHooks(
+			`${authored}export function useLabel(kind: Key, count: number) {
+  return useMemo(() => describe(kind, count), [kind, count]);
+}`,
+			'parent-printed.ts',
+			{ inlineHookMemo: true },
+		);
+		expect(out?.map).not.toBeNull();
+		expect(authoredShapes(out!.code, authored)).toEqual(authoredShapes(authored, authored));
+	});
+
+	it.each([
+		[
+			'tagged template type arguments',
+			`function tag<T>(strings: TemplateStringsArray, ...values: T[]) { return strings.raw.join(''); }
+export const tagged = tag<number>\`a\${1}\`;`,
+		],
+		['a global augmentation', 'declare global { interface Window { label: string } }'],
+		['an empty type-only import', "import type {} from './globals';"],
+		[
+			'a non-null assertion inside an optional chain',
+			'export const read = (box?: { item?: { label: string } }) => box?.item!.label;',
+		],
+		[
+			'a static override method',
+			`class Base { static read() { return 1; } }
+export class Derived extends Base { static override read() { return 2; } }`,
+		],
+		[
+			'an abstract method with an accessibility',
+			'export abstract class Shape { protected abstract area(): number; }',
+		],
+		[
+			'object method type parameters',
+			'export const box = { wrap<T>(value: T) { return [value]; } };',
+		],
+		['an array pattern annotation', 'export const first = ([head]: number[]) => head;'],
+		[
+			'a generic superclass before a line-broken body',
+			'class Base<T> { value?: T; }\nexport class Box<T>\n\textends Base<T>\n{}',
+		],
+		[
+			'a cast assignment target',
+			'export function clear(ref: { current: number }) { (ref.current as unknown) = undefined; }',
+		],
+		[
+			'a cast update target',
+			'export function bump(ref: { current: unknown }) { (ref.current as number)++; }',
+		],
+		[
+			'a cast destructuring default target',
+			'export function fill(ref: { current?: number }) { [(ref.current as number) = 1] = []; }',
+		],
+	])('keeps %s intact beside an inlined memo', (_label, syntax) => {
+		const authored = `import { useMemo } from 'octane';\n${syntax}\n`;
+		const out = slotHooks(
+			`${authored}export function useValue(value) { return useMemo(() => ({ value }), [value]); }`,
+			'misprinted.ts',
+			{ inlineHookMemo: true },
+		);
+		expect(out).not.toBeNull();
+		expect(authoredShapes(out!.code, authored)).toEqual(authoredShapes(authored, authored));
+	});
+
+	it('inlines memos beside non-null assertions that leave optional chains intact', () => {
+		for (const expression of [
+			'box!.item?.label',
+			'box?.item.label!',
+			'box?.item!?.label',
+			'(box?.item)!.label',
+		]) {
+			const source = `import { useMemo } from 'octane';
+export const read = (box?: { item: { label?: string } }) => ${expression};
+export function useValue(value) { return useMemo(() => ({ value }), [value]); }`;
+			expect(slotHooks(source, 'non-null-chain.ts', { inlineHookMemo: true })?.map).not.toBeNull();
+		}
 	});
 
 	it('keeps the direct slot pass surgical unless memo lowering is requested', () => {
@@ -97,33 +257,37 @@ export function useValue<T>(value: T) {
 		}
 	});
 
-	it('does not infer dependencies in a manually slotted module', () => {
-		const source = `import { useMemo } from 'octane';
+	it.each([false, true])(
+		'does not infer dependencies in a manually slotted module (inline=%s)',
+		(inlineHookMemo) => {
+			const source = `import { useMemo } from 'octane';
 const slot = Symbol('value');
 function makeFactory(value) { return () => value; }
 export function useValue(value) {
   const always = useMemo(makeFactory(value));
   return useMemo(() => always, [always], slot);
 }`;
-		expect(slotHooks(source, 'manual.ts', { manualSlots: true, inlineHookMemo: false })).toBeNull();
-		const out = slotHooks(source, 'manual.ts', { manualSlots: true, inlineHookMemo: true });
-		expect(out?.map).not.toBeNull();
-		const ast = ts.createSourceFile('manual.ts', out!.code, ts.ScriptTarget.Latest, true);
-		const omitted: ts.CallExpression[] = [];
-		function visit(node: ts.Node) {
-			if (
-				ts.isCallExpression(node) &&
-				ts.isIdentifier(node.expression) &&
-				node.expression.text === 'useMemo' &&
-				node.arguments.length === 1
-			) {
-				omitted.push(node);
+			const out = slotHooks(source, 'manual.ts', { manualSlots: true, inlineHookMemo });
+			expect(out).not.toBeNull();
+			if (inlineHookMemo) expect(out!.map).not.toBeNull();
+			else expect(out!.map).toBeNull();
+			const ast = ts.createSourceFile('manual.ts', out!.code, ts.ScriptTarget.Latest, true);
+			const omitted: ts.CallExpression[] = [];
+			function visit(node: ts.Node) {
+				if (
+					ts.isCallExpression(node) &&
+					ts.isIdentifier(node.expression) &&
+					node.expression.text === 'useMemo' &&
+					node.arguments.length === 1
+				) {
+					omitted.push(node);
+				}
+				ts.forEachChild(node, visit);
 			}
-			ts.forEachChild(node, visit);
-		}
-		visit(ast);
-		expect(omitted).toHaveLength(1);
-	});
+			visit(ast);
+			expect(omitted).toHaveLength(1);
+		},
+	);
 
 	it('retains factories and owners whose execution scope cannot be inlined', () => {
 		for (const body of [
@@ -145,6 +309,20 @@ export function useValue(value) {
 		expect(slotHooks(parameter, 'parameter.ts', { inlineHookMemo: true })).toEqual(
 			slotHooks(parameter, 'parameter.ts', { inlineHookMemo: false }),
 		);
+	});
+
+	it('keeps memo factories that call an imported or module-declared custom hook', () => {
+		// Each call gains a withSlot boundary before memo lowering, so the
+		// boundary itself must still count as a hook inside the factory.
+		for (const call of ['useImported(value)', 'useLocal(value)', 'useParameter(value)']) {
+			const source = `import { useMemo, useState } from 'octane';
+				import { useImported } from './hooks';
+				function useLocal(value) { return useState(value)[0]; }
+				export function useValue(value, useParameter) { return useMemo(() => ${call}, [value]); }`;
+			expect(slotHooks(source, 'custom-hook-factory.ts', { inlineHookMemo: true })).toEqual(
+				slotHooks(source, 'custom-hook-factory.ts', { inlineHookMemo: false }),
+			);
+		}
 	});
 
 	it("preserves memo calls throughout an opaque execution directive's subtree", () => {
@@ -187,7 +365,79 @@ export function useValue(value) { return useMemo(() => value, [value]); }`;
 		expect(memoCalls(ordinary)).toBe(0);
 	});
 
-	it('runs memo-only optimization for manual source packages and honors the hard opt-out', () => {
+	it.each(['directive', 'package declaration'])(
+		'lowers explicit memos and declaration caches in a Strong module declared by %s',
+		(declaration) => {
+			const root = mkdtempSync(join(tmpdir(), 'octane-strong-memo-'));
+			try {
+				writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
+				const packageRoot = join(root, 'packages', 'strong-hooks');
+				mkdirSync(join(packageRoot, 'src'), { recursive: true });
+				writeFileSync(
+					join(packageRoot, 'package.json'),
+					JSON.stringify({
+						name: '@example/strong-hooks',
+						dependencies: { octane: '*' },
+						...(declaration === 'directive' ? null : { octane: { strong: ['src'] } }),
+					}),
+				);
+				const source = `${declaration === 'directive' ? "'use strong';\n" : ''}import { useCallback, useEffect, useMemo } from 'octane';
+export function usePair(a: number, b: number, observe: (value: unknown) => void) {
+  const pair = useMemo(() => ({ a, b }), [a, b]);
+  const sum = useCallback(() => pair.a + pair.b, [pair]);
+  const report = () => observe(sum);
+  useEffect(() => report());
+  return { pair, sum };
+}`;
+				const id = join(packageRoot, 'src', 'use-pair.ts');
+				const compiler = createOctaneCompiler({ root });
+				// The memo hooks each compiled call still reaches at runtime, under any alias.
+				const memoHookCalls = (options: { inlineHookMemo?: boolean }) => {
+					const output = compiler.transform(source, id, {
+						environment: 'client',
+						dev: false,
+						...options,
+					});
+					const ast = ts.createSourceFile(id, output!.code, ts.ScriptTarget.Latest, true);
+					const hooks = new Map<string, string>();
+					for (const statement of ast.statements) {
+						if (
+							ts.isImportDeclaration(statement) &&
+							ts.isStringLiteral(statement.moduleSpecifier) &&
+							statement.moduleSpecifier.text === 'octane' &&
+							statement.importClause?.namedBindings &&
+							ts.isNamedImports(statement.importClause.namedBindings)
+						) {
+							for (const element of statement.importClause.namedBindings.elements) {
+								hooks.set(element.name.text, (element.propertyName ?? element.name).text);
+							}
+						}
+					}
+					const calls: string[] = [];
+					function visit(node: ts.Node) {
+						if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+							const hook = hooks.get(node.expression.text);
+							if (hook === 'useMemo' || hook === 'useCallback') calls.push(hook);
+						}
+						ts.forEachChild(node, visit);
+					}
+					visit(ast);
+					return calls;
+				};
+				// The surgical path shows Strong is active: `report` gains a declaration cache.
+				expect(memoHookCalls({ inlineHookMemo: false })).toEqual([
+					'useMemo',
+					'useCallback',
+					'useCallback',
+				]);
+				expect(memoHookCalls({})).toEqual([]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.each([false, true])('preserves manual slots and opt-outs (strong=%s)', (strong) => {
 		const root = mkdtempSync(join(tmpdir(), 'octane-manual-memo-'));
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
@@ -202,24 +452,53 @@ export function useValue(value) { return useMemo(() => value, [value]); }`;
 					octane: { hookSlots: { manual: ['src'] } },
 				}),
 			);
-			const source = `import { useMemo, useState } from 'octane';
+			const source = `${strong ? '"use strong";' : ''}
+				import { useCallback, useMemo, useState } from 'octane';
 				const stateSlot = Symbol('state');
 				const memoSlot = Symbol('memo');
+				const callbackSlot = Symbol('callback');
 				export function useValue(value) {
-					const [state] = useState(value, stateSlot);
-					return useMemo(() => state, [state], memoSlot);
+					const [state, _setState] = useState(value, stateSlot);
+					const memo = useMemo(() => state, [state], memoSlot);
+					return useCallback(() => memo, [memo], callbackSlot);
 				}`;
 			const id = join(sourceRoot, 'use-value.ts');
 			const compiler = createOctaneCompiler({ root });
 			const enabled = compiler.transform(source, id);
 			expect(enabled?.map).not.toBeNull();
-			expect(compiler.transform(source, id, { inlineHookMemo: false })?.code ?? source).toBe(
-				source,
-			);
 			const optedOut = `// octane-no-slot\n${source}`;
 			expect(compiler.transform(optedOut, id)?.code ?? optedOut).toBe(optedOut);
-			for (const mode of [{ dev: true }, { hmr: true }, { environment: 'server' as const }]) {
-				expect(compiler.transform(source, id, mode)?.code ?? source).toBe(source);
+			for (const mode of [
+				{ inlineHookMemo: false },
+				{ dev: true },
+				{ hmr: true },
+				{ profile: true },
+				{ environment: 'server' as const },
+			]) {
+				const output = compiler.transform(source, id, mode);
+				expect(output?.map).toBeNull();
+				const ast = ts.createSourceFile(id, output!.code, ts.ScriptTarget.Latest, true);
+				const calls: Array<[string, number, string]> = [];
+				function visit(node: ts.Node) {
+					if (
+						ts.isCallExpression(node) &&
+						ts.isIdentifier(node.expression) &&
+						['useState', 'useMemo', 'useCallback'].includes(node.expression.text)
+					) {
+						calls.push([
+							node.expression.text,
+							node.arguments.length,
+							node.arguments.at(-1)!.getText(ast),
+						]);
+					}
+					ts.forEachChild(node, visit);
+				}
+				visit(ast);
+				expect(calls).toEqual([
+					['useState', 2, 'stateSlot'],
+					['useMemo', 3, 'memoSlot'],
+					['useCallback', 3, 'callbackSlot'],
+				]);
 			}
 		} finally {
 			rmSync(root, { recursive: true, force: true });

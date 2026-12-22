@@ -1,11 +1,12 @@
 /**
  * Conformance for the surface beyond the core binding: `useShallow` (`/shallow`),
- * middleware (`/middleware`), and store-swap re-subscription. The unstable-selector
- * divergence lives in `unstable-selectors.test.ts` (ordinary shards).
+ * middleware (`/middleware`), and store-swap re-subscription. The selector snapshot stability
+ * contract lives in `unstable-selectors.test.ts` (ordinary shards).
  */
+import { createRequire } from 'node:module';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { createStore } from '@octanejs/zustand';
-import { subscribeWithSelector } from '@octanejs/zustand/middleware';
+import { persist, subscribeWithSelector } from '@octanejs/zustand/middleware';
 import { shallow } from '@octanejs/zustand/shallow';
 import { mount, nextPaint } from '../_helpers';
 import { useObj, ShallowObject } from '../_fixtures/shallow.tsrx';
@@ -41,9 +42,41 @@ describe('useShallow (object-slice selection)', () => {
 		expect(shallow({ a: 1, b: 2 }, { a: 1, b: 2 })).toBe(true);
 		expect(shallow({ a: 1 }, { a: 2 })).toBe(false);
 	});
+
+	it('is also served from zustand’s `/react/shallow` and `/vanilla/shallow` entries', () => {
+		// Node's resolver, because the test alias maps subpaths to files directly.
+		const { resolve } = createRequire(import.meta.url);
+		const file = resolve('@octanejs/zustand/shallow');
+		expect(resolve('@octanejs/zustand/react/shallow')).toBe(file);
+		expect(resolve('@octanejs/zustand/vanilla/shallow')).toBe(file);
+	});
 });
 
 describe('middleware (re-exported verbatim)', () => {
+	it('clearing persistence prevents a pending hydration from restoring cleared state', async () => {
+		const stored = Promise.withResolvers<{ state: { count: number }; version: number } | null>();
+		const removed: string[] = [];
+		const api = createStore(
+			persist(() => ({ count: 0 }), {
+				name: 'counter',
+				skipHydration: true,
+				storage: {
+					getItem: () => stored.promise,
+					setItem: () => {},
+					removeItem: (name) => {
+						removed.push(name);
+					},
+				},
+			}),
+		);
+		const hydration = api.persist.rehydrate();
+		api.persist.clearStorage();
+		stored.resolve({ state: { count: 42 }, version: 0 });
+		await hydration;
+		expect(removed).toEqual(['counter']);
+		expect(api.getState()).toEqual({ count: 0 });
+	});
+
 	it('combine() composes with create()/useStore()', async () => {
 		const r = mount(CombinedView);
 		expect(r.find('#c').textContent).toBe('0');

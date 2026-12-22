@@ -28,14 +28,26 @@ function drainZeroDelayTimers(run, flush) {
 	}
 }
 
-function transitionRerenderMode(testName) {
-	if (testName === 'Transition should mount/unmount immediately if not have enter/exit timeout') {
-		return 'drain-zero';
+// Timers created while rendering retain their actual delay and native handle.
+// Flush their React updates before another already-due timer can observe stale
+// DOM/callback state after an event-loop stall.
+function flushTimerUpdates(run, flush) {
+	const originalSetTimeout = globalThis.setTimeout;
+	globalThis.setTimeout = (callback, delay, ...args) => {
+		if (typeof callback !== 'function') return originalSetTimeout(callback, delay, ...args);
+		return originalSetTimeout(
+			function (...received) {
+				return flushTimerUpdates(() => flush(() => callback.apply(this, received)), flush);
+			},
+			delay,
+			...args,
+		);
+	};
+	try {
+		return run();
+	} finally {
+		globalThis.setTimeout = originalSetTimeout;
 	}
-	if (testName === 'Transition appearing timeout should use appear timeout if appear is set') {
-		return 'flush-both';
-	}
-	return null;
 }
 
-module.exports = { drainZeroDelayTimers, transitionRerenderMode };
+module.exports = { drainZeroDelayTimers, flushTimerUpdates };

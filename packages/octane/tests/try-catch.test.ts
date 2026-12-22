@@ -1,6 +1,18 @@
-import { describe, it, expect } from 'vitest';
-import { mount, nextPaint } from './_helpers';
-import { RenderBoundary, EffectBoundary, Nested, StatefulInside } from './_fixtures/try-catch.tsrx';
+import { describe, it, expect, vi } from 'vitest';
+import { renderToString } from 'octane/server';
+import { flushSync, startTransition } from '../src/index.js';
+import { __runOnCatch } from '../src/internal/client.js';
+import { act, mount, nextPaint } from './_helpers';
+import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture';
+import {
+	RenderBoundary,
+	ResetIdentityBoundary,
+	ReportingBoundary,
+	EffectBoundary,
+	Nested,
+	StatefulInside,
+	ChildrenBoundaryHost,
+} from './_fixtures/try-catch.tsrx';
 
 describe('tryBlock — render errors', () => {
 	it('catches a child render error and shows the fallback', () => {
@@ -27,6 +39,109 @@ describe('tryBlock — render errors', () => {
 		expect(r.find('.ok').textContent).toBe('rendered');
 		expect(r.findAll('.caught')).toHaveLength(0);
 		r.unmount();
+	});
+
+	it('renders children through a fragment hole and catches their render error', () => {
+		const r = mount(ChildrenBoundaryHost, { bang: false });
+		expect(r.find('.host .ok').textContent).toBe('rendered');
+		r.unmount();
+		const failed = mount(ChildrenBoundaryHost, { bang: true });
+		expect(failed.findAll('.ok')).toHaveLength(0);
+		expect(failed.find('.host .caught').textContent).toBe('render boom');
+		failed.unmount();
+	});
+
+	it('gives the catch arm one reset function across renders', () => {
+		const resets: Array<() => void> = [];
+		const r = mount(ResetIdentityBoundary, { label: 'first', resets });
+		r.update(ResetIdentityBoundary, { label: 'second', resets });
+		expect(r.find('.caught').textContent).toBe('second');
+		expect(resets).toHaveLength(2);
+		expect(resets[1]).toBe(resets[0]);
+		r.unmount();
+	});
+});
+
+describe('catch-arm reporting', () => {
+	it('reports once per catch entry before rendering its fallback', () => {
+		const state = { reported: undefined as unknown };
+		const report = vi.fn((error: unknown) => {
+			state.reported = error;
+		});
+		const props = { bang: false, label: 'first', state, report };
+		const r = mount(ReportingBoundary, props);
+		try {
+			expect(r.find('.ok').textContent).toBe('rendered');
+			expect(report).not.toHaveBeenCalled();
+			r.update(ReportingBoundary, { ...props, bang: true });
+			expect(r.find('.reported-catch').getAttribute('data-reported')).toBe('true');
+			expect(report).toHaveBeenCalledTimes(1);
+			r.update(ReportingBoundary, { ...props, bang: true, label: 'second' });
+			expect(r.find('.reported-catch span').textContent).toBe('second:render boom');
+			expect(report).toHaveBeenCalledTimes(1);
+			r.click('.reported-catch button');
+			expect(r.find('.reported-catch').getAttribute('data-reported')).toBe('true');
+			expect(report).toHaveBeenCalledTimes(2);
+			r.update(ReportingBoundary, props);
+			r.click('.reported-catch button');
+			expect(r.find('.ok').textContent).toBe('rendered');
+			expect(report).toHaveBeenCalledTimes(2);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('passes a reporting failure to the ancestor boundary', () => {
+		const report = vi.fn(() => {
+			throw new Error('delegated');
+		});
+		const r = mount(ReportingBoundary, { bang: true, label: '', state: {}, report });
+		try {
+			expect(r.find('.reporting-outer').textContent).toBe('Error: delegated');
+			expect(report).toHaveBeenCalledTimes(1);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('rejects reporting outside the direct catch arm', () => {
+		const report = vi.fn();
+		const invalidCatchArm = /active catch arm|Minified Octane error #350;/;
+		expect(() => __runOnCatch(report)).toThrow(invalidCatchArm);
+		const r = mount(ReportingBoundary, {
+			bang: true,
+			label: '',
+			state: {},
+			report,
+			fromChild: true,
+		});
+		try {
+			expect(r.find('.reporting-outer').textContent).toMatch(invalidCatchArm);
+			expect(report).not.toHaveBeenCalled();
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('reports a server catch before rendering its fallback', async () => {
+		const server = loadServerFixture<{ ReportingBoundary: typeof ReportingBoundary }>(
+			'packages/octane/tests/_fixtures/try-catch.tsrx',
+		);
+		const state = { reported: undefined as unknown };
+		const report = vi.fn((error: unknown) => {
+			state.reported = error;
+		});
+		const { html } = await renderToString(server.ReportingBoundary, {
+			bang: true,
+			label: 'server',
+			state,
+			report,
+		});
+		const container = document.createElement('div');
+		container.innerHTML = html;
+		expect(container.querySelector('.reported-catch')?.getAttribute('data-reported')).toBe('true');
+		expect(container.querySelector('.reported-catch span')?.textContent).toBe('server:render boom');
+		expect(report).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -64,5 +179,102 @@ describe('tryBlock — stateful try body', () => {
 		expect(r.find('button').textContent).toBe('2');
 		expect(r.findAll('.caught')).toHaveLength(0);
 		r.unmount();
+	});
+});
+
+// A parent render can rebuild a JSX ErrorBoundary's fallback and then roll back
+// because a later sibling suspends the root. A descendant that throws afterwards
+// must get the fallback the committed render described, not the abandoned one.
+const ROLLED_BACK_CATCH = `
+import { ErrorBoundary, use, useLayoutEffect, useState } from 'octane';
+function Gate(props) @{ if (props.gate) use(props.gate); <u>{'gate'}</u> }
+function Fails(props) @{
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => { props.controls.fail = () => setFailed(true); });
+  if (failed) throw new Error('boom');
+  <q>{'ok'}</q>
+}
+export function ElementApp(props) @{
+  <main>
+    <b>{props.selection as string}</b>
+    <ErrorBoundary fallback={<p>{('caught ' + props.selection) as string}</p>}>
+      <Fails controls={props.controls} />
+    </ErrorBoundary>
+    <Gate gate={props.gate} />
+  </main>
+}
+export function RenderPropApp(props) @{
+  <main>
+    <b>{props.selection as string}</b>
+    <ErrorBoundary fallback={(error) => <p>{(error.message + ' ' + props.selection) as string}</p>}>
+      <Fails controls={props.controls} />
+    </ErrorBoundary>
+    <Gate gate={props.gate} />
+  </main>
+}
+`;
+
+describe.each([false, true])('ErrorBoundary after a rolled-back root render (dev=%s)', (dev) => {
+	const { ElementApp, RenderPropApp } = loadCompiledFixtureSource<
+		Record<'ElementApp' | 'RenderPropApp', any>
+	>(ROLLED_BACK_CATCH, {
+		id: `/src/rolled-back-catch-${dev ? 'dev' : 'prod'}.tsrx`,
+		mode: 'client',
+		compileOptions: { strong: true, dev, hmr: false },
+	});
+	const never = () => new Promise<never>(() => {});
+	const fallbacks = [
+		['element', ElementApp, 'caught'],
+		['render-prop', RenderPropApp, 'boom'],
+	] as const;
+
+	describe.each(fallbacks)('%s fallback', (_name, App, prefix) => {
+		const fallback = (root: ReturnType<typeof mount>) =>
+			root.findAll('p').map((node) => node.textContent);
+
+		it('builds the fallback from the committed props', () => {
+			const controls = {} as { fail(): void };
+			const root = mount(App, { selection: 'A', controls });
+			try {
+				root.update(App, { selection: 'X', gate: never(), controls });
+				expect(root.find('b').textContent).toBe('A');
+
+				flushSync(() => controls.fail());
+				expect(root.findAll('q')).toHaveLength(0);
+				expect(fallback(root)).toEqual([`${prefix} A`]);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('builds the fallback from the committed props after a suspended transition', async () => {
+			const controls = {} as { fail(): void };
+			const root = mount(App, { selection: 'A', controls });
+			try {
+				startTransition(() => root.update(App, { selection: 'X', gate: never(), controls }));
+				await act(() => {});
+				expect(root.find('b').textContent).toBe('A');
+
+				flushSync(() => controls.fail());
+				expect(fallback(root)).toEqual([`${prefix} A`]);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('builds the fallback from a later commit', () => {
+			const controls = {} as { fail(): void };
+			const root = mount(App, { selection: 'A', controls });
+			try {
+				root.update(App, { selection: 'X', gate: never(), controls });
+				root.update(App, { selection: 'C', controls });
+				expect(root.find('b').textContent).toBe('C');
+
+				flushSync(() => controls.fail());
+				expect(fallback(root)).toEqual([`${prefix} C`]);
+			} finally {
+				root.unmount();
+			}
+		});
 	});
 });

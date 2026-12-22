@@ -23,7 +23,7 @@ import type { MultipleSelectionStateProps } from '../selection/useMultipleSelect
 import { useCollection } from '../collections/useCollection';
 import { useControlledState } from '../utils/useControlledState';
 
-export interface TableProps<T> extends MultipleSelection, Sortable, Expandable {
+export interface TableProps<_T> extends MultipleSelection, Sortable, Expandable {
 	/** The elements that make up the table. Includes the TableHeader, TableBody, Columns, and Rows. */
 	children: [any, any];
 	/** A list of row keys to disable. */
@@ -42,6 +42,13 @@ export interface TableProps<T> extends MultipleSelection, Sortable, Expandable {
 	shouldSelectOnPressUp?: boolean;
 	/** The id of the column that displays hierarchical data. */
 	treeColumn?: Key;
+	/**
+	 * Whether keyboard navigation to focusable elements within the cells is
+	 * via the left/right arrow keys or the tab key.
+	 *
+	 * @default 'arrow'
+	 */
+	keyboardNavigationBehavior?: 'arrow' | 'tab';
 }
 
 export interface TableState<T> extends GridState<T, ITableCollection<T>> {

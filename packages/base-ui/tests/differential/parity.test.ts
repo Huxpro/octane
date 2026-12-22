@@ -5,8 +5,9 @@
  * mounts both, and asserts byte-identical innerHTML after each step. This is the
  * gold-standard proof that the port behaves like Base UI — not just "passes my tests".
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
+import { act as reactAct } from 'react';
 import {
 	mountDifferential,
 	preloadDifferentialFixture,
@@ -45,6 +46,45 @@ function undoFocusInsideDisable(html: string): string {
 			? withoutStash.replace(/ tabindex="[^"]*"/, '')
 			: withoutStash.replace(/ tabindex="[^"]*"/, ` tabindex="${stashed}"`);
 	});
+}
+
+// The selection and indicator insertion commit before their entrance frame.
+// Octane retains starting styles through a paint; compare the settled DOM after
+// both renderers have crossed that frame boundary, keeping every attribute in
+// the comparison. Immediate removal remains checked before this wait.
+async function waitForEntrancePaint(): Promise<void> {
+	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/**
+ * Both runtimes share jsdom's one animation-frame clock, and a step clicks Octane before React.
+ * A live frame that lands between the two clicks advances only the side that has already
+ * clicked, so the step compares two renderers a frame apart. This holds every frame until
+ * `stepHeldFrames` delivers it to both runtimes at once.
+ */
+async function withHeldFrames(run: () => Promise<void>): Promise<void> {
+	// Base UI's frame scheduler runs every queued callback from whichever frame fires, so let a
+	// frame requested before the hold fire now rather than release held work later.
+	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+	try {
+		await run();
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
+/** Delivers held frames one at a time, comparing both runtimes after each, until none are left. */
+async function stepHeldFrames(d: any, name: string): Promise<void> {
+	for (let frame = 1; vi.getTimerCount() > 0; frame++) {
+		expect(frame, `${name} still requests frames`).toBeLessThanOrEqual(10);
+		await d.step(`${name}, frame ${frame}`, () =>
+			reactAct(async () => {
+				vi.advanceTimersToNextFrame();
+			}),
+		);
+	}
 }
 
 /**
@@ -318,10 +358,11 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 	it('Checkbox: uncontrolled — click ticks + mounts the Indicator', async () => {
 		const d = await mountDifferential(FIXTURE, 'CheckboxBasic', undefined, CACHE);
 		await d.step('mount (unchecked, no indicator)', () => {});
-		await d.step('click → checked + indicator', async (i, r) => {
+		await d.observe('click → checked + indicator', async (i, r) => {
 			await i.click('[role="checkbox"]');
 			await r.click('[role="checkbox"]');
 		});
+		await d.step('checked indicator after entrance paint', waitForEntrancePaint);
 		d.unmount();
 	});
 
@@ -354,10 +395,11 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 	it('CheckboxGroup: shared value — child derives checked; click updates the group', async () => {
 		const d = await mountDifferential(FIXTURE, 'CheckboxGroupBasic', undefined, CACHE);
 		await d.step('mount (a checked)', () => {});
-		await d.step('click b → added to group', async (i, r) => {
+		await d.observe('click b → added to group', async (i, r) => {
 			await i.click('.cb:nth-child(3)');
 			await r.click('.cb:nth-child(3)');
 		});
+		await d.step('group after the indicator entrance paint', waitForEntrancePaint);
 		d.unmount();
 	});
 
@@ -447,10 +489,11 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 	it('RadioGroup: composite roving focus + value → aria-checked; click moves selection', async () => {
 		const d = await mountDifferential(FIXTURE, 'RadioGroupBasic', undefined, CACHE);
 		await d.step('mount (a selected)', () => {});
-		await d.step('click b → selection moves', async (i, r) => {
+		await d.observe('click b → selection moves', async (i, r) => {
 			await i.click('.r:nth-child(3)');
 			await r.click('.r:nth-child(3)');
 		});
+		await d.step('selection after the indicator entrance paint', waitForEntrancePaint);
 		d.unmount();
 	});
 
@@ -675,20 +718,30 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 			await i.click('.menu-check');
 			await r.click('.menu-check');
 		});
-		await stepUndoingFocusDisable(d, 're-check the first item', async (i, r) => {
+		await d.observe('re-check the first item', async (i, r) => {
 			await i.click('.menu-check');
 			await r.click('.menu-check');
 		});
+		await stepUndoingFocusDisable(
+			d,
+			're-checked indicator after entrance paint',
+			waitForEntrancePaint,
+		);
 		d.unmount();
 	});
 
 	it('Menu: selecting a different radio item matches Base UI (indicator moves)', async () => {
 		const d = await mountDifferential(FIXTURE, 'MenuOpenRadioGroup', undefined, CACHE);
 		await stepUndoingFocusDisable(d, 'mount (open, second item selected)');
-		await stepUndoingFocusDisable(d, 'select the first item', async (i, r) => {
+		await d.observe('select the first item', async (i, r) => {
 			await i.click('.menu-radio');
 			await r.click('.menu-radio');
 		});
+		await stepUndoingFocusDisable(
+			d,
+			'selected indicator after entrance paint',
+			waitForEntrancePaint,
+		);
 		d.unmount();
 	});
 
@@ -792,6 +845,66 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 	it('Menu: OPEN submenu subtree (nested placement, data-nested, aria wiring, nested items)', async () => {
 		const d = await mountDifferential(FIXTURE, 'MenuOpenWithSubmenuOpen', undefined, CACHE);
 		await stepComparingSubtree(d, 'mount (both open)', '.submenu-positioner');
+		d.unmount();
+	});
+
+	it('Collapsible: a panel without motion opens straight to idle, and closes', () =>
+		withHeldFrames(async () => {
+			const d = await mountDifferential(FIXTURE, 'CollapsibleNoMotion', undefined, CACHE);
+			await d.step('mount (closed)', () => {});
+			await d.step('click → open', async (i, r) => {
+				await i.click('.collapsible-trigger');
+				await r.click('.collapsible-trigger');
+			});
+			await stepHeldFrames(d, 'settled open');
+			await d.step('click → closed', async (i, r) => {
+				await i.click('.collapsible-trigger');
+				await r.click('.collapsible-trigger');
+			});
+			await stepHeldFrames(d, 'settled closed');
+			d.unmount();
+		}));
+
+	// The close settles on an animation frame. Reopened before that frame, the panel is still
+	// mounted and reopens in place; reopened after it, the panel reopens from its measured closed
+	// size through `starting`.
+	for (const reopen of ['before', 'after'] as const) {
+		it(`Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens ${reopen} the close settles`, () =>
+			withHeldFrames(async () => {
+				const d = await mountDifferential(
+					FIXTURE,
+					'CollapsibleHiddenUntilFound',
+					{ motion: { animationName: 'panel-slide', animationDuration: '100ms' } },
+					CACHE,
+				);
+				await d.step('mount (open, first keyframe suppressed)', () => {});
+				await stepHeldFrames(d, 'settled open');
+				await d.step('click → closed', async (i, r) => {
+					await i.click('.collapsible-trigger');
+					await r.click('.collapsible-trigger');
+				});
+				if (reopen === 'after') await stepHeldFrames(d, 'settled closed');
+				await d.step('click → reopened', async (i, r) => {
+					await i.click('.collapsible-trigger');
+					await r.click('.collapsible-trigger');
+				});
+				await stepHeldFrames(d, 'settled reopened');
+				d.unmount();
+			}));
+	}
+
+	it('Accordion: opening one panel without motion, then the other', async () => {
+		const d = await mountDifferential(FIXTURE, 'AccordionNoMotion', undefined, CACHE);
+		await d.step('mount (closed)', () => {});
+		await d.step('click A → open', async (i, r) => {
+			await i.click('.accordion-a');
+			await r.click('.accordion-a');
+		});
+		await d.step('click B → B open, A closed', async (i, r) => {
+			await i.click('.accordion-b');
+			await r.click('.accordion-b');
+		});
+		await d.step('settled', () => waitForEntrancePaint());
 		d.unmount();
 	});
 });

@@ -17,6 +17,7 @@ import {
 	SequentialSuspenseQApp,
 	HydrationApp,
 } from '../_fixtures/followups.tsrx';
+import type { SequentialSuspenseOrder } from '../_fixtures/followups.tsrx';
 
 let client: QueryClient;
 beforeEach(() => {
@@ -31,7 +32,48 @@ async function flush() {
 	}
 }
 
+// Resolve the first query while the second is still pending, then the second.
+// The boundary must stay on its fallback until both have data, whichever hook
+// (useSuspenseQuery or useSuspenseQueries) reads each one.
+async function expectSequentialSuspense(order: SequentialSuspenseOrder, valueB: string) {
+	let resolveA: (value: string) => void = () => {};
+	let resolveB: (value: string) => void = () => {};
+	const promiseA = new Promise<string>((resolve) => {
+		resolveA = resolve;
+	});
+	const promiseB = new Promise<string>((resolve) => {
+		resolveB = resolve;
+	});
+	const queryFnA = () => promiseA;
+	const queryFnB = () => promiseB;
+
+	const r = mount(SequentialSuspenseQApp, { client, queryFnA, queryFnB, order });
+	expect(r.find('#sequential-fallback').textContent).toBe('loading');
+
+	await act(async () => {
+		resolveA('A');
+		await flush();
+	});
+	// Resolving the first query must not expose the second query's pending
+	// `data`; the boundary stays suspended until that data is also defined.
+	expect(client.getQueryState(['susq-a'])?.status).toBe('success');
+	expect(client.getQueryState(['susq-b'])?.status).toBe('pending');
+	expect(r.findAll('#sequential-fallback')).toHaveLength(1);
+	expect(r.findAll('#sequential-data')).toHaveLength(0);
+	expect(r.findAll('#sequential-error')).toHaveLength(0);
+
+	await act(async () => {
+		resolveB(valueB);
+		await flush();
+	});
+	expect(r.find('#sequential-data').textContent).toBe('A/B');
+	expect(r.findAll('#sequential-fallback')).toHaveLength(0);
+	expect(r.findAll('#sequential-error')).toHaveLength(0);
+	r.unmount();
+}
+
 describe('useInfiniteQuery', () => {
+	// @parity-case conformance:f165617264a7297f
 	it('loads the first page', async () => {
 		const r = mount(Infinite, { client });
 		expect(r.find('#status').textContent).toBe('pending');
@@ -42,6 +84,7 @@ describe('useInfiniteQuery', () => {
 });
 
 describe('useQueries', () => {
+	// @parity-case conformance:cf4083baef5b2612
 	it('runs multiple queries and combines their results', async () => {
 		const r = mount(Queries, { client });
 		await flush();
@@ -51,6 +94,7 @@ describe('useQueries', () => {
 });
 
 describe('useIsFetching', () => {
+	// @parity-case conformance:0b9605470700de6b
 	it('reports 1 while fetching and 0 once settled', async () => {
 		let resolveFn: (v: string) => void = () => {};
 		const queryFn = () => new Promise<string>((res) => (resolveFn = res));
@@ -65,6 +109,7 @@ describe('useIsFetching', () => {
 });
 
 describe('useIsMutating / useMutationState', () => {
+	// @parity-case conformance:33f6e25f1a2b4ded
 	it('reports 1 while a mutation is pending, then 0', async () => {
 		let resolveFn: (v: string) => void = () => {};
 		const mutationFn = () => new Promise<string>((res) => (resolveFn = res));
@@ -81,6 +126,7 @@ describe('useIsMutating / useMutationState', () => {
 });
 
 describe('usePrefetchQuery', () => {
+	// @parity-case conformance:1802ff7691803bc4
 	it('prefetches into the cache', async () => {
 		const r = mount(Prefetch, { client });
 		await flush();
@@ -90,6 +136,7 @@ describe('usePrefetchQuery', () => {
 });
 
 describe('HydrationBoundary', () => {
+	// @parity-case conformance:1e6e1b8a6ec9186c
 	it('hydrates dehydrated state into the client before children read it', async () => {
 		const source = new QueryClient();
 		await source.prefetchQuery({ queryKey: ['h'], queryFn: () => Promise.resolve('hydrated') });
@@ -103,6 +150,7 @@ describe('HydrationBoundary', () => {
 });
 
 describe('useSuspenseQuery', () => {
+	// @parity-case conformance:80e9ebc08c390323
 	it('suspends (fallback), then renders the guaranteed data', async () => {
 		let resolveFn: (v: string) => void = () => {};
 		const queryFn = () => new Promise<string>((res) => (resolveFn = res));
@@ -118,38 +166,20 @@ describe('useSuspenseQuery', () => {
 		r.unmount();
 	});
 
+	// @parity-case conformance:4ac0c99df4c76af3
 	it('keeps sequential queries suspended until each query has data', async () => {
-		let resolveA: (value: string) => void = () => {};
-		let resolveB: (value: string) => void = () => {};
-		const promiseA = new Promise<string>((resolve) => {
-			resolveA = resolve;
-		});
-		const promiseB = new Promise<string>((resolve) => {
-			resolveB = resolve;
-		});
-		const queryFnA = () => promiseA;
-		const queryFnB = () => promiseB;
+		await expectSequentialSuspense('singular-singular', 'B');
+	});
+});
 
-		const r = mount(SequentialSuspenseQApp, { client, queryFnA, queryFnB });
-		expect(r.find('#sequential-fallback').textContent).toBe('loading');
+describe('useSuspenseQueries', () => {
+	// @parity-case conformance:a0b4554a8a2820ea
+	it('keeps a following useSuspenseQuery suspended until it has data', async () => {
+		await expectSequentialSuspense('grouped-singular', 'b');
+	});
 
-		await act(async () => {
-			resolveA('A');
-			await flush();
-		});
-		// Resolving the first query must not expose the second query's pending
-		// `data`; the boundary stays suspended until that data is also defined.
-		expect(r.findAll('#sequential-fallback')).toHaveLength(1);
-		expect(r.findAll('#sequential-data')).toHaveLength(0);
-		expect(r.findAll('#sequential-error')).toHaveLength(0);
-
-		await act(async () => {
-			resolveB('B');
-			await flush();
-		});
-		expect(r.find('#sequential-data').textContent).toBe('A/B');
-		expect(r.findAll('#sequential-fallback')).toHaveLength(0);
-		expect(r.findAll('#sequential-error')).toHaveLength(0);
-		r.unmount();
+	// @parity-case conformance:1f323dcc7dfd42c9
+	it('keeps a following useSuspenseQueries group suspended until it has data', async () => {
+		await expectSequentialSuspense('grouped-grouped', 'b');
 	});
 });

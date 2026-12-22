@@ -1,0 +1,13 @@
+[
+  {
+    "path": "src/index.ts",
+    "sha256": "04a5c2febf2717612f74db7efd8c39a070f3360ea4413eff67d42d6ea3598f8d",
+    "origin": "authored"
+  },
+  {
+    "path": "src/react/index.tsrx",
+    "sha256": "739e6cef2f265ee319632cfd9076137b9101ff477139c319fbbd7f5bb6621bb9",
+    "origin": "adapted",
+    "packageName": "@formkit/auto-animate"
+  }
+]

@@ -15,8 +15,7 @@ import type { RowData } from './data.js';
 // Mount-create ladder: BENCH_AUTOROWS=N builds a variant whose table is
 // already populated at mount, so create cost is measurable without taps.
 declare const __BENCH_AUTOROWS__: number;
-const INITIAL_ROWS: RowData[] =
-	__BENCH_AUTOROWS__ > 0 ? buildDataSeeded(__BENCH_AUTOROWS__) : [];
+const INITIAL_ROWS: RowData[] = __BENCH_AUTOROWS__ > 0 ? buildDataSeeded(__BENCH_AUTOROWS__) : [];
 
 // Count Row bodies only in the deterministic profile build. Normal browser
 // and production builds fold this branch away with their existing define.
@@ -53,27 +52,26 @@ interface Issue278WireEvent {
 	readonly codecFlag: 0 | 1 | null;
 }
 
-type Issue278Global =
-	typeof globalThis & {
-		__OCTANE_LYNX_PROF?: Record<string, unknown>;
-		__ISSUE278_CODEC_PROFILE__?: Record<string, unknown>;
-		__ISSUE278_COMMIT_SNAPSHOT__?: {
-			readonly atMs: number;
-			readonly profile: Record<string, number | Record<string, number>> | null;
-			readonly codecProfile: Record<string, number | Record<string, number>> | null;
-			readonly timeline: Record<string, number> | null;
-		};
-		__ISSUE278_ROOT__?: { flushTransport(): Promise<void> };
-		__ISSUE278_WIRE__?: Issue278WireEvent[];
-		__ISSUE278_RUN_CREATE__?: (rows: number) => Promise<unknown>;
-		__ISSUE278_CALIBRATE_CLOCK__?: () => Promise<unknown>;
-		__ISSUE278_RUN_ECHO__?: (bytes: number) => Promise<unknown>;
-		__ISSUE278_RUN_VM_CALIBRATION__?: (iterations: number) => Promise<unknown>;
-		__ISSUE278_RUN_PAPI_FLOOR__?: (rows: number) => Promise<unknown>;
-		__ISSUE278_SNAPSHOT__?: () => Issue278Snapshot;
-		__ISSUE278_LAST__?: unknown;
-		__ISSUE278_PROGRESS__?: string;
+type Issue278Global = typeof globalThis & {
+	__OCTANE_LYNX_PROF?: Record<string, unknown>;
+	__ISSUE278_CODEC_PROFILE__?: Record<string, unknown>;
+	__ISSUE278_COMMIT_SNAPSHOT__?: {
+		readonly atMs: number;
+		readonly profile: Record<string, number | Record<string, number>> | null;
+		readonly codecProfile: Record<string, number | Record<string, number>> | null;
+		readonly timeline: Record<string, number> | null;
 	};
+	__ISSUE278_ROOT__?: { flushTransport(): Promise<void> };
+	__ISSUE278_WIRE__?: Issue278WireEvent[];
+	__ISSUE278_RUN_CREATE__?: (rows: number) => Promise<unknown>;
+	__ISSUE278_CALIBRATE_CLOCK__?: () => Promise<unknown>;
+	__ISSUE278_RUN_ECHO__?: (bytes: number) => Promise<unknown>;
+	__ISSUE278_RUN_VM_CALIBRATION__?: (iterations: number) => Promise<unknown>;
+	__ISSUE278_RUN_PAPI_FLOOR__?: (rows: number) => Promise<unknown>;
+	__ISSUE278_SNAPSHOT__?: () => Issue278Snapshot;
+	__ISSUE278_LAST__?: unknown;
+	__ISSUE278_PROGRESS__?: string;
+};
 
 function copyIssue278Profile(): Issue278Profile | null {
 	const raw = (globalThis as Issue278Global).__OCTANE_LYNX_PROF;
@@ -166,8 +164,12 @@ function Row(props: RowProps) @{
 	countRowRender();
 	<view class={['row', props.isSelected && 'danger']}>
 		<text class="col-id">{String(props.row.id)}</text>
-		<text class="col-label" bindtap={() => props.onSelect(props.row.id)}>{props.row.label}</text>
-		<text class="col-remove" bindtap={() => props.onRemove(props.row.id)}>{'x'}</text>
+		<text class="col-label" bindtap={() => props.onSelect(props.row.id)}>
+			{props.row.label}
+		</text>
+		<text class="col-remove" bindtap={() => props.onRemove(props.row.id)}>
+			{'x'}
+		</text>
 	</view>
 }
 
@@ -367,8 +369,8 @@ export function App() @{
 					roundTripMs: returnedAtMs - startedAtMs,
 				});
 			}
-			const best = samples.reduce(
-				(left, right) => right.roundTripMs < left.roundTripMs ? right : left,
+			const best = samples.reduce((left, right) =>
+				right.roundTripMs < left.roundTripMs ? right : left,
 			);
 			return {
 				protocol: 'octane-issue278-cross-realm-clock-v1',
@@ -397,8 +399,7 @@ export function App() @{
 			lynx.performance?.profileMark?.('Issue278::commit-ack');
 			const btsProfile = copyIssue278Profile();
 			const btsCodecProfile = copyIssue278CodecProfile();
-			const operationWire =
-				wire === undefined ? [] : wire.slice();
+			const operationWire = wire === undefined ? [] : wire.slice();
 			const postState = snapshot();
 			target.__ISSUE278_PROGRESS__ = 'read-main-profile';
 			const mts =
@@ -455,11 +456,8 @@ export function App() @{
 	}
 
 	const stormUpdate = useCallback(() => {
-		runStorm(
-			STORM_UPDATE_TICKS,
-			(t) => setRows(
-				(prev) => prev.map((r, i) => (i % 10 === 0 ? { id: r.id, label: 'bench ' + t } : r)),
-			),
+		runStorm(STORM_UPDATE_TICKS, (t) =>
+			setRows((prev) => prev.map((r, i) => (i % 10 === 0 ? { id: r.id, label: 'bench ' + t } : r))),
 		);
 	}, []);
 

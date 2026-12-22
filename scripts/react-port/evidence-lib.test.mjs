@@ -11,9 +11,12 @@ import {
 	EVIDENCE_MATRIX_SCHEMA_VERSION,
 	evaluateVerificationReadiness,
 	inspectBindingPackage,
+	inspectShippedSources,
+	migrateEvidenceMatrix,
 	recordEvidence,
 	validateUpstreamCrosswalk,
 } from './evidence-lib.mjs';
+import { readBindingSurfacePolicy } from '../binding-surface-policy.mjs';
 
 const MIT_TEXT = `MIT License
 
@@ -61,6 +64,59 @@ function cleanRoomProof(localEvidence) {
 }
 
 describe('evidence matrix', () => {
+	test('explicit migration removes dependency suite obligations and retains only immutable identity evidence', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'evidence-surface-'));
+		await mkdir(path.join(root, 'src'));
+		await mkdir(path.join(root, 'tests'));
+		await writeFile(
+			path.join(root, 'package.json'),
+			JSON.stringify({ exports: './src/index.ts', dependencies: { widget: '1.0.0' } }),
+		);
+		await writeFile(path.join(root, 'src/index.ts'), "export * from 'widget';\n");
+		await writeFile(path.join(root, 'tests/consumer.ts'), 'export const evidence = true;');
+		await writeFile(
+			path.join(root, 'status.json'),
+			JSON.stringify({
+				surfaces: [
+					{
+						entrypoint: '.',
+						exports: ['*'],
+						ownership: 'imported',
+						files: ['src/index.ts'],
+						dependency: { package: 'widget', version: '1.0.0' },
+						evidence: ['tests/consumer.ts'],
+					},
+				],
+			}),
+		);
+		const legacy = createEvidenceMatrix({
+			categories: ['thin-core'],
+			preflightArtifact: 'manifest.json',
+		});
+		recordEvidence(legacy, 'package-tests', {
+			status: 'passed',
+			command: 'pnpm test',
+			observed: 'Tests passed before migration',
+		});
+		recordEvidence(legacy, 'format', {
+			status: 'passed',
+			command: 'pnpm format:check',
+			observed: 'Formatting passed',
+		});
+		const migrated = migrateEvidenceMatrix(legacy, readBindingSurfacePolicy(root));
+		assert.equal(legacy.gates['package-tests'].status, 'passed');
+		assert.ok(legacy.gates['upstream-crosswalk']);
+		assert.equal(migrated.gates['upstream-crosswalk'], undefined);
+		assert.equal(migrated.gates['upstream-types-pristine'], undefined);
+		assert.equal(migrated.gates['upstream-types-adapted'], undefined);
+		assert.equal(migrated.gates['package-tests'].status, 'required');
+		assert.equal(migrated.gates.format.status, 'required');
+		assert.equal(migrated.gates['generated-data'].status, 'required');
+		assert.deepEqual(migrated.gates['identity-license'], legacy.gates['identity-license']);
+		assert.ok(migrated.gates['public-types']);
+		assert.ok(migrated.gates['package-pack']);
+		assertCurrentEvidenceMatrix(migrated);
+	});
 	test('derives mandatory gates from the binding category', () => {
 		const matrix = createEvidenceMatrix({
 			categories: ['hooks-store', 'ssr-sensitive'],
@@ -108,6 +164,27 @@ describe('evidence matrix', () => {
 			observed: '12 tests passed',
 		});
 		assert.equal(matrix.gates['package-tests'].status, 'passed');
+	});
+
+	test('replaces a resolved blocker with the successful command result', () => {
+		const matrix = createEvidenceMatrix({
+			categories: ['thin-core'],
+			preflightArtifact: 'manifest.json',
+		});
+		recordEvidence(matrix, 'package-tests', {
+			status: 'blocked',
+			reason: 'Waiting for authorization',
+			repair: 'Obtain authorization',
+		});
+		const result = recordEvidence(matrix, 'package-tests', {
+			status: 'passed',
+			command: 'pnpm --dir packages/widget test',
+			observed: '12 tests passed',
+		});
+		assert.equal(result.status, 'passed');
+		assert.equal(result.observed, '12 tests passed');
+		assert.equal(result.reason, undefined);
+		assert.equal(result.repair, undefined);
 	});
 
 	test('rejects stale matrices instead of accepting legacy typecheck evidence', () => {
@@ -299,7 +376,7 @@ describe('package and closure completion', () => {
 				exports: { '.': './src/index.ts' },
 				scripts: { test: 'vitest run' },
 				dependencies: { 'widget-core': '^1.0.0' },
-				peerDependencies: { octane: 'workspace:*' },
+				peerDependencies: { octane: 'workspace:^0.1.51 || ^0.2.0 || ^0.3.0' },
 				devDependencies: { octane: 'workspace:*' },
 			}),
 		);
@@ -329,6 +406,35 @@ describe('package and closure completion', () => {
 			expectedNoticeHashes: [sha256('Fixture attribution\n')],
 		});
 		assert.equal(result.status, 'passed', result.issues.join('\n'));
+		const originalManifest = await readFile(path.join(packageDirectory, 'package.json'), 'utf8');
+		await mkdir(path.join(root, 'packages/octane'));
+		await writeFile(
+			path.join(root, 'packages/octane/package.json'),
+			JSON.stringify({ name: 'octane', version: '0.4.2' }),
+		);
+		const inspectPeer = () =>
+			inspectBindingPackage(packageDirectory, {
+				expectedPackageName: '@octanejs/widget',
+				expectedDirectory: 'packages/widget',
+				identity: { packageName: 'widget', version: '1.0.0', commit: 'a'.repeat(40) },
+				expectedLicenseHashes: [sha256(MIT_TEXT)],
+				expectedNoticeHashes: [sha256('Fixture attribution\n')],
+			});
+		assert.match(inspectPeer().issues.join('\n'), /octane peer must be workspace:\^0\.4\.0/);
+		await writeFile(
+			path.join(packageDirectory, 'package.json'),
+			JSON.stringify({
+				...JSON.parse(originalManifest),
+				peerDependencies: { octane: 'workspace:^0.4.0' },
+			}),
+		);
+		const released = inspectPeer();
+		assert.equal(released.status, 'passed', released.issues.join('\n'));
+		await writeFile(path.join(packageDirectory, 'package.json'), originalManifest);
+		await writeFile(
+			path.join(root, 'packages/octane/package.json'),
+			JSON.stringify({ name: 'octane', version: '0.3.6' }),
+		);
 		await unlink(path.join(packageDirectory, 'tests/widget.test.ts'));
 		await writeFile(
 			path.join(packageDirectory, 'src/widget.spec.ts'),
@@ -491,6 +597,35 @@ describe('package and closure completion', () => {
 		});
 
 		assert.equal(result.status, 'passed', result.issues.join('\n'));
+	});
+
+	test('hashes local type-only source without treating its imports as executable', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'react-port-local-type-closure-'));
+		const entry = path.join(root, 'index.ts');
+		await writeFile(
+			path.join(root, 'package.json'),
+			JSON.stringify({ exports: { '.': './index.ts' } }),
+		);
+		await writeFile(
+			path.join(root, 'shape.ts'),
+			"import 'shape-runtime'; export type Shape = string;",
+		);
+		const exportedTypes = "export type { Shape } from './shape.js';\n";
+		await writeFile(entry, exportedTypes);
+		assert.deepEqual(inspectShippedSources(root), {
+			files: ['index.ts', 'shape.ts'],
+			runtimeDependencies: [],
+		});
+		await writeFile(entry, exportedTypes + "import './shape.js';\n");
+		assert.deepEqual(inspectShippedSources(root), {
+			files: ['index.ts', 'shape.ts'],
+			runtimeDependencies: ['shape-runtime'],
+		});
+		await writeFile(path.join(root, 'shape.js'), "import 'js-runtime';");
+		assert.deepEqual(inspectShippedSources(root), {
+			files: ['index.ts', 'shape.js', 'shape.ts'],
+			runtimeDependencies: ['js-runtime'],
+		});
 	});
 
 	test('requires React-coupled dependency edges to use their planned binding', () => {

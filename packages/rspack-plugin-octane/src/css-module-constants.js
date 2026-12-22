@@ -9,45 +9,22 @@ import {
 	CSS_MODULE_CONTEXT_KEY,
 	cssModuleSourceHash,
 } from './css-module-data.js';
+import {
+	currentModules,
+	identifier,
+	iterable,
+	JAVASCRIPT_TYPES,
+	moduleSource,
+	oneShotProduction,
+	rebuildModules,
+	sameStrings,
+	targetForRequest,
+	targetsForRequests,
+} from './module-graph.js';
 
 const PLUGIN_NAME = 'OctaneRspackCssModuleConstants';
 const DIAGNOSTIC_OWNER = '@octanejs/rspack-plugin';
-const JAVASCRIPT_TYPES = new Set(['javascript/auto', 'javascript/esm']);
 const HASH = /^[a-f0-9]{64}$/;
-
-function iterable(value) {
-	return value != null && typeof value[Symbol.iterator] === 'function' ? value : [];
-}
-
-function identifier(module) {
-	if (typeof module?.identifier !== 'function') return null;
-	const id = module.identifier();
-	return typeof id === 'string' ? id : null;
-}
-
-function moduleSource(module) {
-	const source = module?.originalSource?.()?.source();
-	if (typeof source === 'string') return source;
-	return Buffer.isBuffer(source) ? source.toString('utf8') : null;
-}
-
-/** Reacquire current-build objects; native-backed Modules never enter our state. */
-function currentModules(modules) {
-	const result = new Map();
-	const seen = new Set();
-	const visit = (module) => {
-		if (module == null || seen.has(module)) return;
-		seen.add(module);
-		// Concatenation can move a provider under another module. Prefer the
-		// original child if a wrapper happens to share its identifier.
-		for (const child of iterable(module.modules)) visit(child);
-		if (module.rootModule != null) visit(module.rootModule);
-		const id = identifier(module);
-		if (id !== null && !result.has(id)) result.set(id, module);
-	};
-	for (const module of iterable(modules)) visit(module);
-	return result;
-}
 
 function candidateInfo(module) {
 	const info = module?.buildInfo?.[CSS_MODULE_BUILD_INFO_KEY];
@@ -71,27 +48,6 @@ function changed(importer, request, reason) {
 			? JSON.stringify(importer)
 			: `${JSON.stringify(importer)} (${JSON.stringify(request)})`;
 	throw new Error(`${DIAGNOSTIC_OWNER}: CSS-module proof changed for ${location}: ${reason}.`);
-}
-
-/**
- * A resource path is not an import identity: issuer rules, layers, queries,
- * dependency categories, and replacements can select different modules. Read
- * the effective target of the actual ESM edge after the make phase instead.
- */
-function targetForRequest(compilation, importer, request) {
-	const targets = new Map();
-	for (const connection of compilation.moduleGraph.getOutgoingConnections(importer)) {
-		const dependency = connection.dependency;
-		if (dependency?.request !== request || dependency.category !== 'esm') continue;
-		if (dependency.attributes != null && Object.keys(dependency.attributes).length > 0) {
-			return null;
-		}
-		const target = connection.module;
-		const id = identifier(target);
-		if (id === null) return null;
-		targets.set(id, target);
-	}
-	return targets.size === 1 ? targets.values().next().value : null;
 }
 
 function sortedStrings(values) {
@@ -169,14 +125,7 @@ function readTargetProof(module, option, environment, cache) {
 	return proof;
 }
 
-function sameStrings(left, right) {
-	const a = [...new Set(left)].sort();
-	const b = [...new Set(right)].sort();
-	return a.length === b.length && a.every((value, index) => value === b[index]);
-}
-
-function verifyTarget(compilation, importer, entry) {
-	const target = targetForRequest(compilation, importer, entry.request);
+function verifyResolvedTarget(importer, entry, target) {
 	if (identifier(target) !== entry.id)
 		changed(identifier(importer), entry.request, 'the effective module identity differs');
 	if (!JAVASCRIPT_TYPES.has(target.type))
@@ -187,23 +136,32 @@ function verifyTarget(compilation, importer, entry) {
 	}
 }
 
+function verifyTarget(compilation, importer, entry) {
+	verifyResolvedTarget(importer, entry, targetForRequest(compilation, importer, entry.request));
+}
+
 function verifyGraph(compilation, state) {
 	if (state.receipts.size === 0) return;
 	const modules = currentModules(compilation.modules);
 	for (const [id, receipt] of state.receipts) {
 		const importer = modules.get(id);
 		const info = candidateInfo(importer);
+		const requests = receipt.imports.map((entry) => entry.request);
 		if (
 			info === null ||
 			info.sourceHash !== receipt.sourceHash ||
-			!sameStrings(
-				info.consumed,
-				receipt.imports.map((entry) => entry.request),
-			)
+			!sameStrings(info.consumed, requests)
 		) {
 			changed(id, undefined, 'the authored importer or committed-use receipt differs');
 		}
-		for (const entry of receipt.imports) verifyTarget(compilation, importer, entry);
+		if (receipt.imports.length === 1) {
+			verifyTarget(compilation, importer, receipt.imports[0]);
+		} else {
+			const targets = targetsForRequests(compilation, importer, requests);
+			for (const entry of receipt.imports) {
+				verifyResolvedTarget(importer, entry, targets.get(entry.request));
+			}
+		}
 	}
 }
 
@@ -251,8 +209,14 @@ async function collectAndRebuild(compilation, state, option, environment) {
 			const importer = modules.get(id);
 			const info = candidateInfo(importer);
 			const imports = [];
-			for (const request of [...new Set(info.requests)].sort()) {
-				const target = targetForRequest(compilation, importer, request);
+			const requests = [...new Set(info.requests)].sort();
+			const targets =
+				requests.length === 1 ? null : targetsForRequests(compilation, importer, requests);
+			for (const request of requests) {
+				const target =
+					targets === null
+						? targetForRequest(compilation, importer, request)
+						: targets.get(request);
 				if (target === null) continue;
 				const proof = readTargetProof(target, option, environment, cache);
 				if (proof !== null) imports.push({ request, ...proof });
@@ -272,24 +236,7 @@ async function collectAndRebuild(compilation, state, option, environment) {
 		if (imports.length === 0) state.proofs.delete(id);
 		else if (imports.length !== proof.imports.length) state.proofs.set(id, { ...proof, imports });
 	}
-	// Rspack owns graph mutation. Do not write source objects, synthesize entry
-	// dependencies, or invoke importModule (which executes application modules).
-	// Its public rebuildModule dispatcher batches synchronous requests. Ignore
-	// callback Module values: Rspack may return those in a different order, and
-	// only the current graph's exact identifiers authenticate the rebuilt inputs.
-	const pending = (() => {
-		const modules = currentModules(compilation.modules);
-		return [...state.proofs.keys()].map((id) => {
-			const importer = modules.get(id);
-			if (importer === undefined)
-				changed(id, undefined, 'the importer disappeared before rebuilding');
-			return new Promise((resolve, reject) => {
-				compilation.rebuildModule(importer, (error) => (error ? reject(error) : resolve()));
-			});
-		});
-	})();
-	const results = await Promise.allSettled(pending);
-	for (const result of results) if (result.status === 'rejected') throw result.reason;
+	await rebuildModules(compilation, [...state.proofs.keys()], changed);
 	const rebuiltModules = currentModules(compilation.modules);
 	for (const [id, proof] of state.proofs) {
 		const rebuilt = rebuiltModules.get(id);
@@ -310,12 +257,6 @@ async function collectAndRebuild(compilation, state, option, environment) {
 		}
 	}
 	verifyGraph(compilation, state);
-}
-
-function oneShotProduction(compiler) {
-	return (
-		compiler.options.mode === 'production' && compiler.watchMode !== true && !compiler.options.watch
-	);
 }
 
 /** Install the opt-in, main-thread, same-compilation CSS proof controller. */

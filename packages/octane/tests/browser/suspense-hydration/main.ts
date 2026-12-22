@@ -1,10 +1,7 @@
-import {
-	createElement,
-	createRoot,
-	flushSync,
-	hydrateRoot,
-	setTransitionFallbackTimeout,
-} from '../../../src/index.js';
+// octane-no-slot: this module renders React baselines with React's own hooks,
+// and Octane slots the hook calls of an application's plain modules.
+import { createElement, createRoot, flushSync, hydrateRoot } from '../../../src/index.js';
+import { setTransitionFallbackTimeout } from '../../../src/internal/client.js';
 import * as React from 'react';
 import { flushSync as flushReactSync } from 'react-dom';
 import { createRoot as createReactRoot } from 'react-dom/client';
@@ -14,6 +11,7 @@ import {
 	SuspensePreservationApp,
 } from '../../_fixtures/suspense-preserves-dom.tsrx';
 import { FastHostControlledList } from '../../_fixtures/for.tsrx';
+import { createRelocatingNativeEditors } from '../../_fixtures/relocating-native-editor.js';
 import {
 	StructuralRoot,
 	StructuralRootReplacement,
@@ -66,6 +64,7 @@ function mountHydrationCase(): void {
 	const container = document.querySelector('#hydration-root') as HTMLElement;
 	const capturedBoundary = container.querySelector('#mismatch-hydration-boundary');
 	const capturedOutside = container.querySelector('#hydration-outside');
+	const capturedHeading = container.querySelector('#hydration-text');
 	const module = deferred<{ default: typeof hydration.HydrationLeaf }>();
 	hydration.setMismatchHydrationModule(module.promise);
 	const root = hydrateRoot(container, hydration.MismatchHydrationBoundary, {
@@ -86,6 +85,7 @@ function mountHydrationCase(): void {
 			return {
 				boundarySame: container.querySelector('#mismatch-hydration-boundary') === capturedBoundary,
 				outsideSame: container.querySelector('#hydration-outside') === capturedOutside,
+				headingSame: container.querySelector('#hydration-text') === capturedHeading,
 				outsideText: capturedOutside?.textContent?.trim() ?? '',
 				fallbackCount: container.querySelectorAll('.hydration-fallback').length,
 				headings: Array.from(
@@ -458,6 +458,44 @@ function mountFocusRestorationCase(): void {
 	};
 }
 
+function mountRelocatedFocusRestorationCase(): void {
+	const container = document.querySelector('#suspense-root') as HTMLElement;
+	const external =
+		search.get('external') === 'foreign'
+			? document.implementation.createHTMLDocument('external').body
+			: document.createElement('aside');
+	const EditorRows = createRelocatingNativeEditors(external, 1);
+	const rows = [1, 2, 3, 4].map((id) => ({ id, label: `field ${id}` }));
+	const root = createRoot(container);
+	root.render(EditorRows, { items: rows, revision: 0 });
+	const input = container.querySelector('input')!;
+	input.value = 'unsaved draft';
+	input.focus();
+	input.setSelectionRange(2, 7);
+	window.__suspenseHydration = {
+		kind: 'relocated-focus-restoration',
+		urgent() {
+			flushSync(() =>
+				root.render(EditorRows, { items: [...rows.slice(1), rows[0]!], revision: 1 }),
+			);
+		},
+		resolve() {},
+		unmount() {
+			root.unmount();
+		},
+		snapshot() {
+			return {
+				values: Array.from(container.querySelectorAll('input'), (element) => element.value),
+				inputSame: container.querySelectorAll('input')[3] === input,
+				focused: document.activeElement === input,
+				selection: [input.selectionStart, input.selectionEnd],
+				externalEmpty: external.childNodes.length === 0,
+				globalFailures: globalFailures.slice(),
+			};
+		},
+	};
+}
+
 function mountEditableFocusRestorationCase(): void {
 	const container = document.querySelector('#suspense-root') as HTMLElement;
 	const react = search.get('implementation') === 'react';
@@ -642,6 +680,7 @@ else if (testCase === 'suspense') mountSuspenseCase();
 else if (testCase === 'root-suspension') mountRootSuspensionCase();
 else if (testCase === 'direct-ref-unmount') mountDirectRefUnmountCase();
 else if (testCase === 'focus-restoration') mountFocusRestorationCase();
+else if (testCase === 'relocated-focus-restoration') mountRelocatedFocusRestorationCase();
 else if (testCase === 'editable-focus-restoration') mountEditableFocusRestorationCase();
 else if (testCase === 'react-baseline') mountReactBaselineCase();
 
@@ -655,6 +694,7 @@ declare global {
 				| 'react-baseline'
 				| 'direct-ref-unmount'
 				| 'focus-restoration'
+				| 'relocated-focus-restoration'
 				| 'editable-focus-restoration';
 			prepareInput?: () => any;
 			prepareRange?: () => any;

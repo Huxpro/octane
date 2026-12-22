@@ -1,5 +1,6 @@
 import type { Compiler, RspackPluginInstance } from '@rspack/core';
-import type { OctaneCssModuleConstants } from 'octane/compiler';
+import type { KnownAttributeSpread, OctaneCssModuleConstants } from 'octane/compiler';
+import type { RouteFilesOptions } from 'octane/compiler/bundler';
 
 export type { OctaneCssModuleConstants } from 'octane/compiler';
 
@@ -182,11 +183,14 @@ export interface OctaneRspackLoaderOptions {
 	/** Emit client profiling metadata and enable the profiling runtime. Default `false`. */
 	profile?: boolean;
 	/**
-	 * Enable Strong-mode compiler rules for project-owned modules. Dependencies
-	 * remain compatible unless their own module begins with `"use strong"`.
+	 * Assert pure immutable-snapshot renders and enable Strong-mode compiler
+	 * checks for project-owned modules. Dependencies remain compatible unless
+	 * their own module begins with `"use strong"`.
 	 * @default false
 	 */
 	strong?: boolean;
+	/** Fixed native-attribute shapes for trusted imported spread helpers. */
+	knownAttributeSpreads?: readonly KnownAttributeSpread[];
 	/**
 	 * Path fragments excluded from the plain `.ts`/`.js` hook-slot pass. With
 	 * `requireDirective`, excluded paths are exempt from Octane ownership
@@ -238,6 +242,59 @@ export interface OctaneRspackLoaderOptions {
 }
 
 export interface OctaneRspackPluginOptions extends OctaneRspackLoaderOptions {
+	/**
+	 * The app's data worker module, which calls `serveDataOwner` from
+	 * `octane/data`. Client builds emit it as the `octane-data-worker` entry at
+	 * `_octane/data-worker.js` under `output.publicPath`, so every deploy's tabs
+	 * share one owner through `sharedOwner`. Leave that entry out of the pages'
+	 * HTML. A request resolved from the compiler's context.
+	 */
+	dataWorker?: string;
+	/**
+	 * The app's data client module, whose default export is
+	 * `defineDataClient({ transport, listen?, persist? })` from `octane/data`.
+	 * The plugin generates the data worker from it, emitted as `dataWorker` is,
+	 * and `octane/data/client`, whose `openDataStore(account, options?)` opens a
+	 * page's store over that worker. Not with `dataWorker`, and not with
+	 * `data: false`. A path resolved from the compiler's context.
+	 */
+	dataClient?: string;
+	/**
+	 * Where the app's `module sharedWorker` blocks run. By default, in a worker
+	 * of their own, `_octane/shared-worker-<hash>.js`. `'dataWorker'` also
+	 * builds them into the data worker, which then serves a tab's calls and its
+	 * data store on separate ports of one worker per `sharedWorkerScope`: pass
+	 * the scope the same name the tab opens its store with. A tab whose build's
+	 * blocks the data worker doesn't run, such as one of a newer deploy, still
+	 * runs them in their own worker. Needs `dataWorker` or `dataClient`.
+	 */
+	sharedWorkerHost?: 'dataWorker';
+	/**
+	 * The `octane/data` contract check and the generated `octane/data/manifest`.
+	 * On once the app imports `octane/data/manifest`; `true` turns the check on
+	 * without it, and `false` turns both off.
+	 */
+	data?: boolean;
+	/**
+	 * octane/router file routes: writes `src/routeTree.gen.ts` from the route
+	 * files under `src/routes` before each build, and watches that directory for
+	 * added and removed files. An object moves either path, resolved from the
+	 * compiler's context.
+	 */
+	routes?: boolean | RouteFilesOptions;
+	/** Build intent for SSR metadata; independent of optimization/HMR settings. */
+	clientBuildMode?: 'production' | 'development';
+	/**
+	 * @experimental Prove primitive DOM text children from the TypeScript project
+	 * in one-shot production builds. Relative paths resolve from the plugin root.
+	 * Requires the optional TypeScript peer. Uses one main-thread checker per
+	 * compiler, and typed modules bypass Rspack's persistent module cache so
+	 * imported type edits are observed on the next build. Watch/HMR and
+	 * development builds retain syntax-only classification. Configure the same
+	 * tsconfig and renderers for browser and server compilation.
+	 * @default undefined
+	 */
+	textTypes?: { tsconfig: string };
 	/**
 	 * @experimental Fold proven CSS-module strings in one-shot production builds.
 	 * `true` accepts only pure, initialized named ESM string exports. A provider
@@ -369,8 +426,26 @@ export interface OctaneLynxBlockFeatureRequirements {
 
 export interface OctaneRspackBuildInfo {
 	canonicalId: string;
-	transformKind: 'compile' | 'slots' | 'client-only-stub';
+	/** Resource query retained separately from the canonical source identity. */
+	resourceQuery?: string;
+	/** `server-stubs`: an `x.tsrx?server` module, only the file's `module server` exports. */
+	transformKind: 'compile' | 'slots' | 'client-only-stub' | 'server-stubs';
+	streamedSignals?: true;
 	serverRpc: boolean;
+	/** Strict-independent Hydrate templates completed into the emitted client manifest. */
+	independentWidgets?: readonly {
+		readonly version: 1;
+		readonly boundaryId: string;
+		readonly moduleId: string;
+		readonly exportName: string;
+		readonly request: string;
+		readonly captureSchema: readonly { readonly name: string; readonly type: 'json' }[];
+		readonly hookSeed: number;
+		readonly idSeed: number;
+		readonly signalSites: readonly string[];
+		readonly styles: readonly string[];
+		readonly parentDependencies: false;
+	}[];
 	/** Universal host runtime/thread identity, when this module was specialized. */
 	universalRuntime?: OctaneUniversalRuntimeOptions;
 	/** Build-time proof of how many universal plans received resident-program addresses. */

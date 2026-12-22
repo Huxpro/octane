@@ -7,8 +7,175 @@
  * the client hook/dependency pass with its final runtime imports already routed
  * to the selected renderer module.
  */
-import { builders as b, clone_ast_node, parseModule } from '@tsrx/core';
+import { builders as b, clone_ast_node, DIAGNOSTIC_CODES, parseModule } from '@tsrx/core';
+import { createStyleScopePass } from './style-scopes.js';
+import { adoptTemplateShape } from './parser-template-shape.js';
 import { normalizeUniversalRuntime } from './universal-runtime.js';
+import { createContextSourceFacts } from './context-provider.js';
+import { inheritGeneratedOrigin } from './generated-origin.js';
+import { IMMUTABLE_AMBIENT_GLOBALS, SETUP_PURE_GLOBAL_CALLEES } from './ambient-globals.js';
+import { ARM_BREAK_MESSAGE, ARM_VALUE_RETURN_MESSAGE, armJump } from './arm-exits.js';
+import { importsSignalModule, nativeReadOptions } from './native-read-diagnostics.js';
+
+// Keep CSS transformation in the DOM/SSR scope pass; only delivery is host-specific.
+const { applyStyleScopes } = createStyleScopePass({
+	inheritOriginLoc: inheritGeneratedOrigin,
+	markSynthesized: (node) => {
+		if (node != null) (node.metadata ??= {}).tsrx_synthesized_origin = true;
+		return node;
+	},
+	markSynthesizedAttr: (attr) => {
+		for (const node of [attr.name, attr.value]) {
+			if (node != null) (node.metadata ??= {}).tsrx_synthesized_origin = true;
+		}
+		return attr;
+	},
+	headResourceKind: () => null,
+	isCompositeJsxTag: (node) => {
+		const name = node.openingElement?.name;
+		return (
+			name?.type === 'JSXMemberExpression' ||
+			(name?.type === 'JSXIdentifier' && /^[A-Z]/.test(name.name))
+		);
+	},
+	isStyleCall: (node) =>
+		node?.type === 'CallExpression' &&
+		node.callee?.type === 'Identifier' &&
+		node.callee.name === 'style' &&
+		node.arguments.length === 1,
+});
+
+function scopeUniversalStyles(ast, state) {
+	if (!rendererHasCapability(state, 'scoped-styles')) return ast;
+	state.helpers.normalizeClass = allocName(
+		state,
+		`${state.planPrefix ?? '__octane'}NormalizeClass`,
+	);
+	const ctx = {
+		cssInjections: [],
+		runtimeNeeded: new Set(),
+		mode: 'client',
+		normalizeClassName: state.helpers.normalizeClass,
+		// A signals module keeps class handles bindable: the chain is appended at runtime.
+		scopedClassName: state.signalModule
+			? (state.helpers.scopedClass = allocName(
+					state,
+					`${state.planPrefix ?? '__octane'}ScopedClass`,
+				))
+			: undefined,
+	};
+	const body = ast.body.map((node) => applyStyleScopes(node, ctx).node);
+	if (ctx.runtimeNeeded.has('normalizeClass')) referenceHelper(state, 'normalizeClass');
+	if (ctx.runtimeNeeded.has('scopedClass')) referenceHelper(state, 'scopedClass');
+	state.styles = ctx.cssInjections.sort((a, b) => a.order - b.order);
+	return { ...ast, body };
+}
+
+// A captured class string does not transport the owner's CSS into another
+// renderer. Diagnose statically identifiable theme captures, including aliases,
+// while allowing themes declared inside the specialized unit itself.
+function validateRegionStyleCaptures(ast, authoredAst, state) {
+	if (!authoredAst || !rendererHasCapability(state, 'scoped-styles')) return;
+	const walk = (node, visit, parent = null, key = null) => {
+		if (!node || typeof node !== 'object') return;
+		visit(node, parent, key);
+		forEachRuntimeAstChild(node, (child, childKey) => walk(child, visit, node, childKey));
+	};
+	const includedStyles = new Set();
+	walk(ast, (node) => {
+		if (node.type === 'JSXStyleElement') includedStyles.add(node.start);
+	});
+	const lexical = createLexicalAnalysis(authoredAst);
+	const declarations = [];
+	const bindings = new Map();
+	walk(authoredAst, (node) => {
+		if (node.type !== 'VariableDeclarator' || !node.init) return;
+		const record = { init: node.init, external: false, users: [] };
+		declarations.push(record);
+		const names = new Set();
+		addPatternNames(node.id, names);
+		for (const name of names) {
+			const scope = lexical.resolveBinding(
+				lexical.nodeScopes.get(node.id) ?? lexical.rootScope,
+				name,
+			)?.scope;
+			if (!scope) continue;
+			if (!bindings.has(scope)) bindings.set(scope, new Map());
+			bindings.get(scope).set(name, record);
+		}
+	});
+	const bindingFor = (node) => {
+		const scope = lexical.resolveBinding(
+			lexical.nodeScopes.get(node) ?? lexical.rootScope,
+			node.name,
+		)?.scope;
+		return bindings.get(scope)?.get(node.name);
+	};
+	const queue = [];
+	for (const record of declarations) {
+		walk(record.init, (node) => {
+			if (node.type === 'JSXStyleElement' && !includedStyles.has(node.start))
+				record.external = true;
+		});
+		for (const capture of collectEntryCaptures(record.init, new Set())) {
+			for (const node of capture.nodes) bindingFor(node)?.users.push(record);
+		}
+		if (record.external) queue.push(record);
+	}
+	for (let index = 0; index < queue.length; index++) {
+		for (const user of queue[index].users) {
+			if (!user.external) {
+				user.external = true;
+				queue.push(user);
+			}
+		}
+	}
+	const externalReferences = new Map();
+	walk(authoredAst, (node, parent, key) => {
+		if (
+			node.type === 'Identifier' &&
+			isIdentifierReference(node, parent, key, lexical) &&
+			bindingFor(node)?.external
+		) {
+			externalReferences.set(node.start, node.name);
+		}
+	});
+	for (const capture of collectEntryCaptures(ast, new Set())) {
+		for (const node of capture.nodes) {
+			if (!externalReferences.has(node.start)) continue;
+			throw universalError(
+				'OCTANE_UNIVERSAL_THEME_BOUNDARY',
+				state.filename,
+				node,
+				`theme ${JSON.stringify(externalReferences.get(node.start))} crosses a renderer boundary without its CSS; declare the theme inside the universal region or in a module compiled for that renderer.`,
+			);
+		}
+	}
+}
+
+// Register before HMR scaffolding: a throwing host must not install its cleanup.
+function universalStyleStatementsAst(state, origin) {
+	if (!state.styles?.length) return [];
+	state.helpers.styles = allocName(state, `${state.planPrefix ?? '__octane'}RegisterStyles`);
+	const call = generatedCall(
+		referenceHelper(state, 'styles'),
+		[
+			b.literal(`${state.filename}${state.planPrefix ? `#${state.planPrefix}` : ''}`),
+			b.array(
+				state.styles.map((sheet) =>
+					jsonValueToAst(
+						{ id: sheet.hash, css: sheet.css },
+						sheet.origins?.[0] ?? sheet.origin ?? origin,
+					),
+				),
+			),
+		],
+		origin,
+	);
+	if (!state.hmr) return [inheritGeneratedOrigin(b.stmt(call), origin)];
+	state.styleDisposal = allocName(state, `${state.planPrefix ?? '__octane'}DisposeStyles`);
+	return [generatedConst(state.styleDisposal, call, origin)];
+}
 
 // Keep this catalogue in the compiler, never in generated application code. It
 // is the union of actual constructor exports from Three r156, r172, and r183,
@@ -238,6 +405,10 @@ const THREE_BUILTIN_CONSTRUCTORS = new Set([
 
 const UNIVERSAL_RUNTIME_IMPORTS = new Set([
 	'Activity',
+	'cache',
+	'cacheSignal',
+	'Children',
+	'descriptorChildren',
 	'createContext',
 	'createPortal',
 	'lazy',
@@ -246,6 +417,7 @@ const UNIVERSAL_RUNTIME_IMPORTS = new Set([
 	'startTransition',
 	'use',
 	'useActionState',
+	'useFormState',
 	'useCallback',
 	'useContext',
 	'useDebugValue',
@@ -262,9 +434,24 @@ const UNIVERSAL_RUNTIME_IMPORTS = new Set([
 	'useOptimistic',
 	'useReducer',
 	'useRef',
+	'useLazyRef',
+	'useInitialValue',
 	'useState',
 	'useSyncExternalStore',
 	'useTransition',
+]);
+
+// The layout phase API (#2309) needs a host that can read its committed layout
+// synchronously, so a renderer opts in with `capabilities: ['layout-snapshot']`.
+// Lynx's background thread cannot, and its renderer modules need not export these.
+export const UNIVERSAL_LAYOUT_RUNTIME_IMPORTS = new Set([
+	'RenderingPhase',
+	'flushLayoutSync',
+	'getPhase',
+	'readLayout',
+	'setLayoutSnapshotTiming',
+	'useLayoutSnapshot',
+	'writeLayout',
 ]);
 
 // A renderer must opt in explicitly before main-thread metadata changes emitted
@@ -375,8 +562,11 @@ function unwrapFirstScreenExpression(node) {
 	return node;
 }
 
-function firstScreenEventHelper(state) {
-	return (state.helpers.firstScreenEvent ??= allocName(state, '__octaneFirstScreenEvent'));
+// Every emitted reference to a renderer helper goes through here, so a module
+// imports exactly the helpers its output calls (UNIVERSAL_RENDERER_HELPER_IMPORTS).
+function referenceHelper(state, key) {
+	state.usedHelpers.add(key);
+	return state.helpers[key];
 }
 
 function collectMainThreadFirstScreenEventExpressions(ast, state) {
@@ -536,10 +726,16 @@ function eraseMainThreadEventOnlyCallbacks(ast, state, lexicalAnalysis, erasedAr
 	}
 }
 
-function universalError(filename, node, message) {
+function firstScreenEventHelper(state) {
+	state.helpers.firstScreenEvent ??= allocName(state, '__octaneFirstScreenEvent');
+	return referenceHelper(state, 'firstScreenEvent');
+}
+
+// `code` is Octane's code for the mistake, or core's for one `@tsrx/core` also reports.
+function universalError(code, filename, node, message) {
 	const start = node?.loc?.start;
 	const at = start ? ` at ${filename}:${start.line}:${start.column}` : '';
-	return new Error(`Octane universal compiler: ${message}${at}`);
+	return Object.assign(new Error(`Octane universal compiler: ${message}${at}`), { code });
 }
 
 const AST_SKIP_KEYS = new Set(['end', 'loc', 'metadata', 'parent', 'range', 'start']);
@@ -555,53 +751,6 @@ function withPlanOrigin(value, origin) {
 		});
 	}
 	return value;
-}
-
-function inheritGeneratedOrigin(root, origin) {
-	const seen = new WeakSet();
-	const visit = (value) => {
-		if (!value || typeof value !== 'object' || seen.has(value)) return;
-		seen.add(value);
-		if (Array.isArray(value)) {
-			for (const item of value) visit(item);
-			return;
-		}
-		if (typeof value.type === 'string' && value.loc == null && origin?.loc != null) {
-			value.start = origin.start;
-			value.end = origin.end;
-			value.loc = origin.loc;
-		}
-		for (const [key, child] of Object.entries(value)) {
-			if (!AST_SKIP_KEYS.has(key)) visit(child);
-		}
-	};
-	visit(root);
-	return root;
-}
-
-function mapAstCow(value, replace) {
-	if (!value || typeof value !== 'object') return value;
-	if (Array.isArray(value)) {
-		let output = null;
-		for (let index = 0; index < value.length; index++) {
-			const mapped = mapAstCow(value[index], replace);
-			if (output === null && mapped !== value[index]) output = value.slice(0, index);
-			if (output !== null && mapped !== null) output.push(mapped);
-		}
-		return output ?? value;
-	}
-	const replacement = replace(value);
-	if (replacement !== undefined) return replacement;
-	let output = null;
-	for (const [key, child] of Object.entries(value)) {
-		if (AST_SKIP_KEYS.has(key)) continue;
-		const mapped = mapAstCow(child, replace);
-		if (mapped !== child) {
-			if (output === null) output = { ...value };
-			output[key] = mapped;
-		}
-	}
-	return output ?? value;
 }
 
 function jsonValueToAst(value, origin) {
@@ -650,7 +799,19 @@ function isTemplateNode(node) {
 		node?.type === 'JSXForExpression' ||
 		node?.type === 'JSXIfExpression' ||
 		node?.type === 'JSXSwitchExpression' ||
-		node?.type === 'JSXTryExpression'
+		node?.type === 'JSXTryExpression' ||
+		node?.type === 'JSXCodeBlock'
+	);
+}
+
+function universalStyleError(node, state) {
+	return universalError(
+		'OCTANE_UNIVERSAL_STYLE',
+		state.filename,
+		node,
+		rendererHasCapability(state, 'scoped-styles')
+			? 'scoped-styles supports static raw CSS blocks, not browser <style> elements or stylesheet resources.'
+			: 'scoped <style> requires renderer capabilities: ["scoped-styles"] and a registerUniversalStyles export.',
 	);
 }
 
@@ -660,11 +821,15 @@ function assertNoResidualTemplate(node, state, context) {
 		for (const child of node) assertNoResidualTemplate(child, state, context);
 		return;
 	}
+	if (node.type === 'JSXStyleElement') {
+		throw universalStyleError(node, state);
+	}
 	if (
 		typeof node.type === 'string' &&
 		(node.type.startsWith('JSX') || node.type === 'Element' || node.type === 'Fragment')
 	) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			node,
 			`JSX in ${context} requires universal plan lowering and cannot fall back to DOM codegen.`,
@@ -676,6 +841,45 @@ function assertNoResidualTemplate(node, state, context) {
 	}
 }
 
+// Signal hook entries whose hooks need the DOM or server runtime, and the twin a
+// universal module imports in their place: its hooks use the universal owner.
+const UNIVERSAL_SIGNAL_REQUESTS = {
+	'octane/signals/client': 'octane/signals/universal',
+	'octane/signals/server': 'octane/signals/universal',
+};
+
+function rendererBindsSignals(renderer) {
+	return Array.isArray(renderer?.capabilities) && renderer.capabilities.includes('signal-bindings');
+}
+
+/**
+ * A renderer with signal bindings owns the optional signal hooks of its modules
+ * (`useSignal$`): route their entry to the universal twin, so the module never
+ * reaches the DOM runtime. Hook slots key the call by its imported name, which
+ * the twin keeps.
+ */
+function routeUniversalSignalImports(ast, renderer) {
+	if (!rendererBindsSignals(renderer)) return ast;
+	let body = null;
+	for (let index = 0; index < (ast.body?.length ?? 0); index++) {
+		const node = ast.body[index];
+		if (
+			(node.type !== 'ImportDeclaration' &&
+				node.type !== 'ExportNamedDeclaration' &&
+				node.type !== 'ExportAllDeclaration') ||
+			!Object.hasOwn(UNIVERSAL_SIGNAL_REQUESTS, node.source?.value)
+		)
+			continue;
+		const target = UNIVERSAL_SIGNAL_REQUESTS[node.source.value];
+		body ??= ast.body.slice();
+		body[index] = {
+			...node,
+			source: { ...node.source, value: target, raw: JSON.stringify(target) },
+		};
+	}
+	return body === null ? ast : { ...ast, body };
+}
+
 function validateRuntimeImports(ast, state) {
 	for (const node of ast.body ?? []) {
 		if (node.type !== 'ImportDeclaration' || node.source?.value !== 'octane') continue;
@@ -684,6 +888,7 @@ function validateRuntimeImports(ast, state) {
 			if (specifier.importKind === 'type') continue;
 			if (specifier.type !== 'ImportSpecifier') {
 				throw universalError(
+					'OCTANE_UNIVERSAL_UNSUPPORTED',
 					state.filename,
 					specifier,
 					'universal renderer modules require named imports from octane.',
@@ -691,8 +896,18 @@ function validateRuntimeImports(ast, state) {
 			}
 			const imported = specifier.imported?.name ?? specifier.imported?.value;
 			if (specifier.local?.name) state.runtimeImports.set(specifier.local.name, imported);
+			if (UNIVERSAL_LAYOUT_RUNTIME_IMPORTS.has(imported)) {
+				if (rendererHasCapability(state, 'layout-snapshot')) continue;
+				throw universalError(
+					'OCTANE_UNIVERSAL_UNSUPPORTED',
+					state.filename,
+					specifier,
+					`runtime import ${JSON.stringify(imported)} requires renderer capabilities: ["layout-snapshot"].`,
+				);
+			}
 			if (!UNIVERSAL_RUNTIME_IMPORTS.has(imported)) {
 				throw universalError(
+					'OCTANE_UNIVERSAL_UNSUPPORTED',
 					state.filename,
 					specifier,
 					`runtime import ${JSON.stringify(imported)} has no universal renderer implementation.`,
@@ -717,6 +932,7 @@ const NON_RUNTIME_AST_KEYS = new Set([
 ]);
 const RUNTIME_TYPESCRIPT_NODES = new Set([
 	'TSAsExpression',
+	'TSEnumBody',
 	'TSEnumDeclaration',
 	'TSEnumMember',
 	'TSExportAssignment',
@@ -731,7 +947,7 @@ const RUNTIME_TYPESCRIPT_NODES = new Set([
 	'TSTypeAssertion',
 ]);
 
-function forEachRuntimeAstChild(node, visit) {
+export function forEachRuntimeAstChild(node, visit) {
 	if (
 		typeof node?.type === 'string' &&
 		node.type.startsWith('TS') &&
@@ -829,6 +1045,7 @@ function validateForbiddenImports(
 		requests.sort((left, right) => (left.sourceNode.start ?? 0) - (right.sourceNode.start ?? 0));
 		const { kind, matched, source, sourceNode } = requests[0];
 		throw universalError(
+			'OCTANE_RENDERER_VALIDATION',
 			state.filename,
 			sourceNode,
 			`renderer ${JSON.stringify(state.renderer.id)} forbids static ${kind} ${JSON.stringify(source)} (matched ${JSON.stringify(matched)}).`,
@@ -842,7 +1059,15 @@ function createLexicalScope(parent, isFunction = false) {
 	return scope;
 }
 
+// Rewrites are copy-on-write, so an analysis depends only on its root node.
+// A pass that leaves the module unchanged hands the next pass the same root,
+// which reuses this analysis instead of walking the module again. Callers
+// share the result, so it is frozen; copy it to attach pass-local state.
+const lexicalAnalyses = new WeakMap();
+
 export function createLexicalAnalysis(ast) {
+	let analysis = lexicalAnalyses.get(ast);
+	if (analysis !== undefined) return analysis;
 	const bindingNodes = new WeakSet();
 	const nonReferenceNodes = new WeakSet();
 	const nodeScopes = new WeakMap();
@@ -959,7 +1184,9 @@ export function createLexicalAnalysis(ast) {
 		) {
 			if (node.type === 'FunctionDeclaration' && node.id) declarePattern(node.id, scope);
 			const parameterScope = createLexicalScope(scope, true);
-			if (node.id) declarePattern(node.id, parameterScope);
+			const binding = node.metadata?.octaneMutableComponent;
+			const self = binding ? binding.self : node.type === 'FunctionExpression' ? node.id : null;
+			if (self) declarePattern(self, parameterScope);
 			for (const parameter of node.params ?? []) declarePattern(parameter, parameterScope);
 			if (node.id) visitScopes(node.id, parameterScope);
 			for (const parameter of node.params ?? []) visitScopes(parameter, parameterScope);
@@ -1008,6 +1235,15 @@ export function createLexicalAnalysis(ast) {
 			declarePattern(node.param, catchScope);
 			visitScopes(node.param, catchScope);
 			visitScopes(node.body, catchScope);
+			return;
+		}
+		if (node.type === 'JSXSwitchExpression') {
+			visitScopes(node.discriminant, scope);
+			for (const arm of node.cases) {
+				nodeScopes.set(arm, scope);
+				visitScopes(arm.test, scope);
+				visitScopes(arm.consequent, createLexicalScope(scope));
+			}
 			return;
 		}
 		if (node.type === 'JSXForExpression') {
@@ -1060,7 +1296,7 @@ export function createLexicalAnalysis(ast) {
 			if (node.declare === true) return;
 			const enumScope = createLexicalScope(scope);
 			if (node.id) declarePattern(node.id, enumScope);
-			for (const member of node.members ?? []) {
+			for (const member of node.body?.members ?? []) {
 				if (member.computed !== true && member.id?.type === 'Identifier') {
 					declarePattern(member.id, enumScope);
 				}
@@ -1096,7 +1332,7 @@ export function createLexicalAnalysis(ast) {
 		return null;
 	};
 	const isBound = (scope, name) => resolveBinding(scope, name) !== null;
-	return {
+	analysis = Object.freeze({
 		bindingNodes,
 		commonJsSource,
 		nonReferenceNodes,
@@ -1104,10 +1340,12 @@ export function createLexicalAnalysis(ast) {
 		rootScope,
 		isBound,
 		resolveBinding,
-	};
+	});
+	lexicalAnalyses.set(ast, analysis);
+	return analysis;
 }
 
-function isIdentifierReference(node, parent, key, lexicalAnalysis) {
+export function isIdentifierReference(node, parent, key, lexicalAnalysis) {
 	const { bindingNodes, nonReferenceNodes } = lexicalAnalysis;
 	if (bindingNodes.has(node) || nonReferenceNodes.has(node)) return false;
 	if (
@@ -1227,6 +1465,7 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 		if (node === directive) return;
 		if (isTemplateNode(node)) {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				node,
 				'thread functions cannot contain JSX or TSRX template syntax.',
@@ -1234,6 +1473,7 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 		}
 		if (node.type === 'ThisExpression' || node.type === 'Super') {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				node,
 				'thread functions cannot reference this or super; pass serializable values explicitly.',
@@ -1244,7 +1484,12 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 			node.meta?.name === 'new' &&
 			node.property?.name === 'target'
 		) {
-			throw universalError(state.filename, node, 'thread functions cannot reference new.target.');
+			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
+				state.filename,
+				node,
+				'thread functions cannot reference new.target.',
+			);
 		}
 		if (
 			node.type === 'Identifier' &&
@@ -1252,6 +1497,7 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 			isIdentifierReference(node, parent, key, lexicalAnalysis)
 		) {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				node,
 				'thread functions cannot capture arguments; use an explicit rest parameter.',
@@ -1261,6 +1507,7 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 			const binding = resolveBinding(nodeScopes.get(node.callee) ?? rootScope, node.callee.name);
 			if (node.callee.name === 'eval' && binding === null) {
 				throw universalError(
+					'OCTANE_THREAD_FUNCTION',
 					state.filename,
 					node.callee,
 					'thread functions cannot call direct eval.',
@@ -1268,7 +1515,12 @@ function threadFunctionCaptures(site, state, lexicalAnalysis) {
 			}
 			const imported = state.runtimeImports.get(node.callee.name);
 			if (imported === 'use' || /^use[A-Z]/.test(imported ?? node.callee.name)) {
-				throw universalError(state.filename, node.callee, 'thread functions cannot call hooks.');
+				throw universalError(
+					'OCTANE_THREAD_FUNCTION',
+					state.filename,
+					node.callee,
+					'thread functions cannot call hooks.',
+				);
 			}
 		}
 		if (node.type === 'Identifier' && isIdentifierReference(node, parent, key, lexicalAnalysis)) {
@@ -1527,6 +1779,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 		}
 		if (!fn || fn.body?.type !== 'BlockStatement' || fn.body.body?.[0] !== directive) {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				directive,
 				`${JSON.stringify(directiveValue)} must be the first statement of a function body.`,
@@ -1538,6 +1791,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 			(parent?.type === 'Property' && (parent.method === true || parent.kind !== 'init'))
 		) {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				directive,
 				'thread directives are not supported in methods, getters, setters, or constructors; use a function-valued field or declaration.',
@@ -1557,6 +1811,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 				declarationContainer?.type !== 'JSXCodeBlock'
 			) {
 				throw universalError(
+					'OCTANE_THREAD_FUNCTION',
 					state.filename,
 					directive,
 					'thread function declarations require a module or block statement container.',
@@ -1566,6 +1821,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 		const kind = THREAD_DIRECTIVES.get(directiveValue);
 		if (fn.generator || (kind === 'main-thread' && fn.async)) {
 			throw universalError(
+				'OCTANE_THREAD_FUNCTION',
 				state.filename,
 				directive,
 				kind === 'main-thread' && fn.async
@@ -1582,6 +1838,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 			if (nested.fn.start >= outer.fn.end) break;
 			if (nested.fn.end <= outer.fn.end) {
 				throw universalError(
+					'OCTANE_THREAD_FUNCTION',
 					state.filename,
 					nested.directive,
 					'thread functions cannot contain another thread function.',
@@ -1591,6 +1848,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 	}
 	if (state.universalRuntime === undefined) {
 		throw universalError(
+			'OCTANE_THREAD_FUNCTION',
 			state.filename,
 			sites[0].directive,
 			'thread directives require universalRuntime.thread to select the current execution layer.',
@@ -1884,7 +2142,7 @@ function prepareThreadFunctionAstReplacements(ast, state) {
 	}
 }
 
-function isJsxBindingReference(node, parent, key) {
+export function isJsxBindingReference(node, parent, key) {
 	if (node.type !== 'JSXIdentifier') return false;
 	if (
 		(parent?.type === 'JSXOpeningElement' || parent?.type === 'JSXClosingElement') &&
@@ -1934,7 +2192,7 @@ function importSourceRanges(sources) {
 /** Validate a renderer-selected helper module without compiling or rewriting it. */
 export function validateRendererModuleSource(source, filename, renderer) {
 	if (renderer?.validation === undefined) return;
-	const ast = parseModule(source, filename);
+	const ast = adoptTemplateShape(parseModule(source, filename));
 	validateRendererAst(ast, filename, renderer);
 }
 
@@ -1988,6 +2246,7 @@ function validateForbiddenGlobals(ast, state, validation, isAuthored, lexicalAna
 		references.sort((left, right) => (left.node.start ?? 0) - (right.node.start ?? 0));
 		const reference = references[0];
 		throw universalError(
+			'OCTANE_RENDERER_VALIDATION',
 			state.filename,
 			reference.node,
 			`renderer ${JSON.stringify(state.renderer.id)} forbids unbound global ${JSON.stringify(reference.name)}.`,
@@ -2070,10 +2329,12 @@ function isStaticallyPrimitiveTextExpression(node) {
 }
 
 function validateHostTemplates(ast, state, validation, isAuthored) {
+	const allowedTags = validation.allowedTags === undefined ? null : new Set(validation.allowedTags);
 	const textParents = validation.textParents === undefined ? null : new Set(validation.textParents);
 	const textHosts = validation.textHosts === undefined ? null : new Set(validation.textHosts);
 	const hostProps = validation.hostProps;
-	if (textParents === null && textHosts === null && hostProps === undefined) return;
+	if (allowedTags === null && textParents === null && textHosts === null && hostProps === undefined)
+		return;
 	const sharedProps = hostProps?.['*'] ?? [];
 	const seen = new WeakSet();
 	const visit = (node, nearestHost = null) => {
@@ -2089,10 +2350,11 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 				textParents !== null &&
 				nearestHost !== null &&
 				isAuthored(node) &&
-				normalizeJsxText(node.value ?? '') !== '' &&
+				!isBlankJsxText(node.value ?? '') &&
 				!textParents.has(nearestHost)
 			) {
 				throw universalError(
+					'OCTANE_RENDERER_VALIDATION',
 					state.filename,
 					node,
 					`renderer ${JSON.stringify(state.renderer.id)} does not allow authored JSX text under <${nearestHost}>.`,
@@ -2109,6 +2371,7 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 				isStaticallyPrimitiveTextExpression(node.expression)
 			) {
 				throw universalError(
+					'OCTANE_RENDERER_VALIDATION',
 					state.filename,
 					node.expression,
 					`renderer ${JSON.stringify(state.renderer.id)} does not allow authored primitive text under <${nearestHost}>.`,
@@ -2124,6 +2387,14 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 			// the caller's nearest host through that semantic boundary; the component
 			// body is validated independently at the host site it actually authors.
 			const nextHost = isHost ? name : null;
+			if (isHost && allowedTags !== null && !allowedTags.has(name) && isAuthored(node)) {
+				throw universalError(
+					'OCTANE_RENDERER_VALIDATION',
+					state.filename,
+					node,
+					`renderer ${JSON.stringify(state.renderer.id)} does not allow <${name}>.`,
+				);
+			}
 			if (
 				isHost &&
 				textHosts !== null &&
@@ -2133,6 +2404,7 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 				isAuthored(node)
 			) {
 				throw universalError(
+					'OCTANE_RENDERER_VALIDATION',
 					state.filename,
 					node,
 					`renderer ${JSON.stringify(state.renderer.id)} does not allow <${name}> under <${nearestHost}>.`,
@@ -2160,6 +2432,7 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 						continue;
 					}
 					throw universalError(
+						'OCTANE_RENDERER_VALIDATION',
 						state.filename,
 						attribute,
 						`renderer ${JSON.stringify(state.renderer.id)} does not allow static attribute ${JSON.stringify(attributeValue)} on <${name}>.`,
@@ -2187,10 +2460,32 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 	visit(ast);
 }
 
+// A module block is top-level, so it belongs to the renderer that owns the
+// file: a region of another renderer's file never selects one.
+function validateModuleBlocks(ast, state, validation, isSelected) {
+	const forbidden = validation.forbiddenModuleBlocks;
+	if (forbidden === undefined) return;
+	for (const node of ast.body ?? []) {
+		if (node.type !== 'TSModuleDeclaration' || node.declare === true || node.kind !== 'module') {
+			continue;
+		}
+		const kind = node.id?.name ?? node.id?.value;
+		if (forbidden.includes(kind) && isSelected(node)) {
+			throw universalError(
+				'OCTANE_RENDERER_VALIDATION',
+				state.filename,
+				node,
+				`renderer ${JSON.stringify(state.renderer.id)} forbids \`module ${kind}\` blocks.`,
+			);
+		}
+	}
+}
+
 function validateRendererSource(ast, state) {
 	const validation = state.renderer.validation;
 	if (validation === undefined) return;
 	const isAuthored = () => true;
+	validateModuleBlocks(ast, state, validation, isAuthored);
 	const needsLexicalAnalysis =
 		(validation.forbiddenImports?.length ?? 0) > 0 ||
 		(validation.forbiddenGlobals?.length ?? 0) > 0;
@@ -2200,15 +2495,44 @@ function validateRendererSource(ast, state) {
 	validateHostTemplates(ast, state, validation, isAuthored);
 }
 
+function createSourceRangeContainmentIndex(ranges) {
+	const orderedRanges = ranges
+		.filter(
+			(range) =>
+				typeof range?.start === 'number' &&
+				typeof range?.end === 'number' &&
+				range.end >= range.start,
+		)
+		.sort((left, right) => left.start - right.start || left.end - right.end);
+	const maximumEnds = new Array(orderedRanges.length);
+	let maximumEnd = -Infinity;
+	for (let index = 0; index < orderedRanges.length; index++) {
+		maximumEnd = Math.max(maximumEnd, orderedRanges[index].end);
+		maximumEnds[index] = maximumEnd;
+	}
+	return { maximumEnds, ranges: orderedRanges };
+}
+
+function sourceRangeIndexContains(index, node) {
+	if (typeof node?.start !== 'number' || typeof node?.end !== 'number') return false;
+	let low = 0;
+	let high = index.ranges.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		if (index.ranges[middle].start <= node.start) low = middle + 1;
+		else high = middle;
+	}
+	// Keep each range's original extent. Merging adjacent ranges would select a
+	// parent that spans them even though neither authored range contains it.
+	return low > 0 && index.maximumEnds[low - 1] >= node.end;
+}
+
 function validateRendererSourceRanges(ast, state, ranges, exclusions = []) {
 	const validation = state.renderer.validation;
 	if (validation === undefined) return;
-	const selected = ranges.filter(
-		(range) =>
-			typeof range?.start === 'number' &&
-			typeof range?.end === 'number' &&
-			range.end >= range.start,
-	);
+	const selected = createSourceRangeContainmentIndex(ranges);
+	const excluded =
+		exclusions.length === 0 ? undefined : createSourceRangeContainmentIndex(exclusions);
 	const staticModuleSources = new WeakSet();
 	for (const statement of ast.body ?? []) {
 		const source =
@@ -2218,17 +2542,10 @@ function validateRendererSourceRanges(ast, state, ranges, exclusions = []) {
 		if (source && typeof source === 'object') staticModuleSources.add(source);
 	}
 	const isSelected = (node) =>
-		typeof node?.start === 'number' &&
-		typeof node?.end === 'number' &&
-		selected.some((range) => range.start <= node.start && node.end <= range.end) &&
-		!exclusions.some(
-			(range) =>
-				typeof range?.start === 'number' &&
-				typeof range?.end === 'number' &&
-				range.start <= node.start &&
-				node.end <= range.end,
-		);
+		sourceRangeIndexContains(selected, node) &&
+		(excluded === undefined || !sourceRangeIndexContains(excluded, node));
 	const isAuthored = (node) => isSelected(node) && !staticModuleSources.has(node);
+	validateModuleBlocks(ast, state, validation, isSelected);
 	const needsLexicalAnalysis =
 		(validation.forbiddenImports?.length ?? 0) > 0 ||
 		(validation.forbiddenGlobals?.length ?? 0) > 0;
@@ -3200,16 +3517,36 @@ function collectIdentifierNodes(root, names) {
 }
 
 function normalizeJsxText(value) {
-	const lines = String(value).replace(/\r/g, '').split('\n');
+	const lines = String(value).split(/\r\n|\n|\r/);
+	let lastNonEmptyLine = 0;
+	for (let index = 0; index < lines.length; index++) {
+		if (/[^ \t]/.test(lines[index])) lastNonEmptyLine = index;
+	}
 	let output = '';
 	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index].replace(/\t/g, ' ');
-		const text = index === 0 ? line.replace(/\s+$/g, '') : line.trim();
+		let text = lines[index].replace(/\t/g, ' ');
+		if (index !== 0) text = text.replace(/^ +/, '');
+		if (index !== lines.length - 1) text = text.replace(/ +$/, '');
 		if (text === '') continue;
-		if (output !== '' && !output.endsWith(' ')) output += ' ';
-		output += text;
+		output += index === lastNonEmptyLine ? text : `${text} `;
 	}
 	return output;
+}
+
+// Whitespace-only JSX text: removed when it holds a line break, otherwise a
+// same-line space that only a host able to parent text renders.
+function isBlankJsxText(value) {
+	return /^[ \t\r\n]*$/.test(String(value));
+}
+
+// Where the nearest host may parent text, a same-line space between siblings is
+// text like any other. Elsewhere it stays out of the plan, so renderers that
+// reject text or limit its parents still accept `<mesh /> <mesh />`.
+function keepsBlankJsxText(state) {
+	if (state.renderer.text !== 'host') return false;
+	const textParents = state.renderer.validation?.textParents;
+	if (textParents === undefined) return true;
+	return state.textParent != null && textParents.includes(state.textParent);
 }
 
 function allocName(state, preferred) {
@@ -3323,18 +3660,24 @@ function isOwnerFreeForAttribute(attribute) {
 	);
 }
 
+// A missing `key` clause synthesizes a positional key, which cannot observe
+// item ownership — treat it as owner-free like any pure key expression.
+function isOwnerFreeForKey(node) {
+	return node.key == null || isOwnerFreeForExpression(node.key);
+}
+
 function ownerFreeForLeaf(node) {
 	if (node.empty != null) return null;
-	if (!isOwnerFreeForExpression(node.right) || !isOwnerFreeForExpression(node.key)) return null;
+	if (!isOwnerFreeForExpression(node.right) || !isOwnerFreeForKey(node)) return null;
 	const body = (node.body?.body ?? []).filter(
-		(statement) => statement.type !== 'JSXText' || normalizeJsxText(statement.value ?? '') !== '',
+		(statement) => statement.type !== 'JSXText' || !isBlankJsxText(statement.value ?? ''),
 	);
 	if (body.length !== 1) return null;
 	const leaf = body[0];
 	if (leaf.type !== 'JSXElement' && leaf.type !== 'Element') return null;
 	if (
 		(leaf.children ?? []).some(
-			(child) => child.type !== 'JSXText' || normalizeJsxText(child.value ?? '') !== '',
+			(child) => child.type !== 'JSXText' || !isBlankJsxText(child.value ?? ''),
 		)
 	) {
 		return null;
@@ -3474,12 +3817,12 @@ function templateProgramForHost(node, state) {
 		node.empty != null ||
 		!rendererHasCapability(state, 'template-program-mount') ||
 		!isOwnerFreeForExpression(node.right) ||
-		!isOwnerFreeForExpression(node.key)
+		!isOwnerFreeForKey(node)
 	) {
 		return false;
 	}
 	const body = (node.body?.body ?? []).filter(
-		(statement) => statement.type !== 'JSXText' || normalizeJsxText(statement.value ?? '') !== '',
+		(statement) => statement.type !== 'JSXText' || !isBlankJsxText(statement.value ?? ''),
 	);
 	return body.length === 1 && isTemplateProgramForHost(body[0], state);
 }
@@ -3489,12 +3832,12 @@ function templateProgramForComponent(node, state) {
 		(!rendererHasCapability(state, 'template-program-mount') &&
 			!rendererHasCapability(state, COMPONENT_SCOPE_FOR_CAPABILITY)) ||
 		!isOwnerFreeForExpression(node.right) ||
-		!isOwnerFreeForExpression(node.key)
+		!isOwnerFreeForKey(node)
 	) {
 		return null;
 	}
 	const body = (node.body?.body ?? []).filter(
-		(statement) => statement.type !== 'JSXText' || normalizeJsxText(statement.value ?? '') !== '',
+		(statement) => statement.type !== 'JSXText' || !isBlankJsxText(statement.value ?? ''),
 	);
 	if (body.length !== 1) return null;
 	const component = body[0];
@@ -3503,7 +3846,7 @@ function templateProgramForComponent(node, state) {
 		!isComponentElement(component) ||
 		(component.openingElement?.name ?? component.name)?.type !== 'JSXIdentifier' ||
 		(component.children ?? []).some(
-			(child) => child.type !== 'JSXText' || normalizeJsxText(child.value ?? '') !== '',
+			(child) => child.type !== 'JSXText' || !isBlankJsxText(child.value ?? ''),
 		)
 	) {
 		return null;
@@ -3836,6 +4179,37 @@ function componentShape(node, state) {
 	return null;
 }
 
+// `export default (function Name() @{…})` binds `Name` only inside the
+// component, so the rest of the module may bind or read `Name` on its own.
+// Reports whether it does: a module-scope binding of `Name`, or a read of
+// `Name` outside `component` that no scope binds, which a module binding of
+// `Name` would capture. Type-only declarations bind nothing at runtime.
+function moduleClaimsName(ast, name, component) {
+	const analysis = createLexicalAnalysis(ast);
+	const { nodeScopes, rootScope, isBound } = analysis;
+	if (rootScope.bindings.has(name)) return true;
+	let claimed = false;
+	const visit = (node, parent = null, key = null) => {
+		if (claimed || node === component || !node || typeof node !== 'object') return;
+		const reads =
+			node.name === name &&
+			(node.type === 'Identifier'
+				? isIdentifierReference(node, parent, key, analysis)
+				: node.type === 'JSXIdentifier' &&
+					(((parent?.type === 'JSXOpeningElement' || parent?.type === 'JSXClosingElement') &&
+						key === 'name' &&
+						isComponentElement(parent)) ||
+						(parent?.type === 'JSXMemberExpression' && key === 'object')));
+		if (reads && !isBound(nodeScopes.get(node) ?? rootScope, name)) {
+			claimed = true;
+			return;
+		}
+		forEachRuntimeAstChild(node, (child, childKey) => visit(child, node, childKey));
+	};
+	visit(ast);
+	return claimed;
+}
+
 function hasOwnTemplateReturn(fn) {
 	let found = false;
 	const seen = new WeakSet();
@@ -3899,8 +4273,18 @@ function hasOwnTemplateReturn(fn) {
 }
 
 function componentRender(fn, state, force = false) {
+	// Functions that are never invoked as components stay ordinary functions,
+	// so an async/generator helper only fails once it is actually compiled as
+	// one (the `@{ … }` form, a JSX-shaped return, or component usage).
+	const component =
+		fn.body?.type === 'JSXCodeBlock' ||
+		(fn.body?.type !== 'BlockStatement'
+			? force || isTemplateNode(fn.body)
+			: force || hasOwnTemplateReturn(fn) || state.componentNames.has(functionName(fn)));
+	if (!component) return null;
 	if (fn.async || fn.generator) {
 		throw universalError(
+			'OCTANE_COMPONENT_FUNCTION_KIND',
 			state.filename,
 			fn,
 			'async/generator component functions are not supported yet.',
@@ -3913,11 +4297,8 @@ function componentRender(fn, state, force = false) {
 		};
 	}
 	if (fn.body?.type !== 'BlockStatement') {
-		if (!force && !isTemplateNode(fn.body)) return null;
 		return { setup: [], render: isTemplateNode(fn.body) ? fn.body : null, expression: fn.body };
 	}
-	if (!force && !hasOwnTemplateReturn(fn) && !state.componentNames.has(functionName(fn)))
-		return null;
 	return { setup: fn.body.body ?? [], render: null };
 }
 
@@ -3939,16 +4320,30 @@ function jsxNameExpressionAst(node, state) {
 		assertNoResidualTemplate(name.expression, state, 'a dynamic component name');
 		return rewriteSourceAst(name.expression, state);
 	}
-	throw universalError(state.filename, node, 'unsupported JSX tag name.');
+	throw universalError(
+		'OCTANE_UNIVERSAL_UNSUPPORTED',
+		state.filename,
+		node,
+		'unsupported JSX tag name.',
+	);
 }
 
 function contextProviderExpressionAst(node, state) {
-	const name = node?.openingElement?.name ?? node?.name;
+	const attributes = node?.openingElement?.attributes ?? node?.attributes ?? [];
+	// The generic component descriptor already owns key reconciliation, including
+	// keys supplied by a spread. Keep those providers on that shared path.
 	if (
-		(name?.type === 'JSXMemberExpression' || name?.type === 'MemberExpression') &&
-		(name.property?.name ?? name.property?.value) === 'Provider'
-	) {
-		return jsxNameExpressionAst({ name: name.object }, state);
+		attributes.some(
+			(attribute) =>
+				attribute.type === 'JSXSpreadAttribute' ||
+				attribute.type === 'SpreadAttribute' ||
+				attributeName(attribute) === 'key',
+		)
+	)
+		return null;
+	const name = node?.openingElement?.name ?? node?.name;
+	if (state.contextSourceFacts.kindOf(name) === 'context') {
+		return jsxNameExpressionAst(node, state);
 	}
 	return null;
 }
@@ -4314,8 +4709,22 @@ function rewriteSourceAst(node, state) {
 		}
 		const replacement = state.astNodeReplacements?.get(value);
 		if (replacement !== undefined) return replacement;
-		if (value !== node && isTemplateNode(value)) {
+		// A template node in expression position — nested or the root itself
+		// (JSX as a component prop, a sole expression child, a renderable hole) —
+		// is a value and needs renderable lowering. Passing the root through
+		// leaves raw JSX for DOM codegen, which emits descriptor-runtime helpers
+		// the universal module does not export.
+		if (isTemplateNode(value)) {
 			return compileRenderableExpressionAst(value, state);
+		}
+		// Any statement list, including an ordinary function's body outside a
+		// component (a factory, a registration or test callback), declares
+		// components the way component setup does.
+		if (value.type === 'BlockStatement') {
+			const body = rewriteSetupStatementsAst(value.body, state);
+			return body.length === value.body.length && body.every((node, i) => node === value.body[i])
+				? value
+				: { ...value, body };
 		}
 		let output = null;
 		for (const [key, child] of Object.entries(value)) {
@@ -4403,7 +4812,12 @@ function compilePropsAst(
 		const rawName = host ? hostAttributeName(attribute, state) : attributeName(attribute);
 		const name = canonicalHostAttributeName(rawName, canonicalizeHostClass);
 		if (name === null) {
-			throw universalError(state.filename, attribute, 'namespaced JSX attributes are unsupported.');
+			throw universalError(
+				'OCTANE_UNIVERSAL_UNSUPPORTED',
+				state.filename,
+				attribute,
+				'namespaced JSX attributes are unsupported.',
+			);
 		}
 		const value = attribute.value;
 		let expression;
@@ -4419,6 +4833,7 @@ function compilePropsAst(
 			continue;
 		} else {
 			throw universalError(
+				'OCTANE_UNIVERSAL_UNSUPPORTED',
 				state.filename,
 				attribute,
 				`unsupported value for JSX attribute ${name}.`,
@@ -4438,7 +4853,7 @@ function compilePropsAst(
 		args.push(childrenExpression);
 	}
 	if (canonicalizeHostClass) args.push(inheritGeneratedOrigin(b.literal(true), origin));
-	return generatedCall(state.helpers.props, args, origin);
+	return generatedCall(referenceHelper(state, 'props'), args, origin);
 }
 
 function compilePlainPropsObjectAst(attributes, state, origin) {
@@ -4560,6 +4975,7 @@ function loweredHostClassAst(expression, state) {
 function compileAttributeAst(attribute, context, state, canonicalizeHostClass) {
 	if (attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute') {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			attribute,
 			'host spreads require the ordered universal prop program.',
@@ -4570,7 +4986,12 @@ function compileAttributeAst(attribute, context, state, canonicalizeHostClass) {
 		canonicalizeHostClass,
 	);
 	if (name === null) {
-		throw universalError(state.filename, attribute, 'namespaced host attributes are unsupported.');
+		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
+			state.filename,
+			attribute,
+			'namespaced host attributes are unsupported.',
+		);
 	}
 	if (name === 'key') return null;
 	const value = attribute.value;
@@ -4594,7 +5015,12 @@ function compileAttributeAst(attribute, context, state, canonicalizeHostClass) {
 		context.values.push(mainThreadHostValueAst(name, value.expression, state));
 		return { name, slot };
 	}
-	throw universalError(state.filename, attribute, `unsupported value for host attribute ${name}.`);
+	throw universalError(
+		'OCTANE_UNIVERSAL_UNSUPPORTED',
+		state.filename,
+		attribute,
+		`unsupported value for host attribute ${name}.`,
+	);
 }
 
 /**
@@ -4644,11 +5070,19 @@ function registerThreeHostIntrinsic(type, node, state) {
 }
 
 function compileHostElementAst(node, context, state) {
+	if (
+		rendererHasCapability(state, 'scoped-styles') &&
+		node.openingElement?.name?.name === 'style'
+	) {
+		throw universalStyleError(node, state);
+	}
+
 	const type = jsxName(node);
 	if (type === 'Activity') return compileActivityElementAst(node, context, state);
 	if (isComponentElement(node)) return compileComponentElementAst(node, context, state);
 	if (type === null) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			node,
 			'member-expression and namespaced host tags are unsupported.',
@@ -4664,6 +5098,7 @@ function compileHostElementAst(node, context, state) {
 		);
 		if (spread !== undefined) {
 			throw universalError(
+				'OCTANE_UNIVERSAL_UNSUPPORTED',
 				state.filename,
 				spread,
 				'main-thread render-only host spreads are unsupported because first-screen event and ref props must be statically named for callback erasure; expand the spread into explicit host props.',
@@ -4702,7 +5137,14 @@ function compileHostElementAst(node, context, state) {
 			else props[compiled.name] = compiled.staticValue;
 		}
 	}
-	const children = compileChildrenAst(node.children ?? [], context, state);
+	const outerTextParent = state.textParent;
+	state.textParent = type;
+	let children;
+	try {
+		children = compileChildrenAst(node.children ?? [], context, state);
+	} finally {
+		state.textParent = outerTextParent;
+	}
 	// Fold a lone text child onto the host, so the carrier element is never
 	// painted. Deliberately narrow, and each condition earns its place: exactly
 	// one child, because a carrier beside a sibling is not the only thing the
@@ -4758,6 +5200,7 @@ function compileHostElementAst(node, context, state) {
 function compileActivityElementAst(node, context, state) {
 	if (!rendererHasCapability(state, 'visibility')) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			node,
 			'Activity requires an explicit renderer visibility capability.',
@@ -4768,6 +5211,7 @@ function compileActivityElementAst(node, context, state) {
 	for (const attribute of attributes) {
 		if (attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute') {
 			throw universalError(
+				'OCTANE_ACTIVITY_MODE',
 				state.filename,
 				attribute,
 				'Activity props must declare mode explicitly; spreads are unsupported.',
@@ -4776,18 +5220,25 @@ function compileActivityElementAst(node, context, state) {
 		const name = attributeName(attribute);
 		if (name !== 'mode') {
 			throw universalError(
+				'OCTANE_UNIVERSAL_UNSUPPORTED',
 				state.filename,
 				attribute,
 				`Activity does not support the ${JSON.stringify(name)} prop in universal content.`,
 			);
 		}
 		if (mode !== null) {
-			throw universalError(state.filename, attribute, 'Activity mode may be declared only once.');
+			throw universalError(
+				'OCTANE_ACTIVITY_MODE',
+				state.filename,
+				attribute,
+				'Activity mode may be declared only once.',
+			);
 		}
 		const value = attribute.value;
 		if (value?.type === 'Literal') {
 			if (value.value !== 'visible' && value.value !== 'hidden') {
 				throw universalError(
+					'OCTANE_ACTIVITY_MODE',
 					state.filename,
 					attribute,
 					'Activity mode must be either "visible" or "hidden".',
@@ -4802,6 +5253,7 @@ function compileActivityElementAst(node, context, state) {
 			mode = dynamicExpressionAst(value.expression, state);
 		} else {
 			throw universalError(
+				'OCTANE_ACTIVITY_MODE',
 				state.filename,
 				attribute,
 				'Activity mode must be "visible", "hidden", or an expression producing one.',
@@ -4809,10 +5261,18 @@ function compileActivityElementAst(node, context, state) {
 		}
 	}
 	if (mode === null) {
-		throw universalError(state.filename, node, 'Activity requires an explicit mode prop.');
+		throw universalError(
+			'OCTANE_ACTIVITY_MODE',
+			state.filename,
+			node,
+			'Activity requires an explicit mode prop.',
+		);
 	}
 	const body = compileBlockValueAst(node.children ?? [], state, [], node);
-	return addDynamicAst(context, generatedCall(state.helpers.activity, [mode, body], node));
+	return addDynamicAst(
+		context,
+		generatedCall(referenceHelper(state, 'activity'), [mode, body], node),
+	);
 }
 
 /**
@@ -4864,9 +5324,9 @@ function compileContextProviderValueAst(node, state, dirtyCandidate = null) {
 			dirtyCandidate,
 		);
 	} else if (meaningfulChildren.length > 0) {
-		const body = compileBlockValueAst(childNodes, state, [], node, dirtyCandidate);
+		const body = compileBlockValueAst(childNodes, state, [], node, true, dirtyCandidate);
 		childrenExpression = generatedCall(
-			state.helpers.children,
+			referenceHelper(state, 'children'),
 			[b.literal(state.renderer.id), body],
 			node,
 		);
@@ -4878,7 +5338,7 @@ function compileContextProviderValueAst(node, state, dirtyCandidate = null) {
 	const callback = generatedArrow(
 		[propsName],
 		generatedCall(
-			state.helpers.context,
+			referenceHelper(state, 'context'),
 			[
 				providerContext,
 				inheritGeneratedOrigin(b.member(generatedIdentifier(propsName.name, node), 'value'), node),
@@ -4912,7 +5372,7 @@ function compileComponentValueAst(node, state) {
 	} else if (meaningfulChildren.length > 0) {
 		const body = compileBlockValueAst(childNodes, state, [], node);
 		childrenExpression = generatedCall(
-			state.helpers.children,
+			referenceHelper(state, 'children'),
 			[b.literal(state.renderer.id), body],
 			node,
 		);
@@ -4920,7 +5380,7 @@ function compileComponentValueAst(node, state) {
 	const attributes = node.openingElement?.attributes ?? node.attributes ?? [];
 	const props = compilePropsAst(attributes, childrenExpression, state, node);
 	return generatedCall(
-		state.helpers.nestedComponent,
+		referenceHelper(state, 'nestedComponent'),
 		[b.literal(state.renderer.id), component, props],
 		node,
 	);
@@ -4935,17 +5395,104 @@ function compileComponentElementAst(node, context, state) {
 function rewriteSetupStatementsAst(statements, state) {
 	const hoisted = [];
 	const body = [];
-	for (const statement of statements ?? []) {
-		const component = nestedFunctionComponentAst(statement, state);
-		const nodes = component === null ? rewriteSetupStatementAst(statement, state) : component;
-		const prefixed = [
-			...(state.astNodePrefixes?.get(statement) ?? []),
-			...(Array.isArray(nodes) ? nodes : nodes === null ? [] : [nodes]),
-		];
-		if (component === null) body.push(...prefixed);
-		else hoisted.push(...prefixed);
+	for (const original of statements ?? []) {
+		let prefixes = state.astNodePrefixes?.get(original) ?? [];
+		for (const statement of splitDeclarators(original, state)) {
+			const component = nestedFunctionComponentAst(statement, state);
+			const nodes = component ?? rewriteSetupStatementAst(statement, state);
+			(component === null ? body : hoisted).push(...prefixes, ...nodes);
+			prefixes = [];
+		}
 	}
 	return [...hoisted, ...body];
+}
+
+// `const A = () => <a />, b = 1` declares each binding on its own, so a
+// component declarator lowers exactly like a single one. Other statements
+// keep their identity for node-keyed replacements.
+function splitDeclarators(node, state) {
+	const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+	if (declaration?.type !== 'VariableDeclaration' || declaration.declarations.length < 2) {
+		return [node];
+	}
+	const singles = declaration.declarations.map((declarator) => {
+		const single = { ...declaration, declarations: [declarator] };
+		return node === declaration ? single : { ...node, declaration: single };
+	});
+	// Same decision the module loop makes for a single declarator, so thread
+	// functions and non-component functions keep the original statement.
+	return singles.some((single) => {
+		const shape = componentShape(single, state);
+		return (
+			shape !== null &&
+			componentRender(shape.fn, state, forcesComponent(shape.name, shape.exportKind, state)) !==
+				null
+		);
+	})
+		? singles
+		: [node];
+}
+
+const LOOP_STATEMENT_TYPES = new Set([
+	'ForStatement',
+	'ForOfStatement',
+	'ForInStatement',
+	'WhileStatement',
+	'DoWhileStatement',
+]);
+
+/**
+ * Lower the exits a directive arm's setup owns (see arm-exits.js). The arm is
+ * the closure compileBlockValueAst returns, so `return;` and `return null;`
+ * already end it with an empty renderable, and a `continue;` that no inner
+ * loop owns becomes `return;`. A value return and a `break` that targets the
+ * directive throw the DOM compiler's diagnostics. Nested functions own their
+ * jumps, and templates and directives compile their own arms. The walk only
+ * reads the authored AST. rewriteSourceAst swaps the replacement in.
+ * A writer without an arm closure can reject exits via onExit.
+ */
+export function lowerArmExitsAst(setup, state, onExit) {
+	const visit = (node, loop, breakable) => {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, loop, breakable);
+			return;
+		}
+		const type = node.type;
+		if (
+			type === 'FunctionDeclaration' ||
+			type === 'FunctionExpression' ||
+			type === 'ArrowFunctionExpression' ||
+			type === 'StaticBlock' ||
+			isTemplateNode(node)
+		) {
+			return;
+		}
+		const jump = armJump(node, loop, breakable);
+		if (jump === 'value')
+			throw universalError(
+				'OCTANE_ARM_VALUE_RETURN',
+				state.filename,
+				node,
+				ARM_VALUE_RETURN_MESSAGE,
+			);
+		if (jump === 'break')
+			throw universalError('OCTANE_ARM_BREAK', state.filename, node, ARM_BREAK_MESSAGE);
+		if (jump === 'exit') {
+			if (onExit) return onExit(node);
+			if (type === 'ContinueStatement') {
+				state.astNodeReplacements ??= new WeakMap();
+				state.astNodeReplacements.set(node, inheritGeneratedOrigin(b.return(), node));
+			}
+			return;
+		}
+		const innerLoop = loop || LOOP_STATEMENT_TYPES.has(type);
+		const innerBreakable = breakable || innerLoop || type === 'SwitchStatement';
+		for (const key in node) {
+			if (!AST_SKIP_KEYS.has(key)) visit(node[key], innerLoop, innerBreakable);
+		}
+	};
+	visit(setup, false, false);
 }
 
 function compileBlockValueAst(
@@ -4953,29 +5500,36 @@ function compileBlockValueAst(
 	state,
 	params = [],
 	origin = null,
+	arm = true,
 	dirtyCandidate = null,
 ) {
 	const context = { values: [] };
 	const templates = [];
 	const setup = [];
 	for (const statement of statements ?? []) {
+		// Inside a BlockStatement the parser wraps JSX-producing nodes like
+		// `@{ … }` in an ExpressionStatement; unwrap it for the template/setup
+		// partition while keeping the statement for setup output.
+		const inner = statement.type === 'ExpressionStatement' ? statement.expression : statement;
 		if (
-			statement.type === 'JSXElement' ||
-			statement.type === 'Element' ||
-			statement.type === 'JSXFragment' ||
-			statement.type === 'Fragment' ||
-			statement.type === 'JSXText' ||
-			statement.type === 'JSXExpressionContainer' ||
-			statement.type === 'JSXForExpression' ||
-			statement.type === 'JSXIfExpression' ||
-			statement.type === 'JSXSwitchExpression' ||
-			statement.type === 'JSXTryExpression'
+			inner.type === 'JSXElement' ||
+			inner.type === 'Element' ||
+			inner.type === 'JSXFragment' ||
+			inner.type === 'Fragment' ||
+			inner.type === 'JSXText' ||
+			inner.type === 'JSXExpressionContainer' ||
+			inner.type === 'JSXForExpression' ||
+			inner.type === 'JSXIfExpression' ||
+			inner.type === 'JSXSwitchExpression' ||
+			inner.type === 'JSXTryExpression' ||
+			inner.type === 'JSXCodeBlock'
 		) {
-			templates.push(...compileChildAst(statement, context, state));
+			templates.push(...compileChildAst(inner, context, state));
 		} else {
 			setup.push(statement);
 		}
 	}
+	if (arm) lowerArmExitsAst(setup, state);
 	const root =
 		templates.length === 1
 			? templates[0]
@@ -5022,13 +5576,9 @@ function nestedFunctionComponentAst(statement, state) {
 
 function rewriteSetupStatementAst(statement, state) {
 	const variable = singleFunctionDeclarator(statement, state);
-	if (
-		variable !== null &&
-		(variable.fn.body?.type === 'JSXCodeBlock' ||
-			hasOwnTemplateReturn(variable.fn) ||
-			state.componentNames.has(variable.name))
-	) {
-		return emitComponentAst({ ...variable, exportKind: null }, state);
+	if (variable !== null) {
+		const component = emitComponentAst({ ...variable, exportKind: null }, state);
+		if (component !== null) return component;
 	}
 	const rewritten = rewriteSourceAst(statement, state);
 	return rewritten === null ? [] : [rewritten];
@@ -5063,10 +5613,11 @@ function compileOwnerFreeThreeHostComponentAst(component, state, itemBinding, in
 		names.push(name);
 		values.push(expression);
 	}
-	const helper = (state.helpers.hostComponentLeafPlan ??= allocName(
+	state.helpers.hostComponentLeafPlan ??= allocName(
 		state,
 		'__octaneUniversalHostComponentLeafPlan',
-	));
+	);
+	const helper = referenceHelper(state, 'hostComponentLeafPlan');
 	const signature = JSON.stringify(names);
 	return {
 		plan: generatedCall(
@@ -5086,7 +5637,7 @@ function compileOwnerFreeThreeHostComponentAst(component, state, itemBinding, in
 function compileTemplateProgramForComponentAst(component, state, itemBinding, indexBinding) {
 	const attributes = component.openingElement?.attributes ?? component.attributes ?? [];
 	const props = generatedCall(
-		state.helpers.props,
+		referenceHelper(state, 'props'),
 		[
 			compilePlainPropsObjectAst(attributes, state, component),
 			inheritGeneratedOrigin(b.unary('void', b.literal(0)), component),
@@ -5096,34 +5647,368 @@ function compileTemplateProgramForComponentAst(component, state, itemBinding, in
 		component,
 	);
 	const descriptor = generatedCall(
-		state.helpers.nestedComponent,
+		referenceHelper(state, 'nestedComponent'),
 		[b.literal(state.renderer.id), jsxNameExpressionAst(component, state), props],
 		component,
 	);
 	return generatedArrow([itemBinding, indexBinding], descriptor, component);
 }
 
-function compileForAst(node, context, state) {
-	if (node.await) {
+const isKeyAttribute = (attribute) => attributeName(attribute) === 'key';
+
+// The template partition of compileBlockValueAst: everything else is setup.
+function isForOutputStatement(statement) {
+	const inner = statement.type === 'ExpressionStatement' ? statement.expression : statement;
+	return (
+		isTemplateNode(inner) || inner.type === 'JSXExpressionContainer' || inner.type === 'JSXText'
+	);
+}
+
+// The React-style row key: a valued `key` attribute on the first element of an
+// @for body. It takes precedence over a header key, as on the DOM target. The
+// runtime reads row keys before the body runs, so the key can read the item,
+// the index and names outside the loop, but nothing the body declares: the
+// generated key function would throw a ReferenceError or silently read an
+// outer binding of the same name.
+function forRowKeyAttribute(node, state) {
+	const statements = node.body?.body ?? [];
+	const element = statements.find(
+		(statement) => statement.type === 'JSXElement' || statement.type === 'Element',
+	);
+	const attribute = (element?.openingElement?.attributes ?? element?.attributes ?? []).find(
+		isKeyAttribute,
+	);
+	// A valueless `<view key>` or a comment-only `key={}` carries no expression
+	// and falls through to the header key or the positional key.
+	if (attribute?.value == null) return null;
+	const expression =
+		attribute.value.type === 'JSXExpressionContainer'
+			? attribute.value.expression
+			: attribute.value;
+	if (expression == null || expression.type === 'JSXEmptyExpression') return null;
+	const setup = statements.filter((statement) => !isForOutputStatement(statement));
+	if (setup.length === 0) return expression;
+	// Analyze the row's setup with the key placed after it, as the body sees it.
+	// Only row declarations are in scope, so a key identifier that resolves to
+	// the row block, or to the row function a `var` hoists into, reads one. A
+	// binding the key declares itself, such as a callback parameter, resolves to
+	// a scope of its own.
+	const probe = b.stmt(expression);
+	const analysis = createLexicalAnalysis(b.block([...setup, probe]));
+	const rowScope = analysis.nodeScopes.get(probe);
+	const visit = (child, parent, key) => {
+		// Array holes such as `[, row.id]` arrive as null elements.
+		if (child === null) return;
+		if (child.type === 'Identifier' && isIdentifierReference(child, parent, key, analysis)) {
+			const binding = analysis.resolveBinding(
+				analysis.nodeScopes.get(child) ?? rowScope,
+				child.name,
+			);
+			if (binding?.scope === rowScope || binding?.scope === analysis.rootScope) {
+				throw universalError(
+					'OCTANE_FOR_KEY_BODY_BINDING',
+					state.filename,
+					attribute,
+					`the \`key\` attribute on this \`@for\` row reads \`${child.name}\`, which is ` +
+						'declared inside the loop body. Row keys are computed before the body runs, so ' +
+						'they can only read the item, its `index` binding, and names from outside the ' +
+						'loop. Derive the key from the item in the loop header instead: ' +
+						'`@for (const item of items; key …)`.',
+				);
+			}
+		}
+		forEachRuntimeAstChild(child, (grandchild, childKey) => visit(grandchild, child, childKey));
+	};
+	visit(expression, probe, 'expression');
+	return expression;
+}
+
+// A `key` on the only output root of an @for body names the row, never a
+// separate element, so the root cannot change identity inside a row that shares
+// it. Left on the root it only repeats the row key while costing the row its
+// static plan props (a host key rides the ordered prop program) and every
+// owner-free and template-program row lowering. Remove it so the row compiles
+// exactly as the header spelling does; returns null when there is none. Keyed
+// elements below the root keep their own boundaries.
+function forRowTemplateBody(node) {
+	const statements = node.body?.body ?? [];
+	let root = null;
+	for (const statement of statements) {
+		if (
+			!isForOutputStatement(statement) ||
+			(statement.type === 'JSXText' && isBlankJsxText(statement.value ?? ''))
+		) {
+			continue;
+		}
+		if (root !== null) return null;
+		root = statement;
+	}
+	if (root?.type !== 'JSXElement' && root?.type !== 'Element') return null;
+	const attributes = root.openingElement?.attributes ?? root.attributes ?? [];
+	const kept = attributes.filter((attribute) => !isKeyAttribute(attribute));
+	if (kept.length === attributes.length) return null;
+	const unkeyed = root.openingElement
+		? {
+				...root,
+				...(root.attributes === undefined ? null : { attributes: kept }),
+				openingElement: { ...root.openingElement, attributes: kept },
+			}
+		: { ...root, attributes: kept };
+	return statements.map((statement) => (statement === root ? unkeyed : statement));
+}
+
+const FOR_MEMO_TEMPLATE_NODES = new Set([
+	'JSXElement',
+	'Element',
+	'JSXFragment',
+	'JSXOpeningElement',
+	'JSXClosingElement',
+	'JSXOpeningFragment',
+	'JSXClosingFragment',
+	'JSXAttribute',
+	'JSXIdentifier',
+	'JSXNamespacedName',
+	'JSXText',
+	'JSXExpressionContainer',
+	'JSXEmptyExpression',
+	'JSXIfExpression',
+	'JSXForExpression',
+	'JSXSwitchExpression',
+	'SwitchCase',
+	'BlockStatement',
+	'VariableDeclaration',
+	'VariableDeclarator',
+]);
+
+function moduleMutableBindings(state) {
+	if (state.moduleMutableBindings !== undefined) return state.moduleMutableBindings;
+	const names = new Set();
+	for (let statement of state.ast.body ?? []) {
+		if (statement.type === 'ExportNamedDeclaration') statement = statement.declaration;
+		if (statement?.type === 'VariableDeclaration' && statement.kind !== 'const') {
+			for (const declaration of statement.declarations ?? [])
+				addPatternNames(declaration.id, names);
+		}
+	}
+	return (state.moduleMutableBindings = names);
+}
+
+// A row survivor may reuse its committed output when its item identity (and its
+// index, if the body reads one) and every value the body closes over are
+// unchanged — the universal counterpart of the DOM compiler's DEP-PURE @for.
+// Returns the closed-over names, or null when the body can observe anything
+// else during render: hooks, components, refs, code blocks, boundaries, calls
+// other than conversion globals, writes, or mutable module and global reads.
+// Event handlers and other nested functions run after render, so only their
+// captures count.
+function forItemMemo(node, state) {
+	// Renderer-region lowering compiles a synthetic module with no authored AST.
+	if (state.hmr || state.dev || state.profile || !state.ast || node.empty != null) return null;
+	const lexical = createLexicalAnalysis(state.ast);
+	const { nodeScopes, resolveBinding, rootScope } = lexical;
+	const itemScope = nodeScopes.get(node.body);
+	if (itemScope === undefined) return null;
+	const mutable = moduleMutableBindings(state);
+	const deps = new Set();
+	let readsIndex = false;
+	let safe = true;
+	const visit = (n, parent, key, deferred) => {
+		if (!safe || !n || typeof n !== 'object') return;
+		if (Array.isArray(n)) {
+			for (const child of n) visit(child, parent, key, deferred);
+			return;
+		}
+		const type = n.type;
+		if (type === 'ArrowFunctionExpression' || type === 'FunctionExpression') {
+			forEachRuntimeAstChild(n, (child, childKey) => visit(child, n, childKey, true));
+			return;
+		}
+		if (type === 'Identifier') {
+			if (!isIdentifierReference(n, parent, key, lexical)) return;
+			const binding = resolveBinding(nodeScopes.get(n) ?? rootScope, n.name);
+			if (binding === null) {
+				if (
+					!deferred &&
+					!IMMUTABLE_AMBIENT_GLOBALS.has(n.name) &&
+					n.name !== state.helpers.normalizeClass &&
+					n.name !== state.helpers.scopedClass
+				) {
+					safe = false;
+				}
+			} else if (scopeContains(binding.scope, itemScope)) {
+				if (node.index?.name === n.name && binding.scope === itemScope) readsIndex = true;
+			} else if (binding.scope !== rootScope || binding.importSource !== null) {
+				deps.add(n.name);
+			} else if (mutable.has(n.name)) {
+				safe = false;
+			}
+			return;
+		}
+		if (!deferred) {
+			if (type?.startsWith('JSX') || type === 'Element' || FOR_MEMO_TEMPLATE_NODES.has(type)) {
+				if (!FOR_MEMO_TEMPLATE_NODES.has(type)) return void (safe = false);
+				if ((type === 'JSXElement' || type === 'Element') && isComponentElement(n)) {
+					return void (safe = false);
+				}
+				if (type === 'JSXElement' || type === 'Element') {
+					const name = jsxName(n);
+					if (name === 'Activity' || name === 'style') return void (safe = false);
+				}
+				if (type === 'JSXAttribute') {
+					// Attachments, lifecycles, visibility and main-thread props run or
+					// re-arm per render; a skipped row would change when they fire.
+					const name = attributeName(n);
+					if (
+						name === 'ref' ||
+						name === 'attach' ||
+						name === 'onUpdate' ||
+						name === 'hidden' ||
+						name?.startsWith('main-thread:')
+					) {
+						return void (safe = false);
+					}
+				}
+			} else if (
+				type === 'CallExpression' ||
+				type === 'OptionalCallExpression' ||
+				type === 'NewExpression'
+			) {
+				const callee = n.callee;
+				// Scoped styles wrap a dynamic class in the pure normalizeClass helper, or
+				// in a signals module the pure scopedClass helper.
+				if (
+					type === 'NewExpression' ||
+					callee?.type !== 'Identifier' ||
+					(!SETUP_PURE_GLOBAL_CALLEES.has(callee.name) &&
+						callee.name !== state.helpers.normalizeClass &&
+						callee.name !== state.helpers.scopedClass) ||
+					resolveBinding(nodeScopes.get(callee) ?? rootScope, callee.name) !== null
+				) {
+					return void (safe = false);
+				}
+			} else if (
+				type === 'TaggedTemplateExpression' ||
+				type === 'AssignmentExpression' ||
+				type === 'UpdateExpression' ||
+				type === 'AwaitExpression' ||
+				type === 'YieldExpression' ||
+				type === 'ThisExpression' ||
+				type === 'Super' ||
+				type === 'MetaProperty' ||
+				type === 'ImportExpression' ||
+				type === 'ClassExpression' ||
+				type === 'SpreadElement' ||
+				type === 'JSXSpreadAttribute' ||
+				type === 'SpreadAttribute' ||
+				(type === 'UnaryExpression' && n.operator === 'delete') ||
+				(type?.endsWith('Statement') && type !== 'BlockStatement') ||
+				type?.endsWith('Declaration')
+			) {
+				if (type !== 'VariableDeclaration') return void (safe = false);
+			}
+		}
+		forEachRuntimeAstChild(n, (child, childKey) => visit(child, n, childKey, deferred));
+	};
+	// A destructured header's defaults and computed keys run per row too.
+	visit(node.left, node, 'left', false);
+	visit(node.key, node, 'key', false);
+	visit(node.body, node, 'body', false);
+	return safe ? { deps: [...deps].sort(), index: readsIndex } : null;
+}
+
+function compileForAst(authored, context, state) {
+	if (authored.await) {
 		throw universalError(
+			DIAGNOSTIC_CODES.TARGET_FOR_AWAIT_UNSUPPORTED,
 			state.filename,
-			node,
+			authored,
 			'await @for requires the async-collection capability.',
 		);
 	}
-	if (!node.key) {
-		throw universalError(state.filename, node, 'universal @for ranges require an explicit key.');
-	}
-	const declaration = node.left?.declarations?.[0];
+	const declaration = authored.left?.declarations?.[0];
 	if (!declaration?.id) {
-		throw universalError(state.filename, node, 'universal @for requires one item binding.');
+		throw universalError(
+			'OCTANE_FOR_ITEM_BINDING',
+			state.filename,
+			authored,
+			'universal @for requires one item binding.',
+		);
 	}
+	const attributeKey = forRowKeyAttribute(authored, state);
+	const rowBody = forRowTemplateBody(authored);
+	const node =
+		attributeKey === null && rowBody === null
+			? authored
+			: {
+					...authored,
+					key: attributeKey ?? authored.key,
+					body: rowBody === null ? authored.body : { ...authored.body, body: rowBody },
+				};
 	const itemBinding = declaration.id;
 	const indexBinding =
 		node.index ?? generatedIdentifier(allocName(state, '__octaneUniversalIndex'), node);
+	let renderItemBinding = itemBinding;
+	let keyItemBinding = itemBinding;
+	let prepareItem = null;
+	if (itemBinding.type !== 'Identifier') {
+		if (node.key) {
+			// Loop bindings initialize before an authored key expression. Prepare
+			// one row so the key and body read the same extracted values.
+			const names = new Set();
+			addPatternNames(itemBinding, names);
+			const preparedPattern = () =>
+				inheritGeneratedOrigin(
+					b.array_pattern([...names].map((name) => generatedIdentifier(name, itemBinding))),
+					itemBinding,
+				);
+			renderItemBinding = preparedPattern();
+			if (collectEntryCaptures(node.key, new Set()).some(({ source }) => names.has(source))) {
+				keyItemBinding = preparedPattern();
+			} else {
+				keyItemBinding = generatedIdentifier(allocName(state, '__octaneUniversalRawItem'), node);
+			}
+			const rawItemBinding = generatedIdentifier(
+				allocName(state, '__octaneUniversalRawItem'),
+				node,
+			);
+			const preparedItemBinding = generatedIdentifier(
+				allocName(state, '__octaneUniversalPreparedItem'),
+				node,
+			);
+			const prepareBody = b.block([
+				inheritGeneratedOrigin(
+					b[authored.left.kind](rewriteSourceAst(itemBinding, state), rawItemBinding),
+					authored,
+				),
+				...[...names].map((name, index) =>
+					inheritGeneratedOrigin(
+						b.stmt(
+							b.assignment(
+								'=',
+								b.member(preparedItemBinding, b.literal(index), true),
+								generatedIdentifier(name, itemBinding),
+							),
+						),
+						itemBinding,
+					),
+				),
+				inheritGeneratedOrigin(b.return(preparedItemBinding), authored),
+			]);
+			prepareItem = generatedArrow(
+				[rawItemBinding, indexBinding, preparedItemBinding],
+				prepareBody,
+				node,
+			);
+		} else {
+			// A synthesized positional key needs no destructured binding.
+			keyItemBinding = generatedIdentifier(allocName(state, '__octaneUniversalRawItem'), node);
+		}
+	}
 	assertNoResidualTemplate(node.right, state, '@for source');
-	assertNoResidualTemplate(node.key, state, '@for key');
-	const host = !state.hmr ? ownerFreeForHost(node) : null;
+	if (node.key) assertNoResidualTemplate(node.key, state, '@for key');
+	// Rows of a signals module can carry handles, which bind their host; compact
+	// leaf lists keep raw values only.
+	const host = !state.hmr && !state.signalModule ? ownerFreeForHost(node) : null;
 	const component = host === null ? ownerFreeForThreeHostComponent(node, state) : null;
 	const templateComponent =
 		host === null && component === null && !state.hmr
@@ -5138,14 +6023,26 @@ function compileForAst(node, context, state) {
 			? null
 			: stableComponentRowsForComponent(templateComponent, state, itemBinding, indexBinding);
 	const compactHost =
-		host === null ? null : compileOwnerFreeForHostAst(host, state, itemBinding, indexBinding);
+		host === null ? null : compileOwnerFreeForHostAst(host, state, renderItemBinding, indexBinding);
 	const compactComponent =
 		component === null
 			? null
-			: compileOwnerFreeThreeHostComponentAst(component, state, itemBinding, indexBinding);
+			: compileOwnerFreeThreeHostComponentAst(component, state, renderItemBinding, indexBinding);
+	let templateRowFacts = null;
 	const args = [
 		rewriteSourceAst(node.right, state),
-		generatedArrow([itemBinding, indexBinding], rewriteSourceAst(node.key, state), node.key),
+		// The universal runtime reconciles ranges by key only — there is no
+		// unkeyed path — so a missing `key` clause synthesizes a positional key.
+		// Item state (hooks, component owners, uncontrolled leaf state) then
+		// follows the slot rather than the item across reorders; `key item.id`
+		// remains the way to keep state attached to a moving item.
+		node.key
+			? generatedArrow([keyItemBinding, indexBinding], rewriteSourceAst(node.key, state), node.key)
+			: generatedArrow(
+					[keyItemBinding, indexBinding],
+					generatedIdentifier(indexBinding.name, node),
+					node,
+				),
 		compactHost?.render ??
 			compactComponent?.render ??
 			(templateComponent === null
@@ -5153,13 +6050,13 @@ function compileForAst(node, context, state) {
 				: compileTemplateProgramForComponentAst(
 						templateComponent,
 						state,
-						itemBinding,
+						renderItemBinding,
 						indexBinding,
 					)) ??
 			compileBlockValueAst(
 				node.body?.body ?? [],
 				state,
-				[itemBinding, indexBinding],
+				[renderItemBinding, indexBinding],
 				node.body ?? node,
 			),
 	];
@@ -5192,39 +6089,64 @@ function compileForAst(node, context, state) {
 			inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent),
 			b.literal(true),
 		);
-		if (keyedSelection !== null) {
-			args.push(
-				inheritGeneratedOrigin(
-					b.array([
-						dynamicExpressionAst(keyedSelection.selected, state),
-						b.array(
-							keyedSelection.deps.map((dependency) => dynamicExpressionAst(dependency, state)),
+		// Compiler-proven row facts for the Lynx template-component path. They
+		// sit after upstream's prepare/memo arguments (positions 10-12), so
+		// they are appended once those are placed below.
+		templateRowFacts = [
+			keyedSelection === null
+				? inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent)
+				: inheritGeneratedOrigin(
+						b.array([
+							dynamicExpressionAst(keyedSelection.selected, state),
+							b.array(
+								keyedSelection.deps.map((dependency) => dynamicExpressionAst(dependency, state)),
+							),
+							b.literal(keyedSelection.itemProp),
+							b.literal(keyedSelection.indexIndependent),
+							b.literal(keyedSelection.keyProp),
+						]),
+						templateComponent,
+					),
+			...(componentRows === null
+				? []
+				: [
+						inheritGeneratedOrigin(
+							b.array(componentRows.map((dependency) => dynamicExpressionAst(dependency, state))),
+							templateComponent,
 						),
-						b.literal(keyedSelection.itemProp),
-						b.literal(keyedSelection.indexIndependent),
-						b.literal(keyedSelection.keyProp),
 					]),
-					templateComponent,
-				),
-			);
-		}
-		if (componentRows !== null) {
-			if (keyedSelection === null) {
-				args.push(inheritGeneratedOrigin(b.unary('void', b.literal(0)), templateComponent));
-			}
-			args.push(
-				inheritGeneratedOrigin(
-					b.array(componentRows.map((dependency) => dynamicExpressionAst(dependency, state))),
-					templateComponent,
-				),
-			);
-		}
+		];
+		if (keyedSelection === null && componentRows === null) templateRowFacts = null;
 	} else if (!state.hmr && templateProgramForHost(node, state)) {
 		args.push(b.literal(null, 'null'), b.literal(false), b.literal(false), b.literal(true));
 	} else if (node.empty) {
 		args.push(compileBlockValueAst(node.empty?.body ?? [], state, [], node.empty));
 	}
-	const range = generatedCall(state.helpers.for, args, node);
+	// A prepared (destructured, keyed) row is a fresh array each render, so its
+	// identity can never match.
+	const memo = args.length === 3 && prepareItem === null ? forItemMemo(authored, state) : null;
+	if (prepareItem !== null || memo !== null) {
+		while (args.length < 10) {
+			args.push(inheritGeneratedOrigin(b.unary('void', b.literal(0)), node));
+		}
+		args.push(prepareItem ?? inheritGeneratedOrigin(b.unary('void', b.literal(0)), node));
+	}
+	if (memo !== null) {
+		args.push(
+			inheritGeneratedOrigin(
+				b.array(memo.deps.map((name) => generatedIdentifier(name, node))),
+				node,
+			),
+			b.literal(memo.index),
+		);
+	}
+	if (templateRowFacts !== null) {
+		while (args.length < 13) {
+			args.push(inheritGeneratedOrigin(b.unary('void', b.literal(0)), node));
+		}
+		args.push(...templateRowFacts);
+	}
+	const range = generatedCall(referenceHelper(state, 'for'), args, node);
 	// Recreating this descriptor does not enumerate the iterable or execute a
 	// row body. The Block runtime may therefore project a state-only update into
 	// this range without re-entering the owning component; all structural work
@@ -5243,14 +6165,20 @@ function compileIfAst(node, context, state) {
 	);
 	let alternate = null;
 	if (node.alternate) {
+		// An `@else if` arm arrives as an IfStatement alternate rather than a
+		// JSXIfExpression. Both share test/consequent/alternate and must recurse
+		// through compileIfValueAst so the chained universalIf call becomes the
+		// else thunk's return value — routing an IfStatement through
+		// compileBlockValueAst instead would emit its branch values as setup
+		// statements and return an empty range.
 		alternate =
-			node.alternate.type === 'JSXIfExpression'
+			node.alternate.type === 'JSXIfExpression' || node.alternate.type === 'IfStatement'
 				? generatedArrow([], compileIfValueAst(node.alternate, state), node.alternate)
 				: compileBlockValueAst(node.alternate?.body ?? [node.alternate], state, [], node.alternate);
 	}
 	const args = [rewriteSourceAst(node.test, state), consequent];
 	if (alternate !== null) args.push(alternate);
-	const branch = generatedCall(state.helpers.if, args, node);
+	const branch = generatedCall(referenceHelper(state, 'if'), args, node);
 	// Descriptor construction evaluates only the condition. Branch bodies stay
 	// behind thunks and continue through the ordinary structural range renderer,
 	// so a state-only pure condition can be replayed without entering its owner.
@@ -5283,7 +6211,7 @@ function compileSwitchAst(node, context, state) {
 		inheritGeneratedOrigin(b.array(cases), node),
 	];
 	if (fallback !== null) args.push(fallback);
-	const branch = generatedCall(state.helpers.switch, args, node);
+	const branch = generatedCall(referenceHelper(state, 'switch'), args, node);
 	// The discriminant and case values are the only eager user expressions in a
 	// switch descriptor. Keep opaque calls/getters on the owner-render path.
 	if (
@@ -5308,7 +6236,10 @@ function compileTryAst(node, context, state) {
 				node.handler,
 			)
 		: inheritGeneratedOrigin(b.literal(null, 'null'), node);
-	return addDynamicAst(context, generatedCall(state.helpers.try, [body, pending, caught], node));
+	return addDynamicAst(
+		context,
+		generatedCall(referenceHelper(state, 'try'), [body, pending, caught], node),
+	);
 }
 
 function compileChildAst(node, context, state) {
@@ -5316,8 +6247,10 @@ function compileChildAst(node, context, state) {
 	if (node.type === 'JSXText') {
 		const value = normalizeJsxText(node.value);
 		if (value === '' || state.renderer.text === 'ignore') return [];
+		if (isBlankJsxText(value) && !keepsBlankJsxText(state)) return [];
 		if (state.renderer.text !== 'host') {
 			throw universalError(
+				'OCTANE_RENDERER_VALIDATION',
 				state.filename,
 				node,
 				`renderer ${JSON.stringify(state.renderer.id)} rejects authored text children.`,
@@ -5327,6 +6260,14 @@ function compileChildAst(node, context, state) {
 	}
 	if (node.type === 'JSXExpressionContainer') {
 		if (!node.expression || node.expression.type === 'JSXEmptyExpression') return [];
+		// `{() => @{ … }}` is the explicit scoped child — it lowers to the same
+		// scoped block as bare `@{ … }`, keeping the arrow's parameters.
+		if (
+			node.expression.type === 'ArrowFunctionExpression' &&
+			node.expression.body?.type === 'JSXCodeBlock'
+		) {
+			return compileCodeBlockAst(node.expression.body, node.expression.params, context, state);
+		}
 		// A string-literal child is authored text with braces around it: fold it
 		// into the plan like JSXText, so the constant stops riding every render's
 		// slot array. Renderers without host text keep the renderable-hole slot.
@@ -5351,7 +6292,7 @@ function compileChildAst(node, context, state) {
 				addDynamicAst(
 					context,
 					generatedCall(
-						state.helpers.if,
+						referenceHelper(state, 'if'),
 						[
 							dynamicExpressionAst(componentHole.node.test, state),
 							generatedArrow(
@@ -5387,23 +6328,64 @@ function compileChildAst(node, context, state) {
 	if (node.type === 'JSXIfExpression') return [compileIfAst(node, context, state)];
 	if (node.type === 'JSXSwitchExpression') return [compileSwitchAst(node, context, state)];
 	if (node.type === 'JSXTryExpression') return [compileTryAst(node, context, state)];
+	if (node.type === 'JSXCodeBlock') return compileCodeBlockAst(node, [], context, state);
 	if (node.type === 'JSXStyleElement') {
-		throw universalError(
-			state.filename,
-			node,
-			'scoped <style> requires a renderer style/assets capability.',
-		);
+		throw universalStyleError(node, state);
 	}
 	if (node.type === 'JSXActivityExpression') {
-		throw universalError(state.filename, node, 'unsupported Activity expression shape.');
+		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
+			state.filename,
+			node,
+			'unsupported Activity expression shape.',
+		);
 	}
-	throw universalError(state.filename, node, `unsupported template node ${node.type}.`);
+	throw universalError(
+		'OCTANE_UNIVERSAL_UNSUPPORTED',
+		state.filename,
+		node,
+		`unsupported template node ${node.type}.`,
+	);
 }
 
 function compileChildrenAst(children, context, state) {
 	const output = [];
 	for (const child of children) output.push(...compileChildAst(child, context, state));
 	return output;
+}
+
+// `@{ … }` at child position: an empty block contributes nothing, a
+// render-only block merges into the parent template, and a setup-bearing or
+// code-only block lowers to a scoped dynamic child whose thunk runs its
+// statements inside a persistent child owner — the universal counterpart of
+// the DOM childSlot lowering for JSXCodeBlock. The explicit `{() => @{ … }}`
+// spelling always keeps its scope: its parameters bind inside the thunk.
+function compileCodeBlockAst(block, params, context, state) {
+	const body = block.body ?? [];
+	const render = block.render ?? null;
+	if (body.length === 0 && params.length === 0) {
+		return render === null ? [] : compileChildAst(render, context, state);
+	}
+	return [
+		addDynamicAst(
+			context,
+			generatedCall(
+				referenceHelper(state, 'block'),
+				[
+					// A child block is a sub-template rather than a directive arm, so, as on
+					// the DOM, its setup is not an arm whose exits get lowered.
+					compileBlockValueAst(
+						[...body, ...(render === null ? [] : [render])],
+						state,
+						params,
+						block,
+						false,
+					),
+				],
+				block,
+			),
+		),
+	];
 }
 
 function extractEntryParallelUsesAst(expression, state) {
@@ -5461,17 +6443,37 @@ function extractEntryParallelUsesAst(expression, state) {
 	});
 }
 
+// A binding rendered as a component, a default export, or a capitalized named
+// export is a component whatever its body returns.
+function forcesComponent(name, exportKind, state) {
+	return (
+		state.componentNames.has(name) ||
+		exportKind === 'default' ||
+		(exportKind === 'named' && /^[A-Z]/.test(name ?? ''))
+	);
+}
+
 function emitComponentAst(shape, state) {
 	const { fn, exportKind } = shape;
-	const exportedComponentName = shape.name ?? fn.id?.name;
-	const force =
-		state.componentNames.has(exportedComponentName) ||
-		exportKind === 'default' ||
-		(exportKind === 'named' && /^[A-Z]/.test(exportedComponentName ?? ''));
-	const render = componentRender(fn, state, force);
+	const render = componentRender(
+		fn,
+		state,
+		forcesComponent(shape.name ?? fn.id?.name, exportKind, state),
+	);
 	if (render === null) return null;
 	let name = shape.name ?? fn.id?.name;
 	if (!name) name = allocName(state, '__octaneUniversalDefault');
+	// The component's module binding. When the module claims a named default
+	// function expression's name, the binding takes a fresh one. The function
+	// keeps its own name, which its body's self-references and the component
+	// metadata resolve through.
+	const binding =
+		exportKind === 'default' &&
+		fn.type === 'FunctionExpression' &&
+		fn.id != null &&
+		moduleClaimsName(state.ast, name, fn)
+			? allocName(state, name)
+			: name;
 	const loc = fn.loc?.start;
 	const hooks = collectAuthoredHookSites(fn, state);
 	state.components.push({
@@ -5515,7 +6517,7 @@ function emitComponentAst(shape, state) {
 		fn,
 	);
 	let wrapped = generatedCall(
-		state.helpers.component,
+		referenceHelper(state, 'component'),
 		[
 			b.literal(state.renderer.id),
 			componentFunction,
@@ -5531,8 +6533,12 @@ function emitComponentAst(shape, state) {
 		);
 	}
 	if (state.hmr && exportKind !== null) {
-		wrapped = generatedCall(state.helpers.hmr, [b.literal(state.renderer.id), wrapped], fn);
-		state.hmrComponents.push({ name, exportKind, origin: fn });
+		wrapped = generatedCall(
+			referenceHelper(state, 'hmr'),
+			[b.literal(state.renderer.id), wrapped],
+			fn,
+		);
+		state.hmrComponents.push({ name: binding, exportKind, origin: fn });
 	}
 	if (state.profile) {
 		const metadata = {
@@ -5546,7 +6552,7 @@ function emitComponentAst(shape, state) {
 		wrapped = generatedCall(state.helpers.profile, [wrapped, jsonValueToAst(metadata, fn)], fn);
 	}
 	const declaration = generatedConst(
-		name,
+		binding,
 		wrapped,
 		fn,
 		state.hmr && exportKind !== null ? 'let' : 'const',
@@ -5559,8 +6565,8 @@ function emitComponentAst(shape, state) {
 			declaration,
 			inheritGeneratedOrigin(
 				state.hmr
-					? b.export(null, [b.export_specifier(name, 'default')])
-					: b.export_default(generatedIdentifier(name, fn)),
+					? b.export(null, [b.export_specifier(binding, 'default')])
+					: b.export_default(generatedIdentifier(binding, fn)),
 				fn,
 			),
 		];
@@ -5577,6 +6583,7 @@ export const UNIVERSAL_COMPILER_RUNTIME_IMPORTS = new Set([
 	'useBatch',
 	'warmChild',
 	'warmMemo',
+	'markWarm',
 	'withSlot',
 ]);
 
@@ -5608,69 +6615,75 @@ function hasLynxCompilerProgramRefs(state) {
 	});
 }
 
+// Every helper the universal compiler can import from `renderer.module`, as
+// [export name, `state.helpers` key]. A module imports a helper only once its
+// output references it: standalone renderer runtimes such as the Lynx main
+// thread export just the helpers their renderer can emit, and bundlers reject
+// an import of a missing export even when nothing calls it.
+export const UNIVERSAL_RENDERER_HELPER_IMPORTS = Object.freeze([
+	['registerUniversalStyles', 'styles'],
+	['normalizeClass', 'normalizeClass'],
+	['universalScopedClass', 'scopedClass'],
+	['defineUniversalComponent', 'component'],
+	['universalPlan', 'plan'],
+	['universalValue', 'value'],
+	['universalComponent', 'nestedComponent'],
+	['universalHostComponentLeafPlan', 'hostComponentLeafPlan'],
+	['registerThreeIntrinsic', 'threeRegisterIntrinsic'],
+	['universalProps', 'props'],
+	['universalIf', 'if'],
+	['universalSwitch', 'switch'],
+	['universalFor', 'for'],
+	['universalTry', 'try'],
+	['universalChildren', 'children'],
+	['universalContext', 'context'],
+	['universalActivity', 'activity'],
+	['universalBlock', 'block'],
+	['firstScreenEvent', 'firstScreenEvent'],
+	['hmrUniversalComponent', 'hmr'],
+	['UNIVERSAL_HMR', 'hmrSymbol'],
+	['enableUniversalNativeReads', 'nativeReads'],
+]);
+
+// Helpers only a compiler-program-ir renderer (Lynx) exports. Kept out of
+// UNIVERSAL_RENDERER_HELPER_IMPORTS because their import names alias the
+// universal plan helpers when the renderer's own program helpers take those keys.
+const LYNX_RENDERER_HELPER_IMPORTS = Object.freeze([
+	['universalPlan', 'fallbackPlan'],
+	['universalValue', 'fallbackValue'],
+	['enableLynxCompilerProgramRefs', 'compilerProgramRefs'],
+]);
+const LYNX_COMPILER_PROGRAM_HELPER_NAMES = Object.freeze({
+	plan: 'lynxProgram',
+	value: 'lynxProgramValue',
+});
+
+// Call only after every statement of the output has been built.
 function universalHelperImportAsts(state, extraPairs = [], origin = null) {
+	// lynxCompilerProgramRefFeatureAsts emits its call after these imports.
+	if (hasLynxCompilerProgramRefs(state)) state.usedHelpers.add('compilerProgramRefs');
 	const threadPairs = threadHelperImportPairs(state);
 	const threadModule = state.renderer.threadFunctionsModule ?? state.renderer.module;
 	const compilerPrograms = rendererHasCapability(state, 'compiler-program-ir');
-	const hasCompilerPrograms =
-		compilerPrograms &&
-		state.plans.some((plan) => lynxBlockCompilerProgramEligible(state, plan.root));
-	const hasCompilerProgramRefs = hasLynxCompilerProgramRefs(state);
-	const hasFallbackPlans =
-		compilerPrograms &&
-		state.plans.some((plan) => !lynxBlockCompilerProgramEligible(state, plan.root));
-	const pairs = [
-		['defineUniversalComponent', state.helpers.component],
-		...(compilerPrograms
-			? [
-					...(hasCompilerPrograms
-						? [
-								['lynxProgram', state.helpers.plan],
-								['lynxProgramValue', state.helpers.value],
-							]
-						: []),
-					...(hasFallbackPlans
-						? [
-								['universalPlan', state.helpers.fallbackPlan],
-								['universalValue', state.helpers.fallbackValue],
-							]
-						: []),
-				]
-			: [
-					['universalPlan', state.helpers.plan],
-					['universalValue', state.helpers.value],
-				]),
-		...(hasCompilerProgramRefs
-			? [['enableLynxCompilerProgramRefs', state.helpers.compilerProgramRefs]]
-			: []),
-		['universalComponent', state.helpers.nestedComponent],
-		...(state.helpers.hostComponentLeafPlan === undefined
+	const pairs = [];
+	for (const [imported, key] of UNIVERSAL_RENDERER_HELPER_IMPORTS) {
+		if (!state.usedHelpers.has(key)) continue;
+		// A compiler-program-ir renderer (Lynx) names its primary plan helpers
+		// after its own program ABI; the universal ones remain the fallback.
+		pairs.push([
+			compilerPrograms ? (LYNX_COMPILER_PROGRAM_HELPER_NAMES[key] ?? imported) : imported,
+			state.helpers[key],
+		]);
+	}
+	for (const [imported, key] of LYNX_RENDERER_HELPER_IMPORTS) {
+		if (state.usedHelpers.has(key)) pairs.push([imported, state.helpers[key]]);
+	}
+	pairs.push(...extraPairs);
+	if (threadModule === state.renderer.module) pairs.push(...threadPairs);
+	const imports =
+		pairs.length === 0
 			? []
-			: [['universalHostComponentLeafPlan', state.helpers.hostComponentLeafPlan]]),
-		...(state.helpers.threeRegisterIntrinsic === undefined
-			? []
-			: [['registerThreeIntrinsic', state.helpers.threeRegisterIntrinsic]]),
-		['universalProps', state.helpers.props],
-		['universalIf', state.helpers.if],
-		['universalSwitch', state.helpers.switch],
-		['universalFor', state.helpers.for],
-		['universalTry', state.helpers.try],
-		['universalChildren', state.helpers.children],
-		['universalContext', state.helpers.context],
-		['universalActivity', state.helpers.activity],
-		...(state.helpers.firstScreenEvent === undefined
-			? []
-			: [['firstScreenEvent', state.helpers.firstScreenEvent]]),
-		...(state.hmr
-			? [
-					['hmrUniversalComponent', state.helpers.hmr],
-					['UNIVERSAL_HMR', state.helpers.hmrSymbol],
-				]
-			: []),
-		...extraPairs,
-		...(threadModule === state.renderer.module ? threadPairs : []),
-	];
-	const imports = [inheritGeneratedOrigin(b.imports(pairs, state.renderer.module), origin)];
+			: [inheritGeneratedOrigin(b.imports(pairs, state.renderer.module), origin)];
 	if (threadPairs.length !== 0 && threadModule !== state.renderer.module) {
 		imports.push(inheritGeneratedOrigin(b.imports(threadPairs, threadModule), origin));
 	}
@@ -5681,7 +6694,7 @@ function lynxCompilerProgramRefFeatureAsts(state, origin = null) {
 	if (!hasLynxCompilerProgramRefs(state)) return [];
 	return [
 		inheritGeneratedOrigin(
-			b.stmt(generatedCall(state.helpers.compilerProgramRefs, [], origin)),
+			b.stmt(generatedCall(referenceHelper(state, 'compilerProgramRefs'), [], origin)),
 			origin,
 		),
 	];
@@ -5703,7 +6716,7 @@ function threeHostIntrinsicStatementsAst(state, origin = null) {
 		inheritGeneratedOrigin(
 			b.stmt(
 				generatedCall(
-					state.helpers.threeRegisterIntrinsic,
+					referenceHelper(state, 'threeRegisterIntrinsic'),
 					[
 						b.literal(constructor, JSON.stringify(constructor)),
 						generatedIdentifier(entry.local, entry.origin),
@@ -6171,6 +7184,7 @@ function assertLynxBlockCompilerProgramState(state, origin = null) {
 		state.universalRuntime.thread !== 'background'
 	) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			origin,
 			'the compiler-program-ir capability is only valid for a Lynx background runtime.',
@@ -6178,6 +7192,7 @@ function assertLynxBlockCompilerProgramState(state, origin = null) {
 	}
 	if (state.mainThreadProgramBackend === undefined || state.programModuleId === undefined) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			origin,
 			'a Block background program requires a paired main-thread backend and module address.',
@@ -6197,8 +7212,8 @@ function lynxBlockCompilerProgramEligible(state, root, origin = null) {
 function universalValueHelperForPlan(state, root) {
 	return rendererHasCapability(state, 'compiler-program-ir') &&
 		!lynxBlockCompilerProgramEligible(state, root)
-		? state.helpers.fallbackValue
-		: state.helpers.value;
+		? referenceHelper(state, 'fallbackValue')
+		: referenceHelper(state, 'value');
 }
 
 function universalProgramAddressAst(state, plan, index, origin) {
@@ -6489,6 +7504,7 @@ function lynxBackgroundProgramObjectAst(state, plan, index, origin) {
 	const derived = deriveLynxProgramIROnce(state, plan.root);
 	if (!addressableMainThreadProgram(derived)) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			origin,
 			'a Block background program requires addressable shared Lynx IR; this plan needs the Universal core.',
@@ -6497,6 +7513,7 @@ function lynxBackgroundProgramObjectAst(state, plan, index, origin) {
 	const address = universalProgramAddressAst(state, plan, index, origin);
 	if (address === null) {
 		throw universalError(
+			'OCTANE_UNIVERSAL_UNSUPPORTED',
 			state.filename,
 			origin,
 			'a Block background program could not allocate its paired program address.',
@@ -6526,7 +7543,7 @@ function universalPlanDeclarationsAst(state, origin = null) {
 			return generatedConst(
 				plan.name,
 				generatedCall(
-					state.helpers.plan,
+					referenceHelper(state, 'plan'),
 					[
 						b.literal(state.renderer.id),
 						lynxBackgroundProgramObjectAst(state, plan, index, planOrigin),
@@ -6549,7 +7566,7 @@ function universalPlanDeclarationsAst(state, origin = null) {
 		return generatedConst(
 			plan.name,
 			generatedCall(
-				compilerPrograms ? state.helpers.fallbackPlan : state.helpers.plan,
+				compilerPrograms ? referenceHelper(state, 'fallbackPlan') : referenceHelper(state, 'plan'),
 				addressAst === null
 					? [b.literal(state.renderer.id), rootAst]
 					: [b.literal(state.renderer.id), rootAst, addressAst],
@@ -6587,7 +7604,7 @@ function hmrComponentStore(root, origin) {
 }
 
 function hmrDisposalStatements(state, origin) {
-	return (state.threadFunctionDisposals ?? []).map((site) =>
+	const statements = (state.threadFunctionDisposals ?? []).map((site) =>
 		inheritGeneratedOrigin(
 			b.stmt(
 				generatedCall(
@@ -6599,6 +7616,10 @@ function hmrDisposalStatements(state, origin) {
 			origin,
 		),
 	);
+	if (state.styleDisposal) {
+		statements.unshift(inheritGeneratedOrigin(b.stmt(b.call(state.styleDisposal)), origin));
+	}
+	return statements;
 }
 
 function hmrHandoffStatements(state, hot, origin) {
@@ -6629,7 +7650,7 @@ function hmrHandoffStatements(state, hot, origin) {
 		);
 		const update = b.stmt(
 			b.call(
-				b.member(b.member(existing, b.id(state.helpers.hmrSymbol), true), 'update'),
+				b.member(b.member(existing, b.id(referenceHelper(state, 'hmrSymbol')), true), 'update'),
 				b.id(component.name),
 			),
 		);
@@ -6668,8 +7689,10 @@ function buildUniversalHmrBlocksAst(state, origin) {
 	}
 	// Rspack only lowers the webpackHot root reliably. Vite's self-accept call
 	// must stay a direct import.meta.hot.accept(...) for its static analysis.
+	// The module owner and each renderer region allocate from separate name sets,
+	// so the names a region declares here carry its reserved prefix.
 	const webpack = state.hmrDialect === 'webpack';
-	const hotName = webpack ? allocName(state, '__octaneWebpackHot') : null;
+	const hotName = webpack ? allocName(state, `${state.planPrefix ?? '__octane'}WebpackHot`) : null;
 	const hot =
 		hotName === null ? importMetaMember('hot', origin) : generatedIdentifier(hotName, origin);
 	const prelude =
@@ -6682,7 +7705,7 @@ function buildUniversalHmrBlocksAst(state, origin) {
 	const save = b.stmt(b.assignment('=', store, hmrComponentObject(state, store, origin)));
 	const ready =
 		webpack && state.hmrComponents.length > 0 && disposals.length > 0
-			? allocName(state, '__octaneUniversalHmrComponentsReady')
+			? allocName(state, `${state.planPrefix ?? '__octaneUniversal'}HmrComponentsReady`)
 			: null;
 	if (ready !== null) prelude.push(generatedConst(ready, b.literal(false), origin, 'let'));
 	if (disposals.length > 0) {
@@ -6692,14 +7715,44 @@ function buildUniversalHmrBlocksAst(state, origin) {
 			...(ready === null ? [] : [b.if(b.id(ready), b.block([save]))]),
 			...disposals,
 		];
+		const disposeWith = (body, method = 'dispose') =>
+			b.stmt(b.call(b.member(hot, method), b.arrow([data], body)));
+		// Vite runs only the last dispose handler a module registers, but the owner
+		// and each renderer region own thread functions or styles. Each unit queues its
+		// cleanup on the persistent data and registers the same draining handler,
+		// so whichever registers last cleans up every unit.
+		const queue = (root) => b.member(root, '__octaneThreadDisposals');
+		const dispose = generatedIdentifier('dispose', origin);
+		const drain = () =>
+			b.block([
+				b.for_of(
+					b.const(dispose, null),
+					b.call(b.member(queue(data), 'splice'), b.literal(0)),
+					b.stmt(b.call(dispose)),
+				),
+			]);
 		prelude.push(
 			inheritGeneratedOrigin(
-				b.if(
-					hot,
-					b.block([
-						b.stmt(b.call(b.member(hot, 'dispose'), b.arrow([data], b.block(disposalBody)))),
-					]),
-				),
+				webpack
+					? b.if(hot, b.block([disposeWith(b.block(disposalBody))]))
+					: b.if(
+							b.logical('&&', hot, b.member(hot, 'data')),
+							b.block([
+								b.stmt(
+									b.call(
+										b.member(
+											b.assignment('??=', queue(b.member(hot, 'data')), b.array([])),
+											'push',
+										),
+										b.arrow([], b.block(disposals)),
+									),
+								),
+								disposeWith(drain()),
+								...(state.styleDisposal
+									? [b.if(b.member(hot, 'prune'), disposeWith(drain(), 'prune'))]
+									: []),
+							]),
+						),
 				origin,
 			),
 		);
@@ -6728,36 +7781,8 @@ function buildUniversalHmrBlocksAst(state, origin) {
 				),
 			);
 		}
-		const acceptArgs = [];
-		if (!webpack) {
-			const moduleName = allocName(state, '__octaneUniversalHmrModule');
-			const changedExports = state.hmrComponents
-				.map((component) =>
-					b.binary(
-						'!==',
-						b.member(
-							b.id(moduleName),
-							component.exportKind === 'default' ? 'default' : component.name,
-						),
-						b.id(component.name),
-					),
-				)
-				.reduce((left, right) => b.logical('||', left, right));
-			// The handoff already refreshed compatible exports. Missing or changed
-			// boundaries must invalidate rather than leave the previous owner live.
-			acceptArgs.push(
-				b.arrow(
-					[b.id(moduleName)],
-					b.block([
-						b.if(
-							b.logical('&&', b.id(moduleName), changedExports),
-							b.stmt(b.call(b.member(hot, 'invalidate'))),
-						),
-					]),
-				),
-			);
-		}
-		handoff.push(b.stmt(b.call(b.member(hot, 'accept'), ...acceptArgs)));
+		// The DOM compile that prints every module accepts once for all of its
+		// renderers, comparing these components beside the module's other exports.
 		tail.push(inheritGeneratedOrigin(b.if(hot, b.block(handoff)), origin));
 	}
 	return { prelude, tail };
@@ -6800,8 +7825,8 @@ export function lowerUniversalRendererRegionAst(
 				);
 	const analysisEntryName = `${prefix}Source`;
 	const analysisEntry = generatedConst(analysisEntryName, regionExpression, origin);
-	const componentStatements = options.components ?? [];
-	const analysisAst = {
+	let componentStatements = options.components ?? [];
+	let analysisAst = {
 		type: 'Program',
 		sourceType: 'module',
 		body: [
@@ -6835,13 +7860,21 @@ export function lowerUniversalRendererRegionAst(
 		profileFilename: options.profileFilename,
 		helpers: {},
 		dirtyStructuralReplayExpressions: new WeakSet(),
-		componentNames: collectComponentNames(analysisAst),
+		usedHelpers: new Set(),
+		componentNames: null,
+		contextSourceFacts: null,
 		runtimeImports: new Map(),
 		planPrefix: prefix,
 		validationImportReferences: [],
 		mainThreadProgramBackend: options.mainThreadProgramBackend,
 		programModuleId: options.programModuleId,
 	};
+	validateRegionStyleCaptures(analysisAst, options.authoredAst, state);
+	analysisAst = scopeUniversalStyles(analysisAst, state);
+	state.componentNames = collectComponentNames(analysisAst);
+	state.contextSourceFacts = createContextSourceFacts(analysisAst);
+	componentStatements = analysisAst.body.slice(runtimeImportAst === null ? 0 : 1, -1);
+	regionExpression = analysisAst.body.at(-1).declarations[0].init;
 	state.explicitThreeHostIntrinsics = collectExplicitThreeHostIntrinsics(
 		options.authoredAst ?? analysisAst,
 		renderer,
@@ -6864,6 +7897,7 @@ export function lowerUniversalRendererRegionAst(
 	state.helpers.children = allocName(state, `${prefix}Children`);
 	state.helpers.context = allocName(state, `${prefix}Context`);
 	state.helpers.activity = allocName(state, `${prefix}Activity`);
+	state.helpers.block = allocName(state, `${prefix}Block`);
 	const generatedRuntimeAliases = Object.freeze(
 		Object.fromEntries(
 			[
@@ -6874,6 +7908,7 @@ export function lowerUniversalRendererRegionAst(
 				'useBatch',
 				'warmMemo',
 				'warmChild',
+				'markWarm',
 				'withSlot',
 				'hookSlots',
 			].map((imported) => [
@@ -7001,7 +8036,7 @@ export function lowerUniversalRendererRegionAst(
 	);
 	const hooks = collectAuthoredHookSites({ body: regionExpression }, state);
 	let componentValue = generatedCall(
-		state.helpers.component,
+		referenceHelper(state, 'component'),
 		[
 			b.literal(renderer.id),
 			componentFunction,
@@ -7018,7 +8053,7 @@ export function lowerUniversalRendererRegionAst(
 	});
 	if (state.hmr) {
 		componentValue = generatedCall(
-			state.helpers.hmr,
+			referenceHelper(state, 'hmr'),
 			[b.literal(renderer.id), componentValue],
 			origin,
 		);
@@ -7052,9 +8087,11 @@ export function lowerUniversalRendererRegionAst(
 		origin,
 	);
 	specializationBindings.add(componentName);
+	const styleStatements = universalStyleStatementsAst(state, origin);
 	const hmrBlocks = buildUniversalHmrBlocksAst(state, origin);
 	const profileImport = universalProfileImportAst(state, origin);
 	const threeHostIntrinsics = threeHostIntrinsicStatementsAst(state, origin);
+	const planDeclarations = universalPlanDeclarationsAst(state, origin);
 	const helperImportPairs = [
 		['rendererRegion', regionHelper],
 		...runtimeImports.map(({ imported, local }) => [imported, local]),
@@ -7089,8 +8126,11 @@ export function lowerUniversalRendererRegionAst(
 				try: state.helpers.try,
 				context: state.helpers.context,
 				activity: state.helpers.activity,
+				block: state.helpers.block,
 			}),
 			components: Object.freeze(state.components),
+			hmrComponents: Object.freeze(state.hmrComponents),
+			styles: state.styles ?? [],
 			bindings: Object.freeze([...specializationBindings]),
 			generatedRuntimeAliases,
 			renderer,
@@ -7103,9 +8143,10 @@ export function lowerUniversalRendererRegionAst(
 			...lynxCompilerProgramRefFeatureAsts(state, origin),
 			...threeHostIntrinsics.imports,
 			...(profileImport === null ? [] : [profileImport]),
+			...styleStatements,
 			...hmrBlocks.prelude,
 			...threeHostIntrinsics.registrations,
-			...universalPlanDeclarationsAst(state, origin),
+			...planDeclarations,
 			...(state.threadFunctionRegistrationsAst ?? []),
 			...emittedComponents,
 			componentDeclaration,
@@ -7141,7 +8182,7 @@ export function compileUniversal(
 		throw new TypeError('Octane universal compiler requires a resolved universal renderer.');
 	}
 	const universalRuntime = normalizeUniversalRuntime(options.universalRuntime);
-	const ast = parsedAst ?? parseModule(source, filename);
+	let ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const hmrDialect = options.hmr === true ? 'vite' : options.hmr || false;
 	const state = {
 		source,
@@ -7160,11 +8201,16 @@ export function compileUniversal(
 			options.dev !== true &&
 			hmrDialect === false &&
 			options.profile !== true,
+		dev: options.dev === true,
 		profileFilename: options.profileFilename,
 		helpers: {},
 		dirtyStructuralReplayExpressions: new WeakSet(),
-		componentNames: collectComponentNames(ast),
+		usedHelpers: new Set(),
+		componentNames: null,
+		contextSourceFacts: null,
 		runtimeImports: new Map(),
+		ast,
+		signalModule: importsSignalModule(ast),
 		// The `lynx` target keeps the universal front-end and descriptor ABI but
 		// lowers eligible host-only plans into straight-line create functions
 		// (docs/lynx-specialized-target-l0.md §3.2); ineligible plans fall back
@@ -7182,6 +8228,10 @@ export function compileUniversal(
 		// does not get a fast path whose safety is the cross-check (#246 §6.3).
 		programModuleId: options.programModuleId,
 	};
+	ast = scopeUniversalStyles(ast, state);
+	state.ast = ast;
+	state.componentNames = collectComponentNames(ast);
+	state.contextSourceFacts = createContextSourceFacts(ast);
 	state.explicitThreeHostIntrinsics = collectExplicitThreeHostIntrinsics(ast, renderer);
 	state.immutableLocalComponents = collectImmutableLocalComponents(ast);
 	state.ownerFreeThreeHostComponents = collectOwnerFreeThreeHostComponents(
@@ -7206,12 +8256,17 @@ export function compileUniversal(
 	state.helpers.children = allocName(state, '__octaneUniversalChildren');
 	state.helpers.context = allocName(state, '__octaneUniversalContext');
 	state.helpers.activity = allocName(state, '__octaneUniversalActivity');
+	state.helpers.block = allocName(state, '__octaneUniversalBlock');
 	if (state.hmr) {
 		state.helpers.hmr = allocName(state, '__octaneUniversalHmr');
 		state.helpers.hmrSymbol = allocName(state, '__octaneUniversalHmrSymbol');
 	}
 	if (state.profile) state.helpers.profile = allocName(state, '__octaneProfileComponent');
 	validateRuntimeImports(ast, state);
+	// Native reads follow the authored imports, before signal hooks are routed.
+	const authoredNativeReads = nativeReadOptions(ast, {}).nativeReads;
+	ast = routeUniversalSignalImports(ast, renderer);
+	state.ast = ast;
 	prepareThreadFunctionAstReplacements(ast, state);
 	if (renderer.validation !== undefined) {
 		if (options.__universalValidationAst && options.__universalValidationRanges) {
@@ -7232,20 +8287,23 @@ export function compileUniversal(
 	const emitted = [];
 	for (const node of ast.body ?? []) {
 		emitted.push(...(state.astNodePrefixes?.get(node) ?? []));
-		const shape = componentShape(node, state);
-		if (shape !== null) {
-			const component = emitComponentAst(shape, state);
+		for (const statement of splitDeclarators(node, state)) {
+			const shape = componentShape(statement, state);
+			const component = shape === null ? null : emitComponentAst(shape, state);
 			if (component !== null) {
 				emitted.push(...component);
 				continue;
 			}
+			// Module values and callbacks lower their JSX as renderable values;
+			// nothing may reach DOM codegen.
+			const rewritten = rewriteSourceAst(statement, state);
+			assertNoResidualTemplate(rewritten, state, 'a module declaration');
+			if (rewritten !== null) emitted.push(rewritten);
 		}
-		assertNoResidualTemplate(node, state, 'an unsupported module declaration');
-		const rewritten = rewriteSourceAst(node, state);
-		if (rewritten !== null) emitted.push(rewritten);
 	}
 
 	const moduleOrigin = ast.body?.[0] ?? ast;
+	const styleStatements = universalStyleStatementsAst(state, moduleOrigin);
 	const hmrBlocks = buildUniversalHmrBlocksAst(state, moduleOrigin);
 	const metadata = {
 		componentHelper: state.helpers.component,
@@ -7259,21 +8317,44 @@ export function compileUniversal(
 			try: state.helpers.try,
 			context: state.helpers.context,
 			activity: state.helpers.activity,
+			block: state.helpers.block,
 		},
 		components: state.components,
+		hmrComponents: state.hmrComponents,
+		styles: state.styles ?? [],
 	};
 	const profileImport = universalProfileImportAst(state, moduleOrigin);
 	const threeHostIntrinsics = threeHostIntrinsicStatementsAst(state, moduleOrigin);
+	const planDeclarations = universalPlanDeclarationsAst(state, moduleOrigin);
+	// A runtime signals import opts the module into native reads, as on the DOM
+	// target: the root then collects the signals each component render reads.
+	const nativeReads = authoredNativeReads
+		? [
+				inheritGeneratedOrigin(
+					b.stmt(
+						generatedCall(
+							((state.helpers.nativeReads = allocName(state, '__octaneEnableNativeReads')),
+							referenceHelper(state, 'nativeReads')),
+							[b.literal(1)],
+							moduleOrigin,
+						),
+					),
+					moduleOrigin,
+				),
+			]
+		: [];
 	const program = {
 		...ast,
 		body: [
 			...universalHelperImportAsts(state, [], moduleOrigin),
 			...lynxCompilerProgramRefFeatureAsts(state, moduleOrigin),
+			...nativeReads,
 			...threeHostIntrinsics.imports,
 			...(profileImport === null ? [] : [profileImport]),
+			...styleStatements,
 			...hmrBlocks.prelude,
 			...threeHostIntrinsics.registrations,
-			...universalPlanDeclarationsAst(state, moduleOrigin),
+			...planDeclarations,
 			...(state.threadFunctionRegistrationsAst ?? []),
 			...emitted,
 			...hmrBlocks.tail,

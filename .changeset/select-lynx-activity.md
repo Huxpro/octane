@@ -1,7 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Select compiler-proved Lynx `Activity` regions for the Block application product.

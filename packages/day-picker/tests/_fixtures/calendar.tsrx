@@ -1,4 +1,3 @@
-// @ts-nocheck -- fixtures intentionally exercise React-compatible DOM prop boundaries.
 import { useState } from 'octane';
 import {
 	DayPicker,
@@ -9,22 +8,19 @@ import {
 } from '../../src/index.ts';
 
 /** DayPicker reports local-midnight Dates; UTC rendering shifts the day east of UTC. */
-const localIsoDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
-	2,
-	'0',
-)}-${String(date.getDate()).padStart(2, '0')}`;
+const localIsoDate = (date: Date) =>
+	`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
+		2,
+		'0',
+	)}-${String(date.getDate()).padStart(2, '0')}`;
 
-const localIsoMonth = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
-	2,
-	'0',
-)}`;
+const localIsoMonth = (date: Date) =>
+	`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 
 export function CalendarFixture() @{
 	const [selected, setSelected] = useState<Date | undefined>();
 	<main>
-		<output id="selection">
-			{selected ? localIsoDate(selected) : 'none'}
-		</output>
+		<output id="selection">{selected ? localIsoDate(selected) : 'none'}</output>
 		<DayPicker
 			mode="single"
 			month={new Date(2026, 7, 1)}
@@ -34,12 +30,43 @@ export function CalendarFixture() @{
 	</main>
 }
 
+export const nativeDayEvents: {
+	click: MouseEvent | null;
+	selection: MouseEvent | KeyboardEvent | null;
+	keyDown: KeyboardEvent | null;
+} = { click: null, selection: null, keyDown: null };
+
+export function NativeEventFixture() @{
+	<DayPicker
+		mode="single"
+		month={new Date(2026, 7, 1)}
+		onSelect={(_selected, _day, _modifiers, event) => {
+			nativeDayEvents.selection = event;
+		}}
+		onDayClick={(_day, _modifiers, event) => {
+			nativeDayEvents.click = event;
+		}}
+		onDayKeyDown={(_day, _modifiers, event) => {
+			nativeDayEvents.keyDown = event;
+		}}
+	/>
+}
+
 export function ServerCalendarFixture() @{
 	<DayPicker month={new Date(2026, 7, 1)} />
 }
 
 export function NavigationFixture() @{
 	<DayPicker defaultMonth={new Date(2026, 7, 1)} />
+}
+
+export function DropdownNavigationFixture() @{
+	<DayPicker
+		captionLayout="dropdown-months"
+		defaultMonth={new Date(2026, 7, 1)}
+		startMonth={new Date(2026, 0, 1)}
+		endMonth={new Date(2026, 11, 1)}
+	/>
 }
 
 export function ControlledNavigationFixture() @{
@@ -92,7 +119,7 @@ export function MultipleFixture() @{
 			mode="multiple"
 			month={new Date(2026, 7, 1)}
 			selected={selected}
-			onSelect={setSelected}
+			onSelect={(next) => setSelected(next ?? [])}
 		/>
 	</main>
 }
@@ -114,7 +141,9 @@ export function RangeFixture() @{
 
 function CustomDayButton(props: DayButtonProps) @{
 	const { day, modifiers: _modifiers, children: _children, ...buttonProps } = props;
-	<button {...buttonProps} data-custom-day="true">{day.date.getDate()}</button>
+	<button {...buttonProps} data-custom-day="true">
+		{day.date.getDate()}
+	</button>
 }
 
 export function ConstraintsFixture() @{

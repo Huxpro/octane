@@ -1,15 +1,18 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-	KNOWN_BINDINGS,
-	KNOWN_NATIVE_BINDINGS,
-	KNOWN_VANILLA_CORES,
-	REACT_API_MAP,
-} from '../../packages/octane-mcp-server/src/bridge.js';
+	hasModifier,
+	hasParseErrors,
+	is,
+	parseSourceFile,
+	ScriptKind,
+	SyntaxKind,
+} from '../octane-tsc/native-syntax.mjs';
+import { confinedRepositoryPath, readRepositoryJson } from '../repository-files.mjs';
 import { getWorkspacePackages, REPO_ROOT } from '../workspace-packages.mjs';
 import { parseInput } from './input-lib.mjs';
-import { hasObservablePackageTests } from './package-tests-lib.mjs';
-import { fingerprint } from './preflight-lib.mjs';
+import { discoverPackageTests } from './package-tests-lib.mjs';
+import { fingerprint } from './report-lib.mjs';
 import { rangesOverlap, satisfiesRange } from './version-lib.mjs';
 
 export { satisfiesRange } from './version-lib.mjs';
@@ -29,7 +32,7 @@ function sortedRecord(record) {
 	);
 }
 
-function manifestExports(manifest) {
+export function manifestExports(manifest) {
 	if (!manifest.exports) return manifest.main || manifest.module ? ['.'] : [];
 	if (typeof manifest.exports === 'string') return ['.'];
 	const keys = Object.keys(manifest.exports);
@@ -56,6 +59,7 @@ export function buildCapabilityInventory({
 					exports: [...(binding.exports ?? [])].sort(),
 					tested: binding.tested === true,
 					status: binding.status,
+					...(binding.metadataErrors ? { metadataErrors: binding.metadataErrors } : {}),
 				},
 			])
 			.sort(([left], [right]) => left.localeCompare(right)),
@@ -83,20 +87,126 @@ export function buildCapabilityInventory({
 	return { ...inventory, fingerprint: fingerprint(inventory) };
 }
 
-function hashFile(filePath) {
-	return fingerprint(readFileSync(filePath, 'utf8'));
+function hashFile(repoRoot, relativePath) {
+	return fingerprint(readFileSync(confinedRepositoryPath(repoRoot, relativePath), 'utf8'));
+}
+
+function hasConfinedPackageTests(repoRoot, binding) {
+	confinedRepositoryPath(repoRoot, `packages/${binding.dir}`, 'directory');
+	const tests = discoverPackageTests(binding.directory);
+	for (const file of tests) {
+		confinedRepositoryPath(repoRoot, path.relative(path.resolve(repoRoot), file));
+	}
+	return tests.length > 0;
+}
+
+// Registrations belong to the inspected checkout. Parse their literal data;
+// importing the bridge would execute that checkout's code in the audit process.
+function readBridgeRegistrations(repoRoot) {
+	const filePath = confinedRepositoryPath(repoRoot, 'packages/octane-mcp-server/src/bridge.js');
+	const source = parseSourceFile(filePath, readFileSync(filePath, 'utf8'), ScriptKind.JS);
+	if (hasParseErrors(source)) throw new Error(`Cannot parse registrations in ${filePath}`);
+	const declarations = new Map();
+	for (const statement of source.statements) {
+		if (!is.isVariableStatement(statement) || !hasModifier(statement, SyntaxKind.ExportKeyword))
+			continue;
+		for (const declaration of statement.declarationList.declarations) {
+			if (is.isIdentifier(declaration.name)) {
+				declarations.set(declaration.name.text, declaration.initializer);
+			}
+		}
+	}
+	function literal(node, name) {
+		if (node && is.isStringLiteral(node)) return node.text;
+		if (node?.kind === SyntaxKind.NullKeyword) return null;
+		if (node && is.isArrayLiteralExpression(node)) {
+			return node.elements.map((element) => literal(element, name));
+		}
+		if (node && is.isObjectLiteralExpression(node)) {
+			const entries = node.properties.map((property) => {
+				if (
+					!is.isPropertyAssignment(property) ||
+					(!is.isIdentifier(property.name) && !is.isStringLiteral(property.name))
+				)
+					throw new Error(`Expected static registration data for ${name}`);
+				return [property.name.text, literal(property.initializer, name)];
+			});
+			if (new Set(entries.map(([key]) => key)).size !== entries.length) {
+				throw new Error(`Duplicate registration in ${name}`);
+			}
+			return Object.fromEntries(entries);
+		}
+		throw new Error(`Expected static registration data for ${name}`);
+	}
+	const result = {};
+	for (const name of [
+		'KNOWN_BINDINGS',
+		'KNOWN_NATIVE_BINDINGS',
+		'KNOWN_VANILLA_CORES',
+		'REACT_API_MAP',
+	]) {
+		let initializer = declarations.get(name);
+		if (name === 'KNOWN_NATIVE_BINDINGS') {
+			if (
+				!initializer ||
+				!is.isNewExpression(initializer) ||
+				!is.isIdentifier(initializer.expression) ||
+				initializer.expression.text !== 'Set' ||
+				initializer.arguments?.length !== 1
+			)
+				throw new Error(`Expected static Set registration data for ${name}`);
+			initializer = initializer.arguments[0];
+		}
+		result[name] = literal(initializer, name);
+	}
+	for (const name of ['KNOWN_BINDINGS', 'KNOWN_VANILLA_CORES', 'REACT_API_MAP']) {
+		if (!result[name] || Array.isArray(result[name]) || typeof result[name] !== 'object') {
+			throw new Error(`Expected registration object for ${name}`);
+		}
+	}
+	if (
+		!Array.isArray(result.KNOWN_NATIVE_BINDINGS) ||
+		result.KNOWN_NATIVE_BINDINGS.some((value) => typeof value !== 'string')
+	) {
+		throw new Error('Expected string registrations for KNOWN_NATIVE_BINDINGS');
+	}
+	for (const name of ['KNOWN_BINDINGS', 'KNOWN_VANILLA_CORES']) {
+		if (
+			Object.values(result[name]).some(
+				(value) => typeof value !== 'string' && !(name === 'KNOWN_VANILLA_CORES' && value === null),
+			)
+		) {
+			throw new Error(`Expected package names in ${name}`);
+		}
+	}
+	return result;
 }
 
 export function readRepositoryCapabilityInventory(repoRoot = REPO_ROOT) {
-	const workspacePackages = getWorkspacePackages();
+	const workspacePackages = getWorkspacePackages(repoRoot);
+	const registrations = readBridgeRegistrations(repoRoot);
 	const bindings = workspacePackages
 		.filter(
 			(workspacePackage) =>
 				!workspacePackage.private && workspacePackage.role === 'framework binding',
 		)
 		.map((binding) => {
-			if (!existsSync(binding.statusPath)) {
-				throw new Error(`Binding ${binding.name} has no status.json`);
+			let status = null;
+			const metadataErrors = [];
+			const statusPath = `packages/${binding.dir}/status.json`;
+			try {
+				status = readRepositoryJson(repoRoot, statusPath);
+				if (!status || typeof status !== 'object' || Array.isArray(status)) {
+					throw new Error(`${statusPath} must contain an object`);
+				}
+			} catch (error) {
+				status = null;
+				metadataErrors.push({
+					code: error.code === 'ENOENT' ? 'missing-status' : 'invalid-status',
+					path: statusPath,
+					message:
+						error.code === 'ENOENT' ? `Binding ${binding.name} has no status.json` : error.message,
+				});
 			}
 			return {
 				name: binding.name,
@@ -104,19 +214,20 @@ export function readRepositoryCapabilityInventory(repoRoot = REPO_ROOT) {
 				exports: manifestExports(binding.manifest),
 				tested:
 					typeof binding.manifest.scripts?.test === 'string' &&
-					hasObservablePackageTests(binding.directory),
-				status: JSON.parse(readFileSync(binding.statusPath, 'utf8')),
+					hasConfinedPackageTests(repoRoot, binding),
+				status,
+				...(metadataErrors.length ? { metadataErrors } : {}),
 			};
 		});
 	return buildCapabilityInventory({
 		bindings,
 		workspacePackages,
-		knownBindings: KNOWN_BINDINGS,
-		knownNativeBindings: KNOWN_NATIVE_BINDINGS,
-		knownVanillaCores: KNOWN_VANILLA_CORES,
-		reactApiMap: REACT_API_MAP,
-		octanePublicSourceSha256: hashFile(path.join(repoRoot, 'packages/octane/src/index.ts')),
-		differencesSha256: hashFile(path.join(repoRoot, 'docs/differences-from-react.md')),
+		knownBindings: registrations.KNOWN_BINDINGS,
+		knownNativeBindings: registrations.KNOWN_NATIVE_BINDINGS,
+		knownVanillaCores: registrations.KNOWN_VANILLA_CORES,
+		reactApiMap: registrations.REACT_API_MAP,
+		octanePublicSourceSha256: hashFile(repoRoot, 'packages/octane/src/index.ts'),
+		differencesSha256: hashFile(repoRoot, 'docs/differences-from-react.md'),
 	});
 }
 
@@ -138,6 +249,9 @@ function packageNameFromBlockedTarget(target) {
 }
 
 function proposedBindingName(packageName) {
+	// Keep the classifier's purpose explicit while naming the package for the
+	// Octane descriptors it actually inspects.
+	if (packageName === 'react-is') return '@octanejs/octane-is';
 	const slash = packageName.startsWith('@') ? packageName.indexOf('/') : -1;
 	const scope = slash === -1 ? null : packageName.slice(1, slash);
 	const unscopedName = slash === -1 ? packageName : packageName.slice(slash + 1);
@@ -274,7 +388,12 @@ function existingBindingAssessment(node, inventory) {
 			reason: `${bindingName} status targets ${binding.status?.upstream?.package ?? 'no upstream package'}.`,
 		};
 	}
-	if (!binding.status.verified || binding.status.verified === 'partial') {
+	// The status date records an audit of the stated scope, not blanket parity.
+	if (
+		!binding.status.verified ||
+		binding.status.verified === 'partial' ||
+		binding.status.provenance?.verification === 'recorded-unverified'
+	) {
 		return { adequate: false, reason: `${bindingName} has not recorded complete verification.` };
 	}
 	if (!binding.tested) {
@@ -500,8 +619,17 @@ export function planPortGraph({
 		if (node.state === 'blocked') continue;
 		if (node.action === 'reimplement-in-parent') continue;
 
+		const reuseNeutralPackage =
+			!node.requested &&
+			classification === 'framework-neutral' &&
+			!node.feasibility?.requiresAdaptation &&
+			!node.feasibility?.classComponents &&
+			!node.feasibility?.apis?.length &&
+			!node.feasibility?.imports?.some((specifier) =>
+				/^(?:react|react-dom)(?:\/|$)/.test(specifier),
+			);
 		const existing = existingBindingAssessment(node, inventory);
-		if (existing?.adequate) {
+		if (existing?.adequate && !reuseNeutralPackage) {
 			node.state = 'verified';
 			node.action = 'reuse-binding';
 			assignBinding(node, existing.binding.name);
@@ -533,9 +661,21 @@ export function planPortGraph({
 			}
 			continue;
 		}
+		// A convenience wrapper does not change the ownership of a proven
+		// framework-neutral dependency, including its direct upstream subpaths.
+		if (reuseNeutralPackage) {
+			node.state = 'verified';
+			node.action = 'reuse-package';
+			continue;
+		}
+
 		if (inventory.sourceBindings[node.packageName]) {
 			assignBinding(node, inventory.sourceBindings[node.packageName]);
-			node.action = 'extend-binding';
+			node.action =
+				adoptedBindings.includes(node.packageName) &&
+				matchingAdoptionEvidence(node, inventory.bindings[node.binding])
+					? 'adopt-binding'
+					: 'extend-binding';
 			if (target?.status === 'licensed') {
 				node.state = 'ready';
 				node.evidenceFingerprint = target.evidenceFingerprint;
@@ -549,11 +689,6 @@ export function planPortGraph({
 			continue;
 		}
 
-		if (!node.requested && classification === 'framework-neutral') {
-			node.state = 'verified';
-			node.action = 'reuse-package';
-			continue;
-		}
 		if (!node.requested && classification === 'reimplemented') {
 			applyCleanRoomReimplementation(node);
 			continue;

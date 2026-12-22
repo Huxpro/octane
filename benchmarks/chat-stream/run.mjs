@@ -17,8 +17,8 @@
 // cost.
 //
 // Timing protocol matches ../todomvc/run.mjs: sync-commit frameworks flush
-// inside the call (octane/react/ripple flushSync, solid flush()); Preact and
-// vue-vapor expose `__benchFlush` and the loop awaits it per interaction.
+// inside the call (react/ripple flushSync, solid flush()); Octane (public
+// flushSync), Preact, and vue-vapor expose `__benchFlush`, awaited per interaction.
 //
 // Usage:
 //   node benchmarks/chat-stream/run.mjs [iterations]      # default 8
@@ -42,6 +42,7 @@ const TARGETS = process.env.TARGETS
 			{ name: 'vue-vapor', url: 'http://localhost:5254/' },
 			{ name: 'preact', url: 'http://localhost:5262/' },
 			{ name: 'svelte', url: 'http://localhost:5273/' },
+			{ name: 'inferno', url: 'http://localhost:5323/' },
 		];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -192,6 +193,7 @@ async function timeOp(page, op) {
 	return await page.evaluate(`(async () => {
 		${HELPERS}
 		(window.gc || (() => {}))();
+		void document.body?.offsetHeight;
 		const t0 = performance.now();
 		${op.body}
 		const dt = performance.now() - t0;

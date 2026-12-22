@@ -9,12 +9,15 @@
     "noEmitOnError": true,
     "noErrorTruncation": true,
     "allowSyntheticDefaultImports": true,
+    "verbatimModuleSyntax": true,
     "skipLibCheck": false,
     "types": [],
     "strict": true,
     "jsx": "react-jsx",
     "jsxImportSource": "octane",
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "tsrx": { "compiler": "octane/compiler/volar" },
   "include": ["./src/"],

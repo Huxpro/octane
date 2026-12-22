@@ -1,9 +1,11 @@
 /**
- * The two supported ways to compile Octane.
+ * The templates, over the two supported ways to compile Octane.
  *
  * `spa` wires the compiler plugin only, which is all a client-rendered app
  * needs. `fullstack` wires the metaframework plugin, which adds routing,
- * streaming SSR, hydration, and the production build.
+ * streaming SSR, hydration, and the production build. `data` is `fullstack`
+ * with `octane/data`: a data client the build makes a data worker from, a
+ * contract, its handler, and a page that reads and writes through them.
  */
 export const MODES = {
 	spa: {
@@ -16,7 +18,18 @@ export const MODES = {
 		hint: 'adds octane.config.ts, streaming SSR, hydration, production build',
 		dependencies: [],
 	},
+	data: {
+		label: 'Routing, SSR and data',
+		hint: 'fullstack, plus octane/data: a data worker, a contract and a page that edits it',
+		dependencies: ['zod'],
+	},
 };
+
+/**
+ * Whether `mode` routes and server-renders through the metaframework plugin.
+ * @param {keyof typeof MODES} mode
+ */
+export const isFullstack = (mode) => mode !== 'spa';
 
 /**
  * Which package supplies the Octane plugin, per bundler and mode.
@@ -51,16 +64,15 @@ const INTEGRATIONS = {
  * @returns {{ specifier: string, dependencies: string[], devDependencies: string[] }}
  */
 export function integrationFor(bundler, mode) {
-	const target = INTEGRATIONS[bundler ?? 'vite'] ?? INTEGRATIONS.vite;
+	const target = (INTEGRATIONS[bundler ?? 'vite'] ?? INTEGRATIONS.vite)[
+		isFullstack(mode) ? 'fullstack' : 'spa'
+	];
 	return {
-		specifier: target[mode].specifier,
-		dependencies: ['octane', ...target[mode].packages],
-		// TypeScript is absent from this list on purpose, but it does get
-		// installed: naming it here would take the newest major, which `tsrx-tsc`
-		// cannot start under, so it is installed afterwards at the range
-		// @tsrx/typescript-plugin declares as its peer. Nothing in the toolchain
-		// carries a compiler of its own. The bundler is only ours to install when
-		// we are the ones creating its config.
+		specifier: target.specifier,
+		dependencies: ['octane', ...target.packages, ...MODES[mode].dependencies],
+		// TypeScript is installed separately so init can choose a supported line
+		// instead of resolving the plugin's full peer range to its nightly. The
+		// bundler is only ours to install when we are the ones creating its config.
 		devDependencies: [
 			'@tsrx/typescript-plugin',
 			'@tsrx/prettier-plugin',
@@ -78,7 +90,7 @@ export const viteConfig = (mode) => `import { defineConfig } from "vite";
 import { octane } from "${integrationFor('vite', mode).specifier}";
 
 export default defineConfig({
-  plugins: [octane()],
+  plugins: [${mode === 'data' ? 'octane({ dataClient: "src/data.client.ts" })' : 'octane()'}],
   build: { target: "esnext" },
 });
 `;
@@ -88,8 +100,14 @@ export default defineConfig({
  * rendering the wrong component. The health endpoint is a `ServerRoute`: it
  * returns a `Response` rather than a component, which is the other half of the
  * app layer and the piece that has no equivalent in the `spa` template.
+ * `data` adds `/books`, the page that reads and writes through its store.
+ *
+ * @param {keyof typeof MODES} mode
  */
-export const octaneConfig = `import { defineConfig, RenderRoute, ServerRoute } from "@octanejs/vite-plugin";
+export const octaneConfig = (mode) =>
+	mode === 'data'
+		? DATA_OCTANE_CONFIG
+		: `import { defineConfig, RenderRoute, ServerRoute } from "@octanejs/vite-plugin";
 import { health } from "./src/server/health.ts";
 
 export default defineConfig({
@@ -97,6 +115,45 @@ export default defineConfig({
     routes: [
       new RenderRoute({ path: "/", entry: ["App", "/src/App.tsrx"] }),
       new RenderRoute({ path: "/counter", entry: ["Counter", "/src/Counter.tsrx"] }),
+      new ServerRoute({ path: "/api/health", handler: health }),
+    ],
+  },
+});
+`;
+
+/**
+ * The \`data\` template's routes, inside the store \`src/store.ts\` opens. \`/books\`
+ * runs its native form submissions first, so adding a book works before the
+ * page hydrates and without JavaScript.
+ */
+const DATA_OCTANE_CONFIG = `import { defineConfig, RenderRoute, ServerRoute, type Middleware } from "@octanejs/vite-plugin";
+import { FORMS } from "./src/books.data.ts";
+import { handler } from "./src/server/data.ts";
+import { health } from "./src/server/health.ts";
+
+/**
+ * A native form post to the page: an accepted one answers with a redirect back
+ * to it; a refused one renders the page again, with what was typed and why.
+ * The session goes to src/store.ts through \`context.state\`, and from there
+ * into the page with the store's seed.
+ */
+const forms: Middleware = async (context, next) => {
+  const session = await handler.forms(context.request, context);
+  if (session.response) return session.response;
+  context.state.set(FORMS, session);
+  const page = await next();
+  return session.status === 200
+    ? page
+    : new Response(page.body, { status: session.status, headers: page.headers });
+};
+
+export default defineConfig({
+  data: "/src/store.ts",
+  router: {
+    routes: [
+      new RenderRoute({ path: "/", entry: ["App", "/src/App.tsrx"] }),
+      new RenderRoute({ path: "/counter", entry: ["Counter", "/src/Counter.tsrx"] }),
+      new RenderRoute({ path: "/books", entry: ["Books", "/src/Books.tsrx"], before: [forms] }),
       new ServerRoute({ path: "/api/health", handler: health }),
     ],
   },
@@ -126,48 +183,64 @@ const LOGO = `<svg class="mark" viewBox="0 0 84 108" fill="none" aria-hidden="tr
  * The documentation cards, matching the card treatment on octanejs.dev: the
  * same radius, the same subtle surface, and the same accent-tinted hover rather
  * than a plain border swap.
+ *
+ * An assigned `<style>` is a theme rather than a block scoped to one template:
+ * it keeps every selector and evaluates to a class map. The page applies it by
+ * putting `apply={linkTheme}` on its own `<style>` block, which stamps the
+ * theme's class on the items beside that block and everything below them —
+ * never on the element that contains it, which is why the block and the
+ * page's root are fragment siblings — so these rules reach them the same way
+ * the block's own rules do. One block rather than a self-closed
+ * `<style apply />` beside it: the type-checker's virtual TSX accepts only one
+ * `<style>` per element. The theme sits at module scope, above the component
+ * that applies it, which is the order the compiler requires.
  */
-const LINK_STYLES = `      .links {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-        gap: 0.75rem;
-        width: 100%;
-        max-width: 42rem;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .link {
-        display: block;
-        padding: 1rem;
-        border: 1px solid var(--border);
-        border-radius: 0.9rem;
-        background: var(--surface-subtle);
-        color: var(--text);
-        text-align: left;
-        text-decoration: none;
-        transition:
-          background 0.15s,
-          border-color 0.15s,
-          transform 0.15s;
-      }
-      .link:hover {
-        border-color: var(--card-hover-border);
-        background: var(--card-hover-bg);
-        transform: translateY(-1px);
-      }
-      .link-title {
-        display: block;
-        font-size: 0.95rem;
-        font-weight: 600;
-      }
-      .link-body {
-        display: block;
-        margin-top: 0.15rem;
-        color: var(--text-secondary);
-        font-size: 0.82rem;
-        line-height: 1.4;
-      }`;
+const LINK_THEME = `// The documentation cards. An assigned <style> is a theme: the page's own
+// <style apply={linkTheme}> block below applies it, so its rules reach the
+// items beside that block and everything below them.
+const linkTheme = <style>
+  .links {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 0.75rem;
+    width: 100%;
+    max-width: 42rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .link {
+    display: block;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0.9rem;
+    background: var(--surface-subtle);
+    color: var(--text);
+    text-align: left;
+    text-decoration: none;
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      transform 0.15s;
+  }
+  .link:hover {
+    border-color: var(--card-hover-border);
+    background: var(--card-hover-bg);
+    transform: translateY(-1px);
+  }
+  .link-title {
+    display: block;
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+  .link-body {
+    display: block;
+    margin-top: 0.15rem;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.4;
+  }
+</style>;`;
 
 /** Where the landing page sends people next. */
 const DOC_LINKS = `const LINKS = [
@@ -203,10 +276,12 @@ const DOC_LINKS = `const LINKS = [
  * @returns {string}
  */
 export const appComponent = (mode) =>
-	mode === 'fullstack'
+	isFullstack(mode)
 		? `import { Layout } from "./Layout.tsrx";
 
 ${DOC_LINKS}
+
+${LINK_THEME}
 
 export function App() @{
   <Layout>
@@ -229,7 +304,7 @@ export function App() @{
       </ul>
     </section>
 
-    <style>
+    <style apply={linkTheme}>
       .hero {
         display: flex;
         flex-direction: column;
@@ -253,33 +328,17 @@ export function App() @{
         color: var(--text-secondary);
         font-size: 1.25rem;
       }
-${LINK_STYLES}
     </style>
   </Layout>
 }
 `
 		: `${DOC_LINKS}
 
-export function App() @{
-  <main class="page">
-    ${LOGO}
-    <h1 class="title">octane</h1>
-    <p class="lede">
-      React’s programming model, compiled. Edit src/App.tsrx and save — the page
-      updates without a reload.
-    </p>
-    <ul class="links">
-      @for (const link of LINKS; key link.href) {
-        <li>
-          <a class="link" href={link.href} target="_blank" rel="noreferrer">
-            <span class="link-title">{link.title as string}</span>
-            <span class="link-body">{link.body as string}</span>
-          </a>
-        </li>
-      }
-    </ul>
+${LINK_THEME}
 
-    <style>
+export function App() @{
+  <>
+    <style apply={linkTheme}>
       .page {
         display: flex;
         min-height: 100dvh;
@@ -306,31 +365,44 @@ export function App() @{
         color: var(--text-secondary);
         font-size: 1.25rem;
       }
-${LINK_STYLES}
     </style>
-  </main>
+    <main class="page">
+      ${LOGO}
+      <h1 class="title">octane</h1>
+      <p class="lede">
+        React’s programming model, compiled. Edit src/App.tsrx and save — the page
+        updates without a reload.
+      </p>
+      <ul class="links">
+        @for (const link of LINKS; key link.href) {
+          <li>
+            <a class="link" href={link.href} target="_blank" rel="noreferrer">
+              <span class="link-title">{link.title as string}</span>
+              <span class="link-body">{link.body as string}</span>
+            </a>
+          </li>
+        }
+      </ul>
+    </main>
+  </>
 }
 `;
 
 /**
  * The frame the fullstack pages share. `children` is an ordinary prop, typed as
- * `OctaneNode` — the renderable type, never React's `ReactNode`.
+ * `OctaneNode` — the renderable type, never React's `ReactNode`. `data` links
+ * its `/books` page too.
+ *
+ * @param {keyof typeof MODES} mode
  */
-export const layoutComponent = `import type { OctaneNode } from "octane";
+export const layoutComponent = (mode) => `import type { OctaneNode } from "octane";
 
 interface LayoutProps {
   children: OctaneNode;
 }
 
 export function Layout(props: LayoutProps) @{
-  <div class="shell">
-    <nav class="nav">
-      <a class="nav-link" href="/">Home</a>
-      <a class="nav-link" href="/counter">Counter</a>
-      <a class={["nav-link", "nav-endpoint"]} href="/api/health">/api/health</a>
-    </nav>
-    <main class="main">{props.children}</main>
-
+  <>
     <style>
       .shell {
         display: flex;
@@ -373,7 +445,17 @@ export function Layout(props: LayoutProps) @{
         padding: 3rem 1.5rem;
       }
     </style>
-  </div>
+    <div class="shell">
+      <nav class="nav">
+        <a class="nav-link" href="/">Home</a>
+        <a class="nav-link" href="/counter">Counter</a>${
+					mode === 'data' ? '\n        <a class="nav-link" href="/books">Books</a>' : ''
+				}
+        <a class={["nav-link", "nav-endpoint"]} href="/api/health">/api/health</a>
+      </nav>
+      <main class="main">{props.children}</main>
+    </div>
+  </>
 }
 `;
 
@@ -391,6 +473,42 @@ export function Counter() @{
   const [count, setCount] = useState(0);
 
   <Layout>
+    <style>
+      .counter {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 1.25rem;
+        text-align: center;
+      }
+      .title {
+        margin: 0;
+        font-size: 2rem;
+        line-height: 1.1;
+        letter-spacing: -0.02em;
+      }
+      .lede {
+        max-width: 34rem;
+        margin: 0;
+        color: var(--text-secondary);
+        font-size: 1.25rem;
+      }
+      /* The site's primary action: an accent pill. */
+      .button {
+        padding: 0.7rem 1.4rem;
+        border: none;
+        border-radius: 9999px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      .button:hover {
+        background: var(--accent-hover);
+      }
+    </style>
     <section class="counter">
       <h1 class="title">Server-rendered, then interactive</h1>
       <p class="lede">
@@ -400,43 +518,6 @@ export function Counter() @{
       <button class="button" onClick={() => setCount(count + 1)}>
         {"Pressed " + count + " times"}
       </button>
-
-      <style>
-        .counter {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 1.25rem;
-          text-align: center;
-        }
-        .title {
-          margin: 0;
-          font-size: 2rem;
-          line-height: 1.1;
-          letter-spacing: -0.02em;
-        }
-        .lede {
-          max-width: 34rem;
-          margin: 0;
-          color: var(--text-secondary);
-          font-size: 1.25rem;
-        }
-        /* The site's primary action: an accent pill. */
-        .button {
-          padding: 0.7rem 1.4rem;
-          border: none;
-          border-radius: 9999px;
-          background: var(--accent);
-          color: var(--on-accent);
-          font: inherit;
-          font-weight: 600;
-          cursor: pointer;
-          transition: background 0.15s;
-        }
-        .button:hover {
-          background: var(--accent-hover);
-        }
-      </style>
     </section>
   </Layout>
 }
@@ -459,15 +540,280 @@ export function health(): Response {
 `;
 
 /**
+ * The `data` template's contracts: one entity, a view of it, and a write that
+ * creates one. Both the server and the browser import this module; declaring
+ * a contract does no I/O. Its `.data.ts` name opts it into the build's
+ * contract check, which also generates `octane/data/manifest`.
+ */
+export const booksContracts = `import { entity, view, write } from "octane/data";
+import { z } from "zod";
+
+const bookShape = z.object({
+  id: z.string(),
+  title: z.string().trim().min(1, "Enter a title").max(80, "Keep titles under 80 characters"),
+});
+export type Book = z.infer<typeof bookShape>;
+
+/** Every read that holds a book shares its fields, so one edit updates each copy. */
+export const Book = entity("book", bookShape);
+
+/** The reading list, kept sorted by the store, so an added book lands in place at once. */
+export const books = view({ name: "books.list", of: Book, order: [["title", "asc"]] });
+
+/**
+ * Add a book. The store shows it before the server replies, and removes it if
+ * the server refuses. Its \`form\` fields let a native form post it too, before
+ * the page hydrates or without JavaScript.
+ */
+export const addBook = write({
+  name: "books.add",
+  input: bookShape.pick({ title: true }),
+  output: Book.one,
+  creates: Book,
+  form: { title: "text" },
+});
+
+/** Where octane.config.ts keeps a page's form session for src/store.ts. */
+export const FORMS = "books.forms";
+`;
+
+/**
+ * The handler that serves the contracts. Server code only: it holds the data,
+ * here an in-memory list, and checks each input and output against the
+ * contract's schema.
+ */
+export const booksHandler = `import { createDataHandler } from "octane/data/server";
+import { addBook, books, type Book } from "../books.data.ts";
+
+/** A real app keeps these in a database; this list lasts as long as the server process. */
+const shelf: Book[] = [
+  { id: "1", title: "Kindred" },
+  { id: "2", title: "Piranesi" },
+];
+
+/**
+ * Signs the tokens that tie a native form post to the page that served it. Set
+ * FORMS_SECRET, at least 16 bytes of random text (\`openssl rand -base64 32\`),
+ * once more than one server process serves the app; without it, each process
+ * signs with a secret of its own, which a restart replaces.
+ */
+const secret = process.env.FORMS_SECRET ?? crypto.randomUUID();
+
+export const handler = createDataHandler({ secret }, (handle) => [
+  // A view's handler serves the window it is asked for, in the view's order.
+  handle(books, ({ offset, limit }) =>
+    [...shelf].sort(books.view.compare).slice(offset, offset + limit),
+  ),
+  // The new book takes the write's operation ID, the ID the page showed it under.
+  handle(addBook, ({ title }, { operationId }) => {
+    const book = { id: operationId, title };
+    shelf.push(book);
+    return book;
+  }),
+]);
+`;
+
+/**
+ * The one door between the browser and the handler: a `module server`
+ * function. The page and the data worker call it like a local function; the
+ * compiler's stub sends each call to the server.
+ */
+export const dataModule = `module server {
+  import type { ServerCallContext } from "octane/server";
+  import { handler } from "./server/data.ts";
+
+  export async function data(request: string, call: ServerCallContext) {
+    return handler.serve(request, call);
+  }
+}
+
+import { data } from "server";
+
+export { data };
+`;
+
+/**
+ * The data client: how the app reaches its server, declared once. The
+ * `dataClient` option in vite.config.ts builds the data worker from it, and
+ * generates `octane/data/client`, whose `openDataStore` opens a page's store
+ * over that worker.
+ */
+export const dataClientModule = `import { defineDataClient, serverTransport } from "octane/data";
+import { data } from "./data.tsrx";
+
+/**
+ * The data worker makes every request, checks each reply against the
+ * contracts' schemas, and keeps the cache, off the page's main thread. Every
+ * tab of an account shares it. Add \`listen\` for realtime feeds and \`persist\`
+ * for an encrypted cache here, too.
+ */
+export default defineDataClient({ transport: serverTransport(data) });
+`;
+
+/**
+ * The config's \`data\` module: every route renders inside the store it opens.
+ * The server opens a plain store per request and seeds the page with what it
+ * loaded; the browser opens the account's store over the data worker, starting
+ * from that seed.
+ */
+export const dataStore = `import type { Context } from "@octanejs/vite-plugin";
+import { createDataStore, serverTransport, type FormSeed } from "octane/data";
+import { openDataStore } from "octane/data/client";
+import { FORMS } from "./books.data.ts";
+import { data } from "./data.tsrx";
+
+/**
+ * Opens the store every route renders inside: \`data\` in octane.config.ts.
+ *
+ * On the server, \`context\` is the request's, and this store lasts for that
+ * one render: its \`data\` calls run in process, and what it loads is written
+ * into the page. In the browser, \`context\` is null and \`seed\` is what the
+ * server wrote, so the page hydrates without loading anything again. That
+ * store is the account's, over the data worker, which every tab shares.
+ */
+export default function open(seed: string | null, context: Context | null) {
+  if (context) {
+    // A native form post's outcome, which the page shows and its seed carries.
+    const form = (context.state.get(FORMS) as { form: FormSeed } | undefined)?.form;
+    return createDataStore({ transport: serverTransport(data), form });
+  }
+  // This app has no sign-in, so every visitor is "guest". With one, name the
+  // signed-in account, and open a new store when another signs in.
+  return openDataStore("guest", { seed });
+}
+`;
+
+/**
+ * The data page. The router renders it inside the store \`src/store.ts\` opens,
+ * so it reads with no store code of its own: the server renders the list, and
+ * the browser's store starts from what the server loaded. It has no \`@pending\`
+ * arm on purpose: the server waits for the list before it sends the page, so
+ * the page is whole without JavaScript, and hydration has nothing to wait for.
+ */
+export const booksComponent = `import { useDataStore, useForm, useRead } from "octane/data/octane";
+import { addBook, books } from "./books.data.ts";
+import { Layout } from "./Layout.tsrx";
+
+function Shelf() @{
+  const list = useRead(useDataStore().read(books));
+  // Posts natively until the page hydrates, and through the store once it has:
+  // the book then shows at once, in order, and goes away if the server refuses.
+  const add = useForm(addBook);
+  const problem = add.issues.title ?? (add.error ? "Could not save that book" : "");
+
+  <section class="shelf">
+    <style>
+      .shelf {
+        display: flex;
+        width: min(32rem, 100%);
+        flex-direction: column;
+        gap: 1.25rem;
+      }
+      .title {
+        margin: 0;
+        font-size: 2rem;
+        line-height: 1.1;
+        letter-spacing: -0.02em;
+      }
+      .lede {
+        margin: 0;
+        color: var(--text-secondary);
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .book {
+        padding: 0.75rem 1rem;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--surface);
+      }
+      .add {
+        display: flex;
+        gap: 0.5rem;
+      }
+      .field {
+        flex: 1;
+        padding: 0.6rem 0.9rem;
+        border: 1px solid var(--border);
+        border-radius: 9999px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+      .button {
+        padding: 0.6rem 1.2rem;
+        border: none;
+        border-radius: 9999px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .problem {
+        margin: 0;
+        color: var(--accent-text);
+      }
+    </style>
+    <h1 class="title">Reading list</h1>
+    <p class="lede">
+      Rendered on the server, then saved through the data worker. Adding works
+      before the page hydrates, and without JavaScript. Open this page in a
+      second tab: both share one worker and each other's edits.
+    </p>
+    <ul class="list" aria-label="Books">
+      @for (const book of list; key book.id) {
+        <li class="book">{book.title as string}</li>
+      } @empty {
+        <li class="book">The shelf is empty.</li>
+      }
+    </ul>
+    <form class="add" {...add.attrs}>
+      {add.hidden()}
+      <input
+        class="field"
+        name="title"
+        aria-label="Book title"
+        aria-invalid={problem ? "true" : undefined}
+        defaultValue={add.values.title ?? ""}
+      />
+      <button class="button" type="submit">Add</button>
+    </form>
+    @if (problem) {
+      <p class="problem" role="alert">{problem}</p>
+    }
+  </section>
+}
+
+export function Books() @{
+  <Layout>
+    @try {
+      <Shelf />
+    } @catch {
+      <p role="alert">Could not load the shelf.</p>
+    }
+  </Layout>
+}
+`;
+
+/**
  * The reset and the theme tokens every component reads, taken from
  * octanejs.dev so a scaffolded app and the documentation look like one thing.
  *
- * A stylesheet rather than a `<style>` in the shell. A component's own `<style>`
- * is scoped — the compiler appends a scope hash to its selectors — so it can
- * style that component's markup but never `body`, and these custom properties
- * have to resolve for every component at once. Keeping them in a file the shell
- * links, rather than inline in the shell, means `init` still has something to
- * point at when the project brought its own `index.html` and kept it.
+ * A stylesheet rather than a `<style>` in the shell. A `<style>` in a component
+ * styles only the items beside it and everything below them — the compiler
+ * rewrites its selectors with a scope hash — and a theme such as `linkTheme`
+ * reaches only the scopes that apply it, so neither can style `body`, and these custom
+ * properties have to resolve for every component at once. Keeping them in a
+ * file the shell links, rather than inline in the shell, means `init` still has
+ * something to point at when the project brought its own `index.html` and kept
+ * it.
  *
  * Linked from the shell rather than imported by a component on purpose: a CSS
  * import is injected by JavaScript in dev, so the tokens would arrive after the
@@ -588,7 +934,7 @@ export const SSR_MARKERS = ['<!--ssr-head-->', '<!--ssr-body-->'];
  * @param {keyof typeof MODES} mode
  * @returns {string}
  */
-export const indexHtml = (mode) => (mode === 'fullstack' ? SSR_INDEX_HTML : SPA_INDEX_HTML);
+export const indexHtml = (mode) => (isFullstack(mode) ? SSR_INDEX_HTML : SPA_INDEX_HTML);
 
 /**
  * The client bootstrap, `spa` only. `render(App)` is the body-and-props

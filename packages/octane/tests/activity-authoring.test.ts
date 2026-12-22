@@ -276,15 +276,23 @@ describe('<Activity> authoring forms', () => {
 		expect(empty.style.display).toBe('');
 	});
 
-	for (const suspends of [false, true]) {
-		it(`bounds render-phase update loops in hidden content${suspends ? ' that suspends' : ''}`, () => {
-			const pending = suspends ? new Promise<never>(() => {}) : undefined;
-			expect(() => {
-				const view = mount(Fixture.ActivityRenderLoop, { pending });
-				roots.push(view);
-			}).toThrow(/Too many re-renders|error #9/);
-		});
-	}
+	it('bounds render-phase update loops in hidden content', () => {
+		expect(() => {
+			const view = mount(Fixture.ActivityRenderLoop, {});
+			roots.push(view);
+		}).toThrow(/Too many re-renders|error #9/);
+	});
+
+	it('abandons render-phase updates while hidden content suspends and bounds a completed retry', () => {
+		const view = mount(Fixture.ActivityRenderLoop, { pending: new Promise<never>(() => {}) });
+		roots.push(view);
+		// An unfinished render must not replay its state updates until it can
+		// complete. Removing the unavailable resource exposes the real loop.
+		expect(view.container.textContent).toBe('');
+		expect(() => view.update(Fixture.ActivityRenderLoop, {})).toThrow(
+			/Too many re-renders|error #9/,
+		);
+	});
 });
 
 describe('<Activity> element descriptors', () => {
@@ -367,6 +375,43 @@ describe('<Activity> returned JSX', () => {
 			expect(child(host, 'returned')).not.toBe(original);
 			expect(child(host, 'returned').textContent).toBe('returned:0');
 			if (tail !== null) expect(host.querySelector('[data-activity-tail]')).toBe(tail);
+		});
+	}
+
+	for (const name of [
+		'ReturnedModeActivity',
+		'NestedReturnedModeActivity',
+		'ReturnedWritingModeActivity',
+	] as const) {
+		it(`${name} renders children that read setup locals (#3093)`, () => {
+			const Component = ReturnedFixture[name];
+			const props = { mode: 'visible' as const, label: 'local' };
+			const host = container();
+			host.innerHTML = Server.renderToString(returnedServer[name], props).html;
+			const original = child(host, 'local');
+			const text = host.querySelector('[data-activity-text]');
+			expect(original.textContent).toBe('local:0');
+			expect(text?.textContent).toBe('local');
+			const root = hydrateRoot(host, Component, props);
+			roots.push(root);
+			flushSync(() => {});
+			expect(child(host, 'local')).toBe(original);
+			expect(host.querySelector('[data-activity-text]')).toBe(text);
+			flushSync(() => original.click());
+			root.render(Component, { mode: 'hidden', label: 'next' });
+			flushSync(() => {});
+			expect(original.style.display).toBe('none');
+			expect(text?.textContent).toBe('next');
+			root.render(Component, { mode: 'visible', label: 'next' });
+			flushSync(() => {});
+			expect(child(host, 'next')).toBe(original);
+			expect(original.textContent).toBe('next:1');
+			expect(original.style.display).toBe('');
+
+			const view = mount(Component, props);
+			roots.push(view);
+			expect(child(view.container, 'local').textContent).toBe('local:0');
+			expect(view.container.querySelector('[data-activity-text]')?.textContent).toBe('local');
 		});
 	}
 

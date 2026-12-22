@@ -1,7 +1,11 @@
+// @vitest-environment jsdom
+
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { renderToString } from 'octane/server';
+import { evaluateCompiledFixtureCode } from '../../octane/tests/_server-fixture.js';
 import octaneLoader from '../src/loader.js';
 import { getOctaneRspackBuildInfo } from '../src/shared.js';
 
@@ -21,36 +25,45 @@ function write(root: string, relativePath: string, content: string) {
 function transform({
 	root,
 	resourcePath,
+	resourceQuery = '',
 	source,
 	target = 'web',
 	hot = false,
+	watch = false,
 	mode = 'development',
 	options = {},
 }: {
 	root: string;
 	resourcePath: string;
+	resourceQuery?: string;
 	source: string;
 	target?: unknown;
 	hot?: boolean;
+	watch?: boolean;
 	mode?: string;
 	options?: Record<string, unknown>;
 }) {
 	const dependencies: string[] = [];
 	const missingDependencies: string[] = [];
 	const warnings: Error[] = [];
+	const cacheable: boolean[] = [];
 	const module = { buildInfo: {} as Record<string, unknown> };
 	let output: LoaderOutput | undefined;
+	// Rspack's page compiler is its own `root`.
+	const compiler: Record<string, unknown> = { watchMode: true, options: { watch: true } };
+	compiler.root = compiler;
 	octaneLoader.call(
 		{
 			rootContext: root,
-			resource: resourcePath,
+			resource: resourcePath + resourceQuery,
 			resourcePath,
 			target,
 			hot,
+			...(watch ? { _compiler: compiler } : null),
 			mode,
 			sourceMap: true,
 			_module: module,
-			cacheable() {},
+			cacheable: (value: boolean) => cacheable.push(value),
 			getOptions: () => options,
 			addDependency: (dependency: string) => dependencies.push(dependency),
 			addMissingDependency: (dependency: string) => missingDependencies.push(dependency),
@@ -63,7 +76,7 @@ function transform({
 	);
 	if (!output) throw new Error('Octane loader did not invoke its callback.');
 	if (output.error) throw output.error;
-	return { ...output, dependencies, missingDependencies, warnings, module };
+	return { ...output, dependencies, missingDependencies, warnings, cacheable, module };
 }
 
 describe('loader with the neutral compiler', () => {
@@ -94,6 +107,7 @@ describe('loader with the neutral compiler', () => {
 		expect(result.map).toMatchObject({ version: 3, sources: ['App.tsrx'] });
 		expect(result.module.buildInfo.octane).toEqual({
 			canonicalId: '/src/App.tsrx',
+			resourceQuery: '',
 			transformKind: 'compile',
 			serverRpc: false,
 		});
@@ -148,9 +162,8 @@ describe('loader with the neutral compiler', () => {
 		const code = String(result.content);
 		expect(code).not.toContain('_$template');
 		expect(code).not.toContain('webpackHot');
-		const moduleUrl = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
-		const generated = await import(moduleUrl);
-		expect(generated.App()).toBe('<p>server</p>');
+		const generated = evaluateCompiledFixtureCode(code, resourcePath, 'server', undefined);
+		expect(renderToString(generated.App, {}).html).toBe('<!--3--><p>server</p>');
 	});
 
 	it.each([
@@ -206,6 +219,36 @@ describe('loader with the neutral compiler', () => {
 		expect(() =>
 			transform({ root, resourcePath, source, options: { strong: false } }),
 		).not.toThrow();
+	});
+
+	it('checks Strong calls through a module that aliases a built-in hook, and watches it', () => {
+		const alias = write(
+			root,
+			'src/useIsoLayoutEffect.ts',
+			"import * as React from 'octane';\nconst noop = () => {};\n" +
+				"export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;\n",
+		);
+		const panel = (effect: string) =>
+			"import { useState } from 'octane';\n" +
+			"import { useIsoLayoutEffect } from './useIsoLayoutEffect';\n" +
+			`export function Panel(props: { a: number }) @{ const [value, update] = useState(0); useIsoLayoutEffect(() => { ${effect} }); <p>{value as unknown as string}</p> }\n`;
+		const resourcePath = write(root, 'src/Panel.tsrx', panel('update(props.a);'));
+
+		expect(() =>
+			transform({
+				root,
+				resourcePath,
+				source: panel('update(props.a);'),
+				options: { strong: true },
+			}),
+		).toThrow(/OCTANE_STRONG_EFFECT_STATE_UPDATE/);
+		const valid = transform({
+			root,
+			resourcePath,
+			source: panel('console.log(props.a);'),
+			options: { strong: true },
+		});
+		expect(valid.dependencies).toContain(realpathSync(alias));
 	});
 
 	it('keeps dependency modules compatible unless they opt in themselves', () => {
@@ -277,6 +320,48 @@ describe('loader with the neutral compiler', () => {
 
 		expect(String(result.content)).toContain('export const _$_server_$_');
 		expect(result.module.buildInfo.octane).toMatchObject({ serverRpc: true });
+	});
+
+	it('compiles `?server` imports to the block exports alone', () => {
+		const source = `import { useState } from 'octane';
+module server {
+	export async function load(id: string) { return 'loaded:' + id; }
+}
+export function Thread() @{
+	const [count] = useState(0);
+	<p>{'thread-component ' + count}</p>
+}
+`;
+		const resourcePath = write(root, 'src/thread.tsrx', source);
+		const plain = transform({ root, resourcePath, source, target: 'node22' });
+		const client = transform({ root, resourcePath, resourceQuery: '?server', source });
+		const server = transform({
+			root,
+			resourcePath,
+			resourceQuery: '?server',
+			source,
+			target: 'node22',
+		});
+
+		// The browser stubs call the id the plain server module registers.
+		const id = /"([a-f0-9]{8})", \["\/src\/thread\.tsrx", "load"\]/.exec(String(plain.content));
+		expect(id).not.toBeNull();
+		expect(String(client.content)).toContain(`_$__serverRpc("${id![1]}", args)`);
+		expect(String(client.content)).not.toContain('thread-component');
+		expect(getOctaneRspackBuildInfo(client.module)).toEqual({
+			canonicalId: '/src/thread.tsrx',
+			resourceQuery: '?server',
+			transformKind: 'server-stubs',
+			serverRpc: true,
+		});
+
+		// The server's `?server` module re-exports the plain module's block.
+		expect(String(server.content)).toContain("from './thread.tsrx'");
+		expect(String(server.content)).not.toContain('thread-component');
+		expect(getOctaneRspackBuildInfo(server.module)).toMatchObject({
+			transformKind: 'server-stubs',
+			serverRpc: false,
+		});
 	});
 
 	it('gates ownership behind requireDirective and reports forgotten pragmas', () => {
@@ -394,6 +479,7 @@ describe('loader with the neutral compiler', () => {
 		});
 		expect(getOctaneRspackBuildInfo(result.module)).toEqual({
 			canonicalId: '/node_modules/@fixture/raw/index.tsx',
+			resourceQuery: '',
 			transformKind: 'compile',
 			serverRpc: false,
 		});
@@ -409,12 +495,94 @@ describe('loader with the neutral compiler', () => {
 		const source =
 			"import { createRoot } from 'octane';\n" +
 			"import Main from './Main.tsrx';\n" +
-			'createRoot(document.body).render(Main);\n';
+			'export function mount(container) {\n' +
+			'\tconst root = createRoot(container);\n' +
+			'\troot.render(Main);\n' +
+			'\treturn () => root.unmount();\n' +
+			'}\n';
 		const resourcePath = write(root, 'src/main.js', source);
 		const result = transform({ root, resourcePath, source, mode: 'production' });
 
-		expect(result.content).toBe(source);
 		expect(result.dependencies).not.toContain(join(root, 'src/Main.tsrx'));
+		// A later loader can replace the disk component with one that returns a value.
+		const generated = evaluateCompiledFixtureCode<{
+			mount(container: HTMLElement): () => void;
+		}>(String(result.content), resourcePath, 'client', {
+			'./Main.tsrx': { default: () => 'replacement value' },
+		});
+		const container = document.createElement('div');
+		const unmount = generated.mount(container);
+		try {
+			expect(container.textContent).toBe('replacement value');
+		} finally {
+			unmount();
+		}
+		expect(container.childNodes).toHaveLength(0);
+	});
+
+	it('keeps unstored production roots off the void contract when the loader cannot prove resolved module output', () => {
+		write(
+			root,
+			'src/Main.tsrx',
+			'export default function Main() @{ <main>disk component</main> }\n',
+		);
+		const source =
+			"import { createRoot } from 'octane';\n" +
+			"import Main from './Main.tsrx';\n" +
+			'export function mount(container) {\n' +
+			'\tcreateRoot(container).render(Main);\n' +
+			'}\n';
+		const resourcePath = write(root, 'src/main.js', source);
+		const result = transform({ root, resourcePath, source, mode: 'production' });
+
+		expect(result.dependencies).not.toContain(join(root, 'src/Main.tsrx'));
+		// A later loader can replace the disk component with one that returns a value.
+		const generated = evaluateCompiledFixtureCode<{ mount(container: HTMLElement): void }>(
+			String(result.content),
+			resourcePath,
+			'client',
+			{ './Main.tsrx': { default: () => 'replacement value' } },
+		);
+		const container = document.createElement('div');
+		generated.mount(container);
+		expect(container.textContent).toBe('replacement value');
+	});
+
+	it('keeps production watch builds syntax-only and out of the persistent module cache', () => {
+		const source = 'export function Watch(props: { label: string }) @{ <p>{props.label}</p> }\n';
+		const resourcePath = write(root, 'src/Watch.tsrx', source);
+		const result = transform({
+			root,
+			resourcePath,
+			source,
+			mode: 'production',
+			watch: true,
+			// A watch transform must not initialize a checker or read a tsconfig.
+			options: { textTypes: { tsconfig: join(root, 'missing-tsconfig.json') } },
+		});
+
+		expect(getOctaneRspackBuildInfo(result.module)?.transformKind).toBe('compile');
+		expect(result.cacheable).toContain(false);
+	});
+
+	it('keeps installed Octane sources outside the application type project', () => {
+		write(
+			root,
+			'node_modules/@fixture/raw/package.json',
+			JSON.stringify({ name: '@fixture/raw', dependencies: { octane: '*' } }),
+		);
+		const source = 'export function Raw() { return <span>ready</span>; }\n';
+		const resourcePath = write(root, 'node_modules/@fixture/raw/index.tsx', source);
+		const result = transform({
+			root,
+			resourcePath,
+			source,
+			mode: 'production',
+			options: { textTypes: { tsconfig: join(root, 'missing-tsconfig.json') } },
+		});
+
+		expect(getOctaneRspackBuildInfo(result.module)?.transformKind).toBe('compile');
+		expect(result.cacheable).not.toContain(false);
 	});
 
 	it('watches a manual-slot manifest that changes a plain TypeScript decision', () => {
@@ -425,10 +593,12 @@ describe('loader with the neutral compiler', () => {
 		);
 		const source = `import { useState } from 'octane';\nexport function useValue(): number { return useState(1)[0]; }\n`;
 		const resourcePath = write(root, 'src/pkg/hooks/hook.ts', source);
-		const skipped = transform({ root, resourcePath, source });
-		expect(skipped.content).toBe(source);
-		expect(skipped.dependencies).toContain(realpathSync(manifest));
-		expect(skipped.module.buildInfo).not.toHaveProperty('octane');
+		const manual = transform({ root, resourcePath, source });
+		// Provider adaptation still owns the module, while its base-hook call
+		// keeps the authored argument list instead of receiving another slot.
+		expect(String(manual.content)).toContain('useState(1)[0]');
+		expect(manual.dependencies).toContain(realpathSync(manifest));
+		expect(manual.module.buildInfo.octane).toMatchObject({ transformKind: 'slots' });
 
 		writeFileSync(manifest, '{"name":"nested","octane":{"hookSlots":{"manual":[]}}}\n');
 		const compiled = transform({ root, resourcePath, source });

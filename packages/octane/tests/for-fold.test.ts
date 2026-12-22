@@ -1,7 +1,7 @@
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'octane/compiler';
 import * as ServerRT from 'octane/server';
 import { mount } from './_helpers';
 import { hydrateRoot, flushSync } from '../src/index.js';
@@ -9,15 +9,11 @@ import { RetList, AtList, RetListApp } from './_fixtures/for-fold.tsrx';
 
 const FIXTURE = join(process.cwd(), 'packages/octane/tests/_fixtures/for-fold.tsrx');
 function serverModule(): Record<string, any> {
-	let { code } = compile(readFileSync(FIXTURE, 'utf8'), 'for-fold.tsrx', { mode: 'server' });
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export function (\w+)/g, 'const $1 = __exports.$1 = function $1');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(ServerRT, {});
+	return loadCompiledFixtureSource(readFileSync(FIXTURE, 'utf8'), {
+		id: 'for-fold.tsrx',
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
 
 const ITEMS = [
@@ -89,5 +85,42 @@ describe('folded @for hydrates against the @{} oracle markup', () => {
 		]);
 		root.unmount();
 		container.remove();
+	});
+});
+
+describe('a folded @for key that reads its component', () => {
+	const ROWS = '<li>{x as string}</li>';
+	const FORMS = {
+		'inline @{}': (key: string) =>
+			`@{ const prefix = props.group; <ul>@for (const x of props.xs; key ${key}) { ${ROWS} }</ul> }`,
+		'returned JSX': (key: string) =>
+			`{ const prefix = props.group; return <ul>@for (const x of props.xs; key ${key}) { ${ROWS} }</ul>; }`,
+		'setup value': (key: string) =>
+			`@{ const prefix = props.group; const rows = @for (const x of props.xs; key ${key}) { ${ROWS} }; <ul>{rows}</ul> }`,
+		'callback value': (key: string) =>
+			`@{ const list = (prefix: string) => @for (const x of props.xs; key ${key}) { ${ROWS} }; <ul>{list(props.group)}</ul> }`,
+	};
+	const CASES = Object.keys(FORMS).flatMap((form) =>
+		[false, true].flatMap((dev) => [
+			{ form, dev, key: 'prefix + x' },
+			{ form, dev, key: 'props.group + x' },
+		]),
+	);
+
+	it.each(CASES)('$form, key $key (dev: $dev)', ({ form, key, dev }) => {
+		const { App } = loadCompiledFixtureSource<any>(
+			`export function App(props: { group: string; xs: string[] }) ${FORMS[form as keyof typeof FORMS](key)}`,
+			{ id: 'for-fold-key.tsrx', mode: 'client', compileOptions: { dev } },
+		);
+		const r = mount(App, { group: 'g', xs: ['a', 'b'] });
+		const [a, b] = r.findAll('li');
+		r.update(App, { group: 'g', xs: ['b', 'a'] });
+		expect(r.findAll('li').map((li) => li.textContent)).toEqual(['b', 'a']);
+		expect(r.findAll('li')).toEqual([b, a]);
+		// Another group gives every row another key, so no row survives.
+		r.update(App, { group: 'h', xs: ['b', 'a'] });
+		expect(r.findAll('li').map((li) => li.textContent)).toEqual(['b', 'a']);
+		expect(r.findAll('li').filter((li) => li === a || li === b)).toEqual([]);
+		r.unmount();
 	});
 });

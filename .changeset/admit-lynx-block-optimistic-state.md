@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Give host-neutral `useOptimistic` Action-owned overlays: optimistic updates

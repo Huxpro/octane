@@ -11,21 +11,10 @@
     "integrity": "sha256:01177da508a5551b38908e3da7ce51601f140fd35497e3b3daf73af58f75e67c",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "insufficient",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "insufficient", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/three/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
-    "tests": {
-      "roots": ["packages/three/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "source": { "roots": ["packages/three/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
+    "tests": { "roots": ["packages/three/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +27,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -148,7 +137,7 @@
         {
           "path": "packages/three/tests/hooks.test.ts",
           "role": "test",
-          "sha256": "4a8b86de71e2efb52e380be2ef481f6ae16f0d1aebd0ce654961b5871d7cb967",
+          "sha256": "aae7a0d04cdf0edafaf3fa214c50b06742caf050107a17788639fc1348f843a8",
           "cases": [
             {
               "id": "adapted:three-build-graph",
@@ -305,12 +294,12 @@
         {
           "path": "packages/three/typetests/renderer-local.test.ts",
           "role": "support",
-          "sha256": "effaff52eb7cc8acfbc6e9fa9ea98fff5a02e1e7f3fd98ba209173338b9a6fb0"
+          "sha256": "5f4dcea1d6fab8ab013fd0c14162780a659760a51539e6bad43d425cb1d4c5d1"
         },
         {
           "path": "packages/three/typetests/subpath-api.test.ts",
           "role": "support",
-          "sha256": "4df4057a721045721d74de618b3849e58bbce66bf8fb5b7ce713eddc5656e5eb"
+          "sha256": "653286f90e45ed269849efaa8fdbe64151eba24027b8e42c07a976ed5c113746"
         }
       ]
     }

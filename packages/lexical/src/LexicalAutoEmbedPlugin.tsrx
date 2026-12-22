@@ -1,30 +1,40 @@
 // Ported from @lexical/react/src/LexicalAutoEmbedPlugin.tsx. Watches pasted
 // AutoLink/Link nodes that match an embed config (YouTube, tweet, …) and shows a
 // node menu offering to replace the link with an embed node. Built on the ported
-// LexicalNodeMenuPlugin. Typed surface + AutoEmbedOption live in autoEmbedShared.ts.
+// LexicalNodeMenuPlugin. Typed surface + AutoEmbedOption live in
+// LexicalAutoEmbedPluginUtils.ts.
 import { $isLinkNode, AutoLinkNode, LinkNode } from '@lexical/link';
-import type { AutoEmbedOption, EmbedConfig } from './autoEmbedShared';
-import { INSERT_EMBED_COMMAND } from './autoEmbedShared';
+import type { AutoEmbedOption, EmbedConfig } from './LexicalAutoEmbedPluginUtils';
+import { INSERT_EMBED_COMMAND } from './LexicalAutoEmbedPluginUtils';
 import { useLexicalComposerContext } from './LexicalComposerContext';
 import { LexicalNodeMenuPlugin } from './LexicalNodeMenuPlugin.tsrx';
 import type { MenuRenderFn } from './shared/menuShared';
-import type { CommandListenerPriority, LexicalNode, NodeKey, NodeMutation } from 'lexical';
+import { objectKlassEquals } from '@lexical/utils';
+import type { CommandListenerPriority, LexicalNode, MutationListener, NodeKey } from 'lexical';
 import {
 	$getNodeByKey,
 	$getSelection,
+	$onUpdate,
+	COMMAND_PRIORITY_BEFORE_EDITOR,
 	COMMAND_PRIORITY_EDITOR,
 	COMMAND_PRIORITY_LOW,
 	mergeRegister,
+	PASTE_COMMAND,
 	PASTE_TAG,
 } from 'lexical';
 import { useCallback, useEffect, useMemo, useState } from 'octane';
 
-export { URL_MATCHER, INSERT_EMBED_COMMAND, AutoEmbedOption } from './autoEmbedShared';
+export { URL_MATCHER, INSERT_EMBED_COMMAND, AutoEmbedOption } from './LexicalAutoEmbedPluginUtils';
+export type { EmbedConfig, EmbedMatchResult } from './LexicalAutoEmbedPluginUtils';
 
 type LexicalAutoEmbedPluginProps<TEmbedConfig extends EmbedConfig> = {
 	embedConfigs: TEmbedConfig[];
 	onOpenEmbedModalForConfig?: (embedConfig: TEmbedConfig) => void;
-	getMenuOptions: (activeEmbedConfig: TEmbedConfig, embedFn: () => void, dismissFn: () => void) => AutoEmbedOption[];
+	getMenuOptions: (
+		activeEmbedConfig: TEmbedConfig,
+		embedFn: () => void,
+		dismissFn: () => void,
+	) => AutoEmbedOption[];
 	menuRenderFn?: MenuRenderFn<AutoEmbedOption>;
 	menuCommandPriority?: CommandListenerPriority;
 };
@@ -49,38 +59,33 @@ export function LexicalAutoEmbedPlugin<TEmbedConfig extends EmbedConfig>(
 		setActiveEmbedConfig(null);
 	}, []);
 
-	const checkIfLinkNodeIsEmbeddable = useCallback(async (key: NodeKey) => {
-		const url = editor.read('latest', function () {
-			const linkNode = $getNodeByKey(key);
-			if ($isLinkNode(linkNode)) {
-				return linkNode.getURL();
+	const checkIfLinkNodeIsEmbeddable = useCallback(
+		async (key: NodeKey) => {
+			const url = editor.read('latest', function () {
+				const linkNode = $getNodeByKey(key);
+				if ($isLinkNode(linkNode)) {
+					return linkNode.getURL();
+				}
+			});
+			if (url === undefined) {
+				return;
 			}
-		});
-		if (url === undefined) {
-			return;
-		}
-		for (const embedConfig of embedConfigs) {
-			const urlMatch = await Promise.resolve(embedConfig.parseUrl(url));
-			if (urlMatch != null) {
-				setActiveEmbedConfig(embedConfig);
-				setNodeKey(key);
+			for (const embedConfig of embedConfigs) {
+				const urlMatch = await Promise.resolve(embedConfig.parseUrl(url));
+				if (urlMatch != null) {
+					setActiveEmbedConfig(embedConfig);
+					setNodeKey(key);
+				}
 			}
-		}
-	}, [editor, embedConfigs]);
+		},
+		[editor, embedConfigs],
+	);
 
 	useEffect(() => {
-		const listener = (
-			nodeMutations: Map<NodeKey, NodeMutation>,
-			{
-				updateTags,
-				dirtyLeaves,
-			}: {
-				updateTags: Set<string>;
-				dirtyLeaves: Set<string>;
-			},
-		) => {
+		let isSingleTokenPaste = false;
+		const listener: MutationListener = (nodeMutations, { updateTags }) => {
 			for (const [key, mutation] of nodeMutations) {
-				if (mutation === 'created' && updateTags.has(PASTE_TAG) && dirtyLeaves.size <= 3) {
+				if (mutation === 'created' && updateTags.has(PASTE_TAG) && isSingleTokenPaste) {
 					checkIfLinkNodeIsEmbeddable(key);
 				} else if (key === nodeKey) {
 					reset();
@@ -88,8 +93,24 @@ export function LexicalAutoEmbedPlugin<TEmbedConfig extends EmbedConfig>(
 			}
 		};
 		return mergeRegister(
-			...[LinkNode, AutoLinkNode].map(
-				(Klass) => editor.registerMutationListener(Klass, (...args) => listener(...args), {
+			editor.registerCommand(
+				PASTE_COMMAND,
+				(event) => {
+					isSingleTokenPaste =
+						objectKlassEquals(event, ClipboardEvent) &&
+						event.clipboardData !== null &&
+						/^\S+$/.test(event.clipboardData.getData('text/plain'));
+					if (isSingleTokenPaste) {
+						$onUpdate(() => {
+							isSingleTokenPaste = false;
+						});
+					}
+					return false;
+				},
+				COMMAND_PRIORITY_BEFORE_EDITOR,
+			),
+			...[LinkNode, AutoLinkNode].map((Klass) =>
+				editor.registerMutationListener(Klass, listener, {
 					skipInitialization: true,
 				}),
 			),
@@ -113,32 +134,35 @@ export function LexicalAutoEmbedPlugin<TEmbedConfig extends EmbedConfig>(
 		);
 	}, [editor, embedConfigs, onOpenEmbedModalForConfig]);
 
-	const embedLinkViaActiveEmbedConfig = useCallback(async function () {
-		if (activeEmbedConfig != null && nodeKey != null) {
-			const linkNode = editor.read('latest', () => {
-				const node = $getNodeByKey(nodeKey);
-				if ($isLinkNode(node)) {
-					return node;
-				}
-				return null;
-			});
+	const embedLinkViaActiveEmbedConfig = useCallback(
+		async function () {
+			if (activeEmbedConfig != null && nodeKey != null) {
+				const linkNode = editor.read('latest', () => {
+					const node = $getNodeByKey(nodeKey);
+					if ($isLinkNode(node)) {
+						return node;
+					}
+					return null;
+				});
 
-			if ($isLinkNode(linkNode)) {
-				const result = await Promise.resolve(activeEmbedConfig.parseUrl(linkNode.__url));
-				if (result != null) {
-					editor.update(() => {
-						if (!$getSelection()) {
-							linkNode.selectEnd();
-						}
-						activeEmbedConfig.insertNode(editor, result);
-						if (linkNode.isAttached()) {
-							linkNode.remove();
-						}
-					});
+				if ($isLinkNode(linkNode)) {
+					const result = await Promise.resolve(activeEmbedConfig.parseUrl(linkNode.__url));
+					if (result != null) {
+						editor.update(() => {
+							if (!$getSelection()) {
+								linkNode.selectEnd();
+							}
+							activeEmbedConfig.insertNode(editor, result);
+							if (linkNode.isAttached()) {
+								linkNode.remove();
+							}
+						});
+					}
 				}
 			}
-		}
-	}, [activeEmbedConfig, editor, nodeKey]);
+		},
+		[activeEmbedConfig, editor, nodeKey],
+	);
 
 	const options = useMemo(() => {
 		return activeEmbedConfig != null && nodeKey != null
@@ -146,26 +170,27 @@ export function LexicalAutoEmbedPlugin<TEmbedConfig extends EmbedConfig>(
 			: [];
 	}, [activeEmbedConfig, embedLinkViaActiveEmbedConfig, getMenuOptions, nodeKey, reset]);
 
-	const onSelectOption = useCallback((
-		selectedOption: AutoEmbedOption,
-		targetNode: LexicalNode | null,
-		closeMenu: () => void,
-	) => {
-		editor.update(() => {
-			selectedOption.onSelect(targetNode);
-			closeMenu();
-		});
-	}, [editor]);
+	const onSelectOption = useCallback(
+		(selectedOption: AutoEmbedOption, targetNode: LexicalNode | null, closeMenu: () => void) => {
+			editor.update(() => {
+				selectedOption.onSelect(targetNode);
+				closeMenu();
+			});
+		},
+		[editor],
+	);
 
 	if (nodeKey == null) {
 		return null;
 	}
-	return <LexicalNodeMenuPlugin
-		nodeKey={nodeKey}
-		onClose={reset}
-		onSelectOption={onSelectOption}
-		options={options}
-		menuRenderFn={menuRenderFn}
-		commandPriority={menuCommandPriority}
-	/>;
+	return (
+		<LexicalNodeMenuPlugin
+			nodeKey={nodeKey}
+			onClose={reset}
+			onSelectOption={onSelectOption}
+			options={options}
+			menuRenderFn={menuRenderFn}
+			commandPriority={menuCommandPriority}
+		/>
+	);
 }

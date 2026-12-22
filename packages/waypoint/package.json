@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/waypoint",
-  "version": "0.0.2",
+  "version": "0.0.48",
   "license": "MIT",
   "type": "module",
   "octane": {
@@ -38,12 +38,12 @@
   },
   "scripts": {
     "test": "pnpm upstream:verify && vitest run --root ../.. --config vitest.config.js --project waypoint --project waypoint-ssr --project waypoint-differential --project waypoint-browser",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json",
+    "typecheck": "octane-tsc -p tsconfig.json",
     "upstream:materialize": "node ../../scripts/react-port/materialize.mjs run --package-dir .",
     "upstream:verify": "node ../../scripts/react-port/materialize.mjs run --check --package-dir ."
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

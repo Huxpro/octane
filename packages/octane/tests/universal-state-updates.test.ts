@@ -6,8 +6,13 @@ import {
 	defineUniversalComponent,
 	flushUniversalSync,
 	startTransition,
+	universalComponent,
+	universalFor,
 	universalPlan,
+	universalProps,
 	universalValue,
+	useLayoutEffect,
+	useRef,
 	useState,
 } from '../src/universal-native.js';
 
@@ -117,6 +122,10 @@ describe('universal queued state values', () => {
 		});
 		expect(state.container.children[0].props.value).toBe(6);
 		state.flush();
+		// The transition renders in a host task, never on the microtask flush; a
+		// synchronous drain renders it at once.
+		expect(state.container.children[0].props.value).toBe(6);
+		flushUniversalSync(() => {});
 		expect(state.container.children[0].props.value).toBe(101);
 		state.root.unmount();
 	});
@@ -156,5 +165,335 @@ describe('universal queued state values', () => {
 		state.root.render(state.Scene, {});
 		expect(state.container.children[0].props.value).toBe(10);
 		state.root.unmount();
+	});
+
+	it('keeps ancestor ref writes local across keyed siblings, nested preparations, and a retry', () => {
+		const ids = Array.from({ length: 32 }, (_, index) => `item-${index}`);
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		const nestedContainer = createObjectContainer();
+		const nestedRoot = createUniversalRoot(nestedContainer, createObjectDriver());
+		const rowPlan = universalPlan('object', {
+			kind: 'host',
+			type: 'ref-row',
+			bindings: [
+				['id', 0],
+				['before', 1],
+				['after', 2],
+				['predecessor', 3],
+			],
+		});
+		const nestedPlan = universalPlan('object', {
+			kind: 'host',
+			type: 'nested-ref-result',
+			bindings: [['value', 0]],
+		});
+		const lifecycle: string[] = [];
+		const nestedReads: Array<{ outer: string; ownBefore: string; ownAfter: string }> = [];
+		const resumedReads: string[] = [];
+		const rowRefs = new Map<string, { current: string }>();
+		let sharedRef!: { current: string };
+		let nestedRef!: { current: string };
+		const Nested = defineUniversalComponent(
+			'object',
+			({ outer, version }: { outer: { current: string }; version: string }) => {
+				const own = useRef('nested:seed', 'nested-ref');
+				nestedRef = own;
+				const outerValue = outer.current;
+				const ownBefore = own.current;
+				own.current = `nested:${version}`;
+				nestedReads.push({ outer: outerValue, ownBefore, ownAfter: own.current });
+				return universalValue(nestedPlan, [outerValue]);
+			},
+		);
+		const Row = defineUniversalComponent(
+			'object',
+			({
+				id,
+				version,
+				shared,
+				nested,
+				previousId,
+			}: {
+				id: string;
+				version: string;
+				shared: { current: string };
+				nested: boolean;
+				previousId: string | null;
+			}) => {
+				const own = useRef('row:seed', 'row-ref');
+				rowRefs.set(id, own);
+				const predecessor = previousId === null ? null : rowRefs.get(previousId)!.current;
+				own.current = `${version}:${id}`;
+				useLayoutEffect(
+					() => {
+						lifecycle.push(`mount:${id}`);
+						return () => lifecycle.push(`cleanup:${id}`);
+					},
+					[],
+					'row-effect',
+				);
+				const before = shared.current;
+				shared.current = `${version}:${id}`;
+				if (nested) {
+					const prepared = nestedRoot.prepare(Nested, { outer: shared, version: 'prepared' });
+					prepared.abort();
+					resumedReads.push(shared.current);
+				}
+				return universalValue(rowPlan, [id, before, shared.current, predecessor]);
+			},
+		);
+		const Scene = defineUniversalComponent(
+			'object',
+			({
+				order,
+				version,
+				retry = false,
+			}: {
+				order: string[];
+				version: string;
+				retry?: boolean;
+			}) => {
+				const [pass, setPass] = useState(0, 'scene-pass');
+				if (retry && pass === 0) setPass(1);
+				const shared = useRef('seed', 'shared-ref');
+				sharedRef = shared;
+				return universalFor(
+					order,
+					(id) => id,
+					(id, index) =>
+						universalComponent('object', Row, {
+							id,
+							version: `${version}:${pass}`,
+							shared,
+							nested: version === 'prepared' && id === 'item-16',
+							previousId: index === 0 ? null : order[index - 1],
+						}),
+				);
+			},
+		);
+
+		root.render(Scene, { order: ids, version: 'initial' });
+		const committedRef = sharedRef;
+		const originalRows = new Map(container.children.map((row) => [row.props.id, row]));
+		expect(container.children.map((row) => row.props.before)).toEqual([
+			'seed',
+			...ids.slice(0, -1).map((id) => `initial:0:${id}`),
+		]);
+		expect(sharedRef.current).toBe(`initial:0:${ids.at(-1)}`);
+		expect(container.children.map((row) => row.props.predecessor)).toEqual([
+			null,
+			...ids.slice(0, -1).map((id) => `initial:0:${id}`),
+		]);
+		expect(lifecycle.toSorted()).toEqual(ids.map((id) => `mount:${id}`).toSorted());
+		nestedRoot.render(Nested, { outer: sharedRef, version: 'initial' });
+		const nestedHost = nestedContainer.children[0];
+		expect(nestedHost.props.value).toBe(`initial:0:${ids.at(-1)}`);
+		expect(nestedRef.current).toBe('nested:initial');
+
+		const prepared = root.prepare(Scene, { order: ids, version: 'prepared' });
+		expect(prepared.status).toBe('prepared');
+		expect(nestedReads.at(-1)).toEqual({
+			outer: `initial:0:${ids.at(-1)}`,
+			ownBefore: 'nested:initial',
+			ownAfter: 'nested:prepared',
+		});
+		expect(resumedReads).toEqual(['prepared:0:item-16']);
+		prepared.abort();
+		expect(sharedRef).toBe(committedRef);
+		expect(sharedRef.current).toBe(`initial:0:${ids.at(-1)}`);
+		expect(nestedRef.current).toBe('nested:initial');
+		expect(nestedContainer.children[0]).toBe(nestedHost);
+		expect(nestedHost.props.value).toBe(`initial:0:${ids.at(-1)}`);
+		expect(container.children.map((row) => row.props.after)).toEqual(
+			ids.map((id) => `initial:0:${id}`),
+		);
+		expect(lifecycle).toHaveLength(ids.length);
+
+		const reversed = [...ids].reverse();
+		root.render(Scene, { order: reversed, version: 'retry', retry: true });
+		expect(sharedRef).toBe(committedRef);
+		expect(sharedRef.current).toBe(`retry:1:${reversed.at(-1)}`);
+		expect(container.children.map((row) => row.props.after)).toEqual(
+			reversed.map((id) => `retry:1:${id}`),
+		);
+		expect(container.children.map((row) => row.props.predecessor)).toEqual([
+			null,
+			...reversed.slice(0, -1).map((id) => `retry:1:${id}`),
+		]);
+		for (const row of container.children) expect(row).toBe(originalRows.get(row.props.id));
+		expect(lifecycle).toHaveLength(ids.length);
+		root.unmount();
+		nestedRoot.unmount();
+		expect(lifecycle.toSorted()).toEqual(
+			ids.flatMap((id) => [`mount:${id}`, `cleanup:${id}`]).toSorted(),
+		);
+	});
+
+	it('keeps a prepared ref write from events and outside reads until commit', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		const eventPlan = universalPlan('object', {
+			kind: 'host',
+			type: 'ref-event',
+			bindings: [
+				['value', 0],
+				['onSelect', 1],
+			],
+		});
+		const reads: string[] = [];
+		let latestRef!: { current: string };
+		const Scene = defineUniversalComponent('object', ({ value }: { value: string }) => {
+			const latest = useRef(value, 'latest-ref');
+			latest.current = value;
+			latestRef = latest;
+			return universalValue(eventPlan, [value, () => reads.push(`${value}:${latest.current}`)]);
+		});
+
+		root.render(Scene, { value: 'committed' });
+		const host = container.children[0];
+		const prepared = root.prepare(Scene, { value: 'prepared' });
+		if (prepared.status !== 'prepared') throw new Error('Expected a prepared update.');
+		// An event before commit runs the committed handler, and its ref read
+		// matches that handler's own props (#1254).
+		container.dispatchEvent(host, 'select', undefined);
+		expect(reads).toEqual(['committed:committed']);
+		expect(latestRef.current).toBe('committed');
+
+		prepared.commit();
+		container.dispatchEvent(host, 'select', undefined);
+		expect(reads).toEqual(['committed:committed', 'prepared:prepared']);
+		expect(latestRef.current).toBe('prepared');
+		root.unmount();
+	});
+
+	it('stops a layout effect that updates state on every commit with the drain-limit error', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		let start!: () => void;
+		const Loop = defineUniversalComponent('object', () => {
+			const [count, setCount] = useState(0, 'count');
+			const [looping, setLooping] = useState(false, 'looping');
+			start = () => setLooping(true);
+			useLayoutEffect(
+				() => {
+					if (looping) setCount(count + 1);
+				},
+				undefined,
+				'loop-effect',
+			);
+			return universalValue(valuePlan, [count]);
+		});
+		root.render(Loop, {});
+		try {
+			expect(() => flushUniversalSync(() => start())).toThrow(
+				'flushUniversalSync(): scheduler did not stabilize after 100 iterations — likely an infinite render loop',
+			);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('retries a keyed render without publishing abandoned children or effects', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		const effects: string[] = [];
+		const events: string[] = [];
+		const rowPlan = universalPlan('object', { kind: 'host', type: 'row', propsSlot: 0 });
+		const Row = defineUniversalComponent(
+			'object',
+			({ id, version }: { id: string; version: string }) => {
+				const [clicks, setClicks] = useState(0, 'clicks');
+				useLayoutEffect(
+					() => {
+						effects.push(`mount:${id}:${version}`);
+						return () => effects.push(`cleanup:${id}:${version}`);
+					},
+					[version],
+					'row-effect',
+				);
+				return universalValue(rowPlan, [
+					universalProps([
+						['set', 'id', id],
+						['set', 'version', version],
+						['set', 'clicks', clicks],
+						[
+							'set',
+							'onPress',
+							() => {
+								events.push(`${id}:${version}:${clicks}`);
+								setClicks((value) => value + 1);
+							},
+						],
+					]),
+				]);
+			},
+		);
+		const Scene = defineUniversalComponent('object', ({ advance }: { advance: boolean }) => {
+			const [stage, setStage] = useState(0, 'stage');
+			if (advance && stage === 0) setStage(1);
+			const version = `${advance ? 'next' : 'initial'}:${stage}`;
+			useLayoutEffect(
+				() => {
+					effects.push(`mount:scene:${version}`);
+					return () => effects.push(`cleanup:scene:${version}`);
+				},
+				[version],
+				'scene-effect',
+			);
+			return universalFor(
+				stage === 0 ? ['stable', 'obsolete'] : ['stable', 'fresh'],
+				(id) => id,
+				(id) => universalComponent('object', Row, { id, version }),
+			);
+		});
+
+		root.render(Scene, { advance: false });
+		const [stable, obsolete] = container.children;
+		expect(container.children.map((row) => row.props.id)).toEqual(['stable', 'obsolete']);
+		expect(effects.sort()).toEqual([
+			'mount:obsolete:initial:0',
+			'mount:scene:initial:0',
+			'mount:stable:initial:0',
+		]);
+		effects.length = 0;
+
+		root.render(Scene, { advance: true });
+		const [survivor, fresh] = container.children;
+		expect(survivor).toBe(stable);
+		expect(fresh).not.toBe(obsolete);
+		expect(container.children.map((row) => `${row.props.id}:${row.props.version}`)).toEqual([
+			'stable:next:1',
+			'fresh:next:1',
+		]);
+		expect(effects.sort()).toEqual([
+			'cleanup:obsolete:initial:0',
+			'cleanup:scene:initial:0',
+			'cleanup:stable:initial:0',
+			'mount:fresh:next:1',
+			'mount:scene:next:1',
+			'mount:stable:next:1',
+		]);
+		expect(() => container.dispatchEvent(obsolete, 'press', undefined)).toThrow(
+			/unknown event target/,
+		);
+
+		flushUniversalSync(() => container.dispatchEvent(survivor, 'press', undefined));
+		expect(events).toEqual(['stable:next:1:0']);
+		expect(container.children[0]).toBe(stable);
+		expect(container.children[0].props.clicks).toBe(1);
+		flushUniversalSync(() => container.dispatchEvent(fresh, 'press', undefined));
+		expect(events).toEqual(['stable:next:1:0', 'fresh:next:1:0']);
+		expect(container.children[1]).toBe(fresh);
+		expect(container.children[1].props.clicks).toBe(1);
+
+		effects.length = 0;
+		root.unmount();
+		expect(effects.sort()).toEqual([
+			'cleanup:fresh:next:1',
+			'cleanup:scene:next:1',
+			'cleanup:stable:next:1',
+		]);
+		expect(container.children).toEqual([]);
 	});
 });

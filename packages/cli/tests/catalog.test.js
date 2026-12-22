@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseErrorReference } from '../src/commands/explain.js';
+import { parseErrorReference, parseStrongReference } from '../src/commands/explain.js';
 import { BINDINGS, resolveBinding } from '../src/data/index.js';
 import { createFixture, runCli } from './helpers/fixture.js';
 
@@ -29,7 +29,7 @@ describe('the shipped catalog', () => {
 		expect(resolveBinding('react-syntax-highlighter')?.binding.name).toBe(
 			'@octanejs/syntax-highlighter',
 		);
-		expect(resolveBinding('react-select')).toBe(null);
+		expect(resolveBinding('react-select')?.binding.name).toBe('@octanejs/select');
 	});
 
 	it('gives every binding a category and an upstream or an explicit absence', () => {
@@ -92,6 +92,40 @@ describe('octane explain', () => {
 		expect(result.exitCode).toBe(1);
 		expect(result.stderr).toMatch(/Unknown Octane error code 4242/);
 	});
+	it('finds a Strong code in a full code, a short code, a compile error, or its docs link', () => {
+		const code = 'OCTANE_STRONG_RENDER_REF_READ';
+		expect(parseStrongReference(code)).toBe(code);
+		expect(parseStrongReference('render_ref_read')).toBe(code);
+		expect(
+			parseStrongReference(
+				`src/App.tsrx:4:7: [${code}] Strong mode does not allow reading useRef.current during render.`,
+			),
+		).toBe(code);
+		expect(
+			parseStrongReference('https://octanejs.dev/docs/strong-mode#octane-strong-render-ref-read'),
+		).toBe(code);
+		expect(parseStrongReference('3')).toBe(null);
+	});
+
+	it('explains a Strong diagnostic with its replacement and migration recipes', async () => {
+		const report = (
+			await runCli(['explain', 'OCTANE_STRONG_RENDER_REF_WRITE', '--json'], { exec: noExec })
+		).json();
+
+		expect(report.code).toBe('OCTANE_STRONG_RENDER_REF_WRITE');
+		expect(report.replacement).toContain('useLazyRef');
+		expect(report.url).toBe('https://octanejs.dev/docs/strong-mode#octane-strong-render-ref-write');
+		expect(report.recipes.map((/** @type {{ id: string }} */ recipe) => recipe.id)).toEqual([
+			'lazy-ref',
+			'latest-ref',
+		]);
+	});
+
+	it('fails clearly on an unknown Strong code', async () => {
+		const result = await runCli(['explain', 'OCTANE_STRONG_NOT_A_RULE'], { exec: noExec });
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toMatch(/Unknown Strong diagnostic OCTANE_STRONG_NOT_A_RULE/);
+	});
 });
 
 describe('octane add', () => {
@@ -114,12 +148,16 @@ describe('octane add', () => {
 
 	it('says so when nothing ports the package, and suggests near names', async () => {
 		const { root } = fixture();
-		const result = await runCli(['add', 'react-select', '--cwd', root, '--no-install', '--json'], {
-			exec: noExec,
-		});
+		const result = await runCli(
+			['add', 'react-resizable', '--cwd', root, '--no-install', '--json'],
+			{ exec: noExec },
+		);
 
 		expect(result.exitCode).toBe(1);
-		expect(result.json().unavailable[0].requested).toBe('react-select');
+		expect(result.json().unavailable[0]).toMatchObject({
+			requested: 'react-resizable',
+			suggestions: expect.arrayContaining(['@octanejs/resizable-panels']),
+		});
 	});
 
 	it('installs through the project package manager', async () => {

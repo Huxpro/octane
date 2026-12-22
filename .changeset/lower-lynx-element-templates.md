@@ -1,8 +1,6 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Add a fail-closed compiler lowering from shared Lynx program IR to the public

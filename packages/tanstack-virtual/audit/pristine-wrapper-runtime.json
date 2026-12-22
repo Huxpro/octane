@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "project": "tanstack-virtual-pristine",
+  "roots": ["packages/tanstack-virtual/tests"],
+  "files": ["packages/tanstack-virtual/tests/upstream-original.test.ts"],
+  "tests": [
+    {
+      "id": "runtime:da4ce2926a35592d",
+      "file": "packages/tanstack-virtual/tests/upstream-original.test.ts",
+      "fullName": "runs all eleven pinned Virtual unit registrations unchanged"
+    }
+  ],
+  "snapshots": 0
+}

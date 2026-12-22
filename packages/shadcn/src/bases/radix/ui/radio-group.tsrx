@@ -4,7 +4,7 @@
 import { RadioGroup as RadioGroupPrimitive } from '@octanejs/radix';
 import { CircleIcon } from '@octanejs/lucide';
 
-import { cn } from '../../../lib/utils';
+import { cn } from 'cn';
 
 type Props = { className?: string } & Record<string, unknown>;
 
@@ -29,9 +29,7 @@ export function RadioGroupItem({ className, ...props }: Props) @{
 			data-slot="radio-group-indicator"
 			className="relative flex items-center justify-center"
 		>
-			<CircleIcon
-				className="absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 fill-primary"
-			/>
+			<CircleIcon className="absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 fill-primary" />
 		</RadioGroupPrimitive.Indicator>
 	</RadioGroupPrimitive.Item>
 }

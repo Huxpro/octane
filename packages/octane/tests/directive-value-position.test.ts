@@ -264,9 +264,7 @@ export function App() @{
 
 		for (const [label, typeSource] of positions) {
 			it(`keeps both arms for a directive in ${label}`, () => {
-				// The type view carries the arms regardless of whether the emitters can
-				// fold them — a module-level callback is rejected for output, but its
-				// arms still have to type-check.
+				// Every renderable arm must remain visible to the type checker.
 				const { code } = compileToVolarMappings(typeSource, 'App.tsrx') as { code: string };
 				expect(code).toContain('tsA');
 				expect(code).toContain('tsB');
@@ -382,7 +380,7 @@ export function App() @{
 					// that read it are declared outside the callback.
 					const bound =
 						mode === 'client'
-							? /const \[[^\]]*\brow\b[^\]]*\] = __extra/
+							? /const (?:row = __extra\[\d+\]|\{[^}]*\d+:\s*row\b[^}]*\} = __extra)/
 							: /const \[[^\]]*\brow\b[^\]]*\] = __props/;
 					expect(code).toMatch(bound);
 				});
@@ -400,7 +398,7 @@ export function App() @{
 					const { code } = compile(source, 'App.tsrx', { mode });
 					const bound =
 						mode === 'client'
-							? /const \[[^\]]*\brow\b[^\]]*\] = __extra/
+							? /const row = __extra\[\d+\]/
 							: /const \[[^\]]*\brow\b[^\]]*\] = __props/;
 					expect(code).toMatch(bound);
 				});
@@ -718,16 +716,10 @@ export function App() @{
 		});
 	});
 
-	describe('diagnostic for an unowned directive', () => {
-		// Every value position an unowned directive can occupy has to report the
-		// authored keyword. Reaching the printer instead yields
-		// `Not implemented: JSXIfExpression`, which names an internal node type and
-		// tells the author nothing about their source.
-		// What remains unowned is a directive inside a MODULE-level callback: there is
-		// no component context to compute an env tuple against, so its params cannot
-		// be threaded into the hoisted arms. Inside a component body the same shapes
-		// fold (see the capture tests above).
-		const unowned: [string, string][] = [
+	describe('module-level callback ownership', () => {
+		// A module-level callback owns its helpers, so its parameters remain in
+		// scope in every returned value position, including component props.
+		const moduleCallbacks: [string, string][] = [
 			[
 				'bare directive at an attribute value in a module-level callback',
 				`const render = (row: any) => <Cell slot={@if (row.ok) { <a /> } @else { <b /> }} />;
@@ -754,19 +746,53 @@ export function App(props: { rows: any[] }) @{
 			],
 		];
 
-		for (const [label, source] of unowned) {
+		for (const [label, source] of moduleCallbacks) {
 			for (const mode of ['client', 'server'] as const) {
-				it(`names the authored keyword for a ${label} (${mode})`, () => {
-					let message = '';
-					try {
-						compile(source, 'App.tsrx', { mode });
-					} catch (error) {
-						message = String((error as Error).message);
+				it(`renders a ${label} (${mode})`, () => {
+					const compiled = loadCompiledFixtureSource(
+						source + '\nfunction Cell(props) @{ <section>{props.slot}</section> }',
+						{ id: 'module-callback.tsrx', mode },
+					);
+					const on = { rows: [{ ok: true, xs: ['one'], k: 1 }] };
+					const off = { rows: [{ ok: false, xs: [], k: 2 }] };
+					if (mode === 'server') {
+						expect(ServerRuntime.renderToString(compiled.App, on).html).toContain('<a');
+						expect(ServerRuntime.renderToString(compiled.App, off).html).not.toContain('<a');
+					} else {
+						const result = mount(compiled.App, on);
+						try {
+							expect(result.findAll('a')).toHaveLength(1);
+							result.update(compiled.App, off);
+							expect(result.findAll('a')).toHaveLength(0);
+						} finally {
+							result.unmount();
+						}
 					}
-					expect(message).toMatch(/is not supported inside a module-level callback/);
-					// The authored spelling, not the parser's node type.
-					expect(message).toMatch(/`@(if|for|switch|try)`/);
-					expect(message).not.toMatch(/Not implemented/);
+				});
+			}
+		}
+
+		// A parameter default runs before the body, so the body cannot own a
+		// directive in it. Report it as an arrow component's default is reported.
+		for (const [label, source] of [
+			[
+				'an @{ } component',
+				`export function App({ on, slot = <h1>@if (on) { <a /> }</h1> }) @{ <div>{slot}</div> }`,
+			],
+			[
+				'a returned-JSX component',
+				`export function App({ on, slot = <h1>@if (on) { <a /> }</h1> }) { return <div>{slot}</div>; }`,
+			],
+			[
+				'an arrow component',
+				`export const App = ({ on, slot = <h1>@if (on) { <a /> }</h1> }) => <div>{slot}</div>;`,
+			],
+		]) {
+			for (const mode of ['client', 'server'] as const) {
+				it(`reports a directive in a parameter default of ${label} (${mode})`, () => {
+					expect(() => compile(source, 'App.tsrx', { mode })).toThrow(
+						expect.objectContaining({ code: 'OCTANE_MODULE_CALLBACK_DIRECTIVE' }),
+					);
 				});
 			}
 		}
@@ -785,5 +811,56 @@ export function App(props: { rows: any[] }) @{
 			const { code } = compile(source, 'App.tsrx', { mode: 'client' });
 			expect(code).toContain('from-tsrx');
 		});
+	});
+});
+
+// A production build checks what a call site reads before it renders the component
+// again. A directive reads names of its own, and reads the rest only in the arm
+// that renders, so neither can be checked from the call site.
+describe.each([true, false])('a directive as a component prop (dev: %s)', (dev) => {
+	it.each([
+		[
+			'the row of a @for',
+			'@for (const item of props.items; key item) { <li>{item as string}</li> }',
+			{ items: ['a', 'b'] },
+			'ab',
+			{ items: ['b', 'c'] },
+			'bc',
+		],
+		[
+			'a local of an arm',
+			`@if (props.user) { const label = props.user.name; <li>{label as string}</li> }`,
+			{ user: { name: 'a' } },
+			'a',
+			{ user: { name: 'b' } },
+			'b',
+		],
+		[
+			'a value its condition guards',
+			'@if (props.user) { <li>{props.user.name as string}</li> } @else { <li>nobody</li> }',
+			{ user: null },
+			'nobody',
+			{ user: { name: 'b' } },
+			'b',
+		],
+		[
+			'a local of a block inside an element',
+			`<li>@{ const label = props.user.name; <b>{label as string}</b> }</li>`,
+			{ user: { name: 'a' } },
+			'a',
+			{ user: { name: 'b' } },
+			'b',
+		],
+	])('renders and updates %s', (_, value, first, firstText, second, secondText) => {
+		const { App } = loadCompiledFixtureSource<any>(
+			`function List(props: { rows: unknown }) @{ <ul>{props.rows}</ul> }
+			export function App(props: any) @{ <List rows={${value}} /> }`,
+			{ id: 'directive-prop.tsrx', mode: 'client', compileOptions: { dev, hmr: false } },
+		);
+		const result = mount(App, first);
+		expect(result.find('ul').textContent).toBe(firstText);
+		result.update(App, second);
+		expect(result.find('ul').textContent).toBe(secondText);
+		result.unmount();
 	});
 });

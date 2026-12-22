@@ -47,6 +47,26 @@ function deferred<T>(): Deferred<T> {
 }
 
 describe('ReactFlushSync-test.js ports', () => {
+	it.each([
+		['omitted', () => flushSync()],
+		['undefined', () => flushSync(undefined)],
+		['null', () => flushSync(null)],
+	] as const)('flushSync commits a queued update when the callback is %s', (_, sync) => {
+		const r = mount(PhaseLogger);
+		flushEffects();
+		drainSchedLog();
+		try {
+			bumpPhaseLogger(1);
+			expect(drainSchedLog()).toEqual([]);
+			expect(sync()).toBeUndefined();
+			expect(drainSchedLog()).toEqual(['render:1', 'layout:1']);
+			flushEffects();
+			expect(drainSchedLog()).toEqual(['effect:1']);
+		} finally {
+			r.unmount();
+		}
+	});
+
 	it('flushSync with no scheduled render does NOT flush pending passive effects', () => {
 		// Per ReactFlushSync-test.js:269 — 'does not flush pending passive effects'.
 		// Passive effects queued by an earlier commit stay pending across an empty
@@ -302,20 +322,20 @@ describe('ReactUpdatePriority-test.js ports', () => {
 describe('ReactIncrementalUpdates-test.js ports', () => {
 	it('mixed transition+urgent updates in one event apply in dispatch order (final-state parity)', async () => {
 		// Per ReactIncrementalUpdates-test.js:46 — 'applies updates in order of
-		// priority'. React first commits only the urgent update ('a'), then
-		// replays the FULL queue in insertion order → final 'bca'. Octane has no
-		// lane-separated replay: the one batch applies b, c, a in dispatch order —
-		// the SAME final state, in a single render. (The intermediate urgent-only
-		// commit is the lane mechanism and is not observable here — see triage.)
+		// priority'. React first renders only the urgent update ('a'), then
+		// replays the FULL queue in insertion order → final 'bca'. Octane does the
+		// same (#3221): the urgent render skips the transition's updates, and the
+		// transition's render rebases the urgent one onto them. act() drains both
+		// renders in one flush, so the intermediate 'a' is not committed here
+		// (transition-flush-task.test.ts observes it across the task boundary).
 		const r = mount(LabelState);
 		const base = getLabelRenders();
 		await act(() => {
 			dispatchMixedPriority();
 		});
 		expect(r.find('#label').textContent).toBe('bca');
-		// One batch → one re-render (React takes two commits to reach the same
-		// state; octane's single-queue batching folds them).
-		expect(getLabelRenders()).toBe(base + 1);
+		// Two renders, as React: the urgent lane, then the transition lane.
+		expect(getLabelRenders()).toBe(base + 2);
 		r.unmount();
 	});
 });

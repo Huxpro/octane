@@ -1,4 +1,87 @@
-import { createElement, memo, use, useState, useTransition } from 'octane';
+import {
+	createElement,
+	memo,
+	use,
+	useEffect,
+	useState,
+	useTransition,
+	ViewTransition,
+	type OctaneNode,
+} from 'octane';
+
+export interface ReturnedContentProps {
+	label: string;
+	count: number;
+	onIncrement: () => void;
+	log: (entry: string) => void;
+	onRef: (node: HTMLButtonElement | null) => void;
+}
+
+export interface OptionalReturnProps {
+	shown: boolean;
+	item?: { title: string };
+	label: string;
+	empty?: 'bare' | 'fallthrough';
+	log: ReturnedContentProps['log'];
+	onRef: ReturnedContentProps['onRef'];
+}
+
+export function ReturnedContent(props: ReturnedContentProps) @{
+	const [count, setCount] = useState(0);
+	useEffect(() => {
+		props.log('mount');
+		return () => props.log('cleanup');
+	});
+	<button
+		class="returned-content"
+		ref={props.onRef}
+		onClick={() => {
+			setCount(count + 1);
+			props.onIncrement();
+		}}
+	>
+		{props.label + ':' + props.count + ':' + count}
+	</button>
+}
+
+export function UndefinedBranch(props: OptionalReturnProps) {
+	const [count, setCount] = useState(0);
+	return props.shown ? (
+		<ReturnedContent
+			label={props.label}
+			count={count}
+			onIncrement={() => setCount(count + 1)}
+			log={props.log}
+			onRef={props.onRef}
+		/>
+	) : (
+		(undefined as never)
+	);
+}
+
+export function OptionalTransition(props: OptionalReturnProps) {
+	const [count, setCount] = useState(0);
+	return (
+		props.item && (
+			<ViewTransition exit="auto" default="none">
+				<ReturnedContent
+					label={props.item.title}
+					count={count}
+					onIncrement={() => setCount(count + 1)}
+					log={props.log}
+					onRef={props.onRef}
+				/>
+			</ViewTransition>
+		)
+	);
+}
+
+export function ReturnedOutputWithSibling(props: OptionalReturnProps & { read: () => string }) @{
+	<section class="returned-siblings">
+		<UndefinedBranch shown={props.shown} label={props.label} log={props.log} onRef={props.onRef} />
+		<p class="returned-sibling">{props.read() as string}</p>
+	</section>
+}
 
 // A component used at a `<Foo/>` site need not return JSX — it can return a
 // primitive (coerced to text) or take an early return. "Component-ness" is the
@@ -76,7 +159,11 @@ export function Outputless(props) @{
 
 	if (props.mode === 'text') return props.label;
 	if (props.mode === 'host') {
-		return <b class="outputless-host" onClick={() => setCount(count + 1)}>{count as string}</b>;
+		return (
+			<b class="outputless-host" onClick={() => setCount(count + 1)}>
+				{count as string}
+			</b>
+		);
 	}
 }
 
@@ -100,6 +187,85 @@ export function NestedOutputless(props) @{
 export function NestedMixedInline(props) @{
 	<main class="mixed-parent">
 		<MixedInline mode={props.mode} label={props.label} detail={props.detail} />
+	</main>
+}
+
+const GuardedCounter = memo(function GuardedCounter({ shown }: { shown: boolean }) @{
+	if (!shown) return null;
+	const [count, setCount] = useState(1);
+	<button onClick={() => setCount(count + 1)}>{count as number}</button>
+});
+
+export function GuardedMemoApp({ shown }: { shown: boolean }) @{
+	<main>
+		<GuardedCounter shown={shown} />
+	</main>
+}
+
+const NestedGuardedCounter = memo(function NestedGuardedCounter({ shown }: { shown: boolean }) @{
+	if (!shown) return null;
+	const [count, setCount] = useState(1);
+	<button onClick={() => setCount(count + 1)}>{count as number}</button>
+});
+
+export function GuardedOwnerMemoApp({
+	shown,
+	active = true,
+}: {
+	shown: boolean;
+	active?: boolean;
+}) @{
+	if (!active) return null;
+	<main>
+		<NestedGuardedCounter shown={shown} />
+	</main>
+}
+
+const guardedState = useState;
+const GuardedAliasedCounter = memo!(
+	function GuardedAliasedCounter({ shown }: { shown: boolean }) @{
+		if (!shown) return null;
+		const [count, setCount, getCount] = guardedState(1);
+		<button onClick={() => setCount(getCount() + 1)}>{count as number}</button>
+	}!,
+)!;
+
+export function GuardedAliasedMemoApp({ shown }: { shown: boolean }) @{
+	<main>
+		<GuardedAliasedCounter shown={shown} />
+	</main>
+}
+
+// Exported, so its callback keeps the authored null return.
+export const ExportedGuardedCounter = memo(function ExportedGuardedCounter({
+	shown,
+}: {
+	shown: boolean;
+}) @{
+	if (!shown) return null;
+	const [count, setCount] = useState(1);
+	<button onClick={() => setCount(count + 1)}>{count as number}</button>
+});
+
+export function GuardedExportedMemoApp({ shown }: { shown: boolean }) @{
+	<main>
+		<ExportedGuardedCounter shown={shown} />
+	</main>
+}
+
+const EscapedGuardedCounter = memo!(
+	function EscapedGuardedCounter({ shown }: { shown: boolean }) @{
+		if (!shown) return null;
+		<output>shown</output>
+	}!,
+)!;
+
+export function EscapedGuardedMemoApp() @{
+	const call = EscapedGuardedCounter.type as (props: { shown: boolean }) => OctaneNode;
+	const result = call({ shown: false });
+	<main>
+		<span>{String(result)}</span>
+		<EscapedGuardedCounter shown={true} />
 	</main>
 }
 
@@ -138,14 +304,16 @@ export function MixedTransitionApp(props) @{
 	<div>
 		<button
 			class="mixed-transition-swap"
-			onClick={() => start(() => {
-				setMode(props.nextMode);
-				setPromise(props.nextPromise);
-			})}
-		>{'swap'}</button>
-		<span class="mixed-transition-pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
+			onClick={() =>
+				start(() => {
+					setMode(props.nextMode);
+					setPromise(props.nextPromise);
+				})
+			}
+		>
+			{'swap'}
+		</button>
+		<span class="mixed-transition-pending">{isPending ? 'pending' : 'idle'}</span>
 		<div class="mixed-transition-stage">
 			@try {
 				<MixedTransitionOutput
@@ -159,4 +327,50 @@ export function MixedTransitionApp(props) @{
 			}
 		</div>
 	</div>
+}
+
+export function GuardedInlineChild({ shown }: { shown: boolean }) @{
+	<main>
+		{() => @{
+			if (!shown) return null;
+			const [count, setCount, getCount] = useState(1);
+			<button onClick={() => setCount(getCount() + 1)}>{count as number}</button>
+		}}
+	</main>
+}
+
+function RenderTimeHost(props: { render: (text: string) => OctaneNode; text: string }) @{
+	<p>{props.render(props.text)}</p>
+}
+
+function EventHost(props: { render: (text: string) => OctaneNode; text: string }) @{
+	const [called, setCalled] = useState<OctaneNode>(null);
+	<>
+		<button onClick={() => setCalled(props.render(props.text))}>{'call'}</button>
+		<output>{called}</output>
+	</>
+}
+
+// A template that can return is a function that returns its output, so a host
+// may call it, as it may call the same function written inline as the prop.
+export function SetupTemplateCalls({ text }: { text: string }) @{
+	const render = (value: string) => @{
+		if (!value) return null;
+		<b>{value as string}</b>
+	};
+	<main>
+		<RenderTimeHost render={render} text={text} />
+		<EventHost render={render} text={text} />
+	</main>
+}
+
+export function ValueReturnInlineChild({ mode }: { mode: 'text' | 'none' | 'template' }) @{
+	<main>
+		{() => @{
+			if (mode === 'text') return 'plain';
+			if (mode === 'none') return null;
+			const [count, setCount, getCount] = useState(1);
+			<button onClick={() => setCount(getCount() + 1)}>{count as number}</button>
+		}}
+	</main>
 }

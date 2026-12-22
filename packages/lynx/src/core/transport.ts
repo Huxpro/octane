@@ -406,6 +406,7 @@ interface RunningBackgroundCall {
 }
 
 let NEXT_READY_REQUEST = 1;
+const READINESS_SIGNAL_DELAY_MS = 16;
 const MAX_DISPOSE_ATTEMPTS = 3;
 const MAX_QUEUED_THREAD_CALLS = 128;
 
@@ -537,7 +538,8 @@ export function createLynxBackgroundTransport(
 	let programManifestBatchPrepared = false;
 	let postFirstTreeLazyPublicInstances = false;
 	let deferredFirstTreeCapabilities: LynxMainThreadCapabilities | undefined;
-	let readinessRetrySent = false;
+	let readinessSignal: ReturnType<typeof setTimeout> | null = null;
+	let readinessRequested = false;
 	let disposeDeferred: Deferred<void> | null = null;
 	let disposeIdentity: UniversalTransportIdentity | null = null;
 	let disposeAttempts = 0;
@@ -599,7 +601,6 @@ export function createLynxBackgroundTransport(
 			);
 		}
 	};
-
 	const reportEncodingDiagnostic = (error: Error): void => {
 		report(error);
 	};
@@ -943,12 +944,19 @@ export function createLynxBackgroundTransport(
 		runningBackgroundCalls.clear();
 	};
 
+	const stopReadinessSignal = (): void => {
+		if (readinessSignal === null) return;
+		clearTimeout(readinessSignal);
+		readinessSignal = null;
+	};
+
 	const closeClientState = (
 		error: Error,
 		preserveDisposeResolution: boolean,
 		notifyMain = true,
 	): boolean => {
 		if (closedError !== null) return false;
+		stopReadinessSignal();
 		closeThreadCalls(error, notifyMain);
 		// Nothing will acknowledge a held native event once the transport closes.
 		dropDeferredNativeEvents();
@@ -972,6 +980,50 @@ export function createLynxBackgroundTransport(
 	const closeInternal = (error: Error, preserveDisposeResolution: boolean) => {
 		if (!closeClientState(error, preserveDisposeResolution)) return;
 		detachReceiver();
+	};
+
+	const sendReadinessSignal = (): void => {
+		readinessSignal = null;
+		if (closedError !== null || readyReceived || readyDeferred.settled) {
+			return;
+		}
+		const retry = readinessRequested;
+		readinessRequested = true;
+		try {
+			dispatch(readinessRequest);
+		} catch (error) {
+			const development =
+				typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__;
+			closeInternal(
+				report(
+					error,
+					retry
+						? development
+							? 'Octane Lynx failed to retry main readiness.'
+							: 'Octane Lynx OL217'
+						: development
+							? 'Octane Lynx failed to request main readiness.'
+							: 'Octane Lynx OL249',
+				),
+				false,
+			);
+			return;
+		}
+		if (closedError === null && !readyReceived && !readyDeferred.settled) {
+			readinessSignal = setTimeout(sendReadinessSignal, READINESS_SIGNAL_DELAY_MS);
+		}
+	};
+
+	const startReadinessSignal = (): void => {
+		if (
+			closedError !== null ||
+			readyReceived ||
+			readyDeferred.settled ||
+			readinessSignal !== null
+		) {
+			return;
+		}
+		sendReadinessSignal();
 	};
 
 	const queuePageDestroyHandler = (): void => {
@@ -1124,23 +1176,11 @@ export function createLynxBackgroundTransport(
 
 	const handleReady = (message: LynxMainReadyReply) => {
 		if (message.request === LYNX_READY_ANNOUNCEMENT_REQUEST) {
-			if (readyReceived || readyDeferred.settled || readinessRetrySent) return;
+			if (readyReceived || readyDeferred.settled) return;
 			// Request 0 is only an availability hint. Re-send this transport's
 			// correlation ID so main can order queued page data before the reply.
-			readinessRetrySent = true;
-			try {
-				dispatch(readinessRequest);
-			} catch (error) {
-				closeInternal(
-					report(
-						error,
-						typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__
-							? 'Octane Lynx failed to retry main readiness.'
-							: 'Octane Lynx OL217',
-					),
-					false,
-				);
-			}
+			stopReadinessSignal();
+			startReadinessSignal();
 			return;
 		}
 		if (message.request !== readyRequest) {
@@ -1180,6 +1220,7 @@ export function createLynxBackgroundTransport(
 				((adoptingFirstTree && firstTreeProgramManifests) || initialAddressedProgramManifests),
 		);
 		readyReceived = true;
+		stopReadinessSignal();
 		readyDeferred.resolve(undefined);
 	};
 
@@ -1959,20 +2000,8 @@ export function createLynxBackgroundTransport(
 	}
 	if (pageDestroyedBeforeReady) {
 		handlePageDestroy();
-	} else if (closedError === null && !readyReceived && !readinessRetrySent) {
-		try {
-			dispatch(readinessRequest);
-		} catch (error) {
-			closeInternal(
-				report(
-					error,
-					typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__
-						? 'Octane Lynx failed to request main readiness.'
-						: 'Octane Lynx OL249',
-				),
-				false,
-			);
-		}
+	} else {
+		startReadinessSignal();
 	}
 
 	const transport: LynxBackgroundTransport = {

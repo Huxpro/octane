@@ -77,6 +77,35 @@ function validate_render_route(route) {
 	if (status !== undefined && (typeof status !== 'number' || !Number.isInteger(status))) {
 		throw new Error('[octane] RenderRoute `status` must be an integer.');
 	}
+
+	const hydrate = /** @type {{ hydrate?: unknown }} */ (route).hydrate;
+	if (hydrate !== undefined && hydrate !== 'full' && hydrate !== 'islands') {
+		throw new Error("[octane] RenderRoute `hydrate` must be 'full' or 'islands'.");
+	}
+}
+
+/**
+ * @param {unknown} route
+ * @returns {void}
+ */
+function validate_router_route(route) {
+	if (
+		!route ||
+		typeof route !== 'object' ||
+		/** @type {{ type?: unknown }} */ (route).type !== 'router'
+	) {
+		return;
+	}
+	const { routes, hydrate } = /** @type {{ routes?: unknown, hydrate?: unknown }} */ (route);
+	// The browser imports it too, by its project-root ID.
+	if (typeof routes !== 'string' || !routes.startsWith('/')) {
+		throw new Error(
+			"[octane] RouterRoute `routes` must be a project-root module ID (e.g. '/src/routes.ts').",
+		);
+	}
+	if (hydrate !== undefined && hydrate !== 'full') {
+		throw new Error("[octane] RouterRoute hydrates fully: `hydrate` can only be 'full'.");
+	}
 }
 
 /**
@@ -177,6 +206,34 @@ export function resolveOctaneConfig(raw, options = {}) {
 	if (raw.compiler?.strong !== undefined && typeof raw.compiler.strong !== 'boolean') {
 		throw new Error('[octane] compiler.strong must be a boolean when provided.');
 	}
+	const strongDependencies = raw.compiler?.strongDependencies;
+	if (strongDependencies !== undefined) {
+		if (
+			!strongDependencies ||
+			typeof strongDependencies !== 'object' ||
+			Array.isArray(strongDependencies)
+		) {
+			throw new Error('[octane] compiler.strongDependencies must be an object when provided.');
+		}
+		if (
+			strongDependencies.require !== undefined &&
+			typeof strongDependencies.require !== 'boolean'
+		) {
+			throw new Error('[octane] compiler.strongDependencies.require must be a boolean.');
+		}
+		if (
+			strongDependencies.allow !== undefined &&
+			(!Array.isArray(strongDependencies.allow) ||
+				strongDependencies.allow.some((name) => typeof name !== 'string'))
+		) {
+			throw new Error(
+				'[octane] compiler.strongDependencies.allow must be an array of package names.',
+			);
+		}
+		if (strongDependencies.require === true && raw.compiler?.strong !== true) {
+			throw new Error('[octane] compiler.strongDependencies.require needs compiler.strong: true.');
+		}
+	}
 
 	if (raw.router?.routes !== undefined && !Array.isArray(raw.router.routes)) {
 		throw new Error('[octane] router.routes must be an array.');
@@ -194,9 +251,19 @@ export function resolveOctaneConfig(raw, options = {}) {
 
 	for (const route of raw.router?.routes ?? []) {
 		validate_render_route(route);
+		validate_router_route(route);
 	}
 
 	validate_root_boundary(raw.rootBoundary);
+
+	if (raw.data !== undefined && (typeof raw.data !== 'string' || !raw.data.startsWith('/'))) {
+		// Both the server and the browser import it, by its project-root ID.
+		throw new Error("[octane] data must be a project-root module ID (e.g. '/src/data.ts').");
+	}
+
+	if (raw.server?.trustProxy !== undefined && typeof raw.server.trustProxy !== 'boolean') {
+		throw new Error('[octane] server.trustProxy must be a boolean when provided.');
+	}
 
 	if (
 		raw.server?.render !== undefined &&
@@ -223,6 +290,26 @@ export function resolveOctaneConfig(raw, options = {}) {
 		throw new Error('[octane] server.rpc.allowedOrigins must be an array.');
 	}
 	const allowedRpcOrigins = [...new Set((rawRpc?.allowedOrigins ?? []).map(normalize_rpc_origin))];
+	if (rawRpc?.resultLimits !== undefined) {
+		const limits = rawRpc.resultLimits;
+		if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) {
+			throw new Error('[octane] server.rpc.resultLimits must be an object.');
+		}
+		for (const [key, value] of Object.entries(limits)) {
+			if (
+				!['maxFrameBytes', 'maxTotalBytes', 'timeoutMs'].includes(key) ||
+				!Number.isSafeInteger(value) ||
+				value <= 0
+			) {
+				throw new Error(
+					'[octane] server.rpc.resultLimits requires positive integer frame, total, and timeout limits.',
+				);
+			}
+		}
+		if ((limits.maxFrameBytes ?? 1048576) > (limits.maxTotalBytes ?? 16777216)) {
+			throw new Error('[octane] server.rpc.resultLimits frame limit exceeds the total limit.');
+		}
+	}
 
 	// ------------------------------------------------------------------
 	// Apply defaults
@@ -236,13 +323,21 @@ export function resolveOctaneConfig(raw, options = {}) {
 		adapter: raw.adapter,
 		compiler: {
 			strong: raw.compiler?.strong ?? false,
-			renderers: normalizeRendererConfig(raw.compiler?.renderers),
+			strongDependencies: {
+				require: strongDependencies?.require ?? false,
+				allow: [...(strongDependencies?.allow ?? [])],
+			},
+			// App config declares no Valdi target, so its normalized form has none.
+			renderers: /** @type {ResolvedOctaneConfig['compiler']['renderers']} */ (
+				normalizeRendererConfig(raw.compiler?.renderers)
+			),
 		},
 		router: {
 			routes: raw.router?.routes ?? [],
 			preHydrate: raw.router?.preHydrate,
 		},
 		rootBoundary: raw.rootBoundary ?? {},
+		data: raw.data,
 		middlewares: raw.middlewares ?? [],
 		platform: {
 			env: raw.platform?.env ?? {},
@@ -253,6 +348,7 @@ export function resolveOctaneConfig(raw, options = {}) {
 			rpc: {
 				allowedOrigins: allowedRpcOrigins,
 				maxBodyBytes: rawRpc?.maxBodyBytes ?? DEFAULT_RPC_MAX_BODY_BYTES,
+				...(rawRpc?.resultLimits === undefined ? {} : { resultLimits: { ...rawRpc.resultLimits } }),
 			},
 		},
 	};

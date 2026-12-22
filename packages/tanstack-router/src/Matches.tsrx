@@ -12,9 +12,8 @@
 // ErrorComponent for errors no route boundary caught, reset by `loadedAt`.
 import { useLayoutEffect, createElement, Suspense } from 'octane';
 import { setupScrollRestoration, rootRouteId } from '@tanstack/router-core';
-import { useStore } from './useStore.ts';
-import { useRouter, matchContext } from './context.ts';
-import { useTransitioner } from './Transitioner.tsrx';
+import { useRouter, matchContext as MatchContext } from './context';
+import { useTransitioner, usePresentedMatches } from './Transitioner.tsrx';
 import { Match } from './Match.tsrx';
 import { CatchBoundary, ErrorComponent } from './CatchBoundary.tsrx';
 import { SafeFragment } from './SafeFragment.tsrx';
@@ -24,8 +23,7 @@ export function Matches() @{
 	const rootRoute = (router.routesById as any)[rootRouteId];
 	const PendingComponent =
 		rootRoute.options.pendingComponent ?? router.options.defaultPendingComponent;
-	const pendingElement =
-		PendingComponent ? createElement(PendingComponent, {}) : null;
+	const pendingElement = PendingComponent ? createElement(PendingComponent, {}) : null;
 	const InnerWrap = router.options.InnerWrap ?? SafeFragment;
 
 	// `createRouter({ scrollRestoration: true })` wires scroll save/restore here, so
@@ -33,7 +31,7 @@ export function Matches() @{
 	useLayoutEffect(() => {
 		if (router.options.scrollRestoration) setupScrollRestoration(router);
 	}, [router]);
-	useTransitioner();
+	useTransitioner(router);
 
 	<InnerWrap>
 		<Suspense fallback={pendingElement}>
@@ -44,15 +42,16 @@ export function Matches() @{
 
 function MatchesInner() @{
 	const router = useRouter();
-	const matchId = useStore(router.stores.firstId, (id: any) => id as string | undefined);
-	const resetKey = useStore(router.stores.loadedAt, (l: any) => l as number | string);
+	const matches = usePresentedMatches(router);
+	const rootMatch = matches[0];
+	const routeId = rootMatch?.routeId as string | undefined;
 	const CatchWrap = router.options.disableGlobalCatchBoundary ? SafeFragment : CatchBoundary;
 
-	<matchContext.Provider value={matchId}>
-		<CatchWrap getResetKey={() => resetKey} errorComponent={ErrorComponent}>
-			@if (matchId) {
-				<Match matchId={matchId} />
+	<MatchContext value={routeId}>
+		<CatchWrap getResetKey={() => rootMatch} errorComponent={ErrorComponent}>
+			@if (routeId) {
+				<Match routeId={routeId} />
 			}
 		</CatchWrap>
-	</matchContext.Provider>
+	</MatchContext>
 }

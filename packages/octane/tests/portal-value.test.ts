@@ -1,6 +1,11 @@
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { renderToString } from 'octane/server';
 import { mount } from './_helpers';
-import { createElement, createPortal, textSlot } from '../src/index.js';
+import { loadServerFixture } from './_server-fixture.js';
+import { createElement, createPortal, flushSync, hydrateRoot } from '../src/index.js';
+import { textSlot } from '../src/internal/client.js';
+import { BodyPortalChild, BodyPortalValue } from './_fixtures/body-portal.tsrx';
 import {
 	ReturnPortal,
 	TernaryPortal,
@@ -10,12 +15,88 @@ import {
 	ToggleApp,
 	FlipApp,
 	MemoPortalApp,
+	MemoPortalChildApp,
+	memoPortalChildRenders,
 	TextPortalFlip,
+	PortalCounter,
 } from './_fixtures/portal-value.tsrx';
+
+describe('document body portals', () => {
+	const server = loadServerFixture(join(import.meta.dirname, '_fixtures/body-portal.tsrx'));
+
+	it.each([
+		['BodyPortalValue', BodyPortalValue],
+		['BodyPortalChild', BodyPortalChild],
+	] as const)('hydrates and updates %s in the document body', (name, Portal) => {
+		const browserDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')!;
+		let html: string;
+		Object.defineProperty(globalThis, 'document', { configurable: true, value: undefined });
+		try {
+			html = renderToString(server[name], { label: 'initial' }).html;
+		} finally {
+			Object.defineProperty(globalThis, 'document', browserDocument);
+		}
+
+		const container = document.createElement('div');
+		container.innerHTML = html;
+		expect(container.textContent).toBe('');
+		document.body.append(container);
+		try {
+			const errors: unknown[] = [];
+			const root = hydrateRoot(
+				container,
+				Portal,
+				{ label: 'initial' },
+				{ onRecoverableError: (error) => errors.push(error) },
+			);
+			try {
+				flushSync(() => {});
+				const portal = document.body.querySelector('[data-body-portal]');
+				expect(portal?.textContent).toBe('initial');
+				expect(container.querySelector('[data-body-portal]')).toBeNull();
+
+				flushSync(() => root.render(Portal, { label: 'updated' }));
+				expect(document.body.querySelector('[data-body-portal]')).toBe(portal);
+				expect(portal?.textContent).toBe('updated');
+				expect(errors).toEqual([]);
+			} finally {
+				root.unmount();
+			}
+			expect(document.body.querySelector('[data-body-portal]')).toBeNull();
+		} finally {
+			container.remove();
+		}
+	});
+});
 
 // A createPortal(...) VALUE should render wherever any renderable value renders —
 // it must NOT require sitting at a host-element child position.
 describe('portal as a value (no host-element wrapper)', () => {
+	it('updates, moves, and cleans up a portal in a shadow root', () => {
+		const host = document.createElement('section');
+		document.body.appendChild(host);
+		const shadow = host.attachShadow({ mode: 'open' });
+		const sibling = document.createElement('p');
+		shadow.appendChild(sibling);
+		const fragment = document.createDocumentFragment();
+		const view = mount(PortalCounter, { target: shadow });
+		try {
+			const button = shadow.querySelector('button')!;
+			expect(button.textContent).toBe('0');
+			flushSync(() => button.click());
+			expect(button.textContent).toBe('1');
+			view.update(PortalCounter, { target: fragment });
+			expect(shadow.querySelector('button')).toBeNull();
+			expect(fragment.querySelector('button')?.textContent).toBe('1');
+			view.unmount();
+			expect(fragment.childNodes).toHaveLength(0);
+			expect(shadow.childNodes).toHaveLength(1);
+			expect(shadow.firstChild).toBe(sibling);
+		} finally {
+			view.unmount();
+			host.remove();
+		}
+	});
 	function withTarget(fn: (target: HTMLElement) => void) {
 		const target = document.createElement('section');
 		document.body.appendChild(target);
@@ -110,6 +191,27 @@ describe('portal as a value (no host-element wrapper)', () => {
 			r.unmount();
 		});
 	});
+
+	for (const portalKey of [undefined, 'child']) {
+		it(`skips a memo()'d portal child whose re-created element has equal props (portal key: ${portalKey})`, () => {
+			withTarget((target) => {
+				memoPortalChildRenders.length = 0;
+				const r = mount(MemoPortalChildApp, { target, portalKey });
+				expect(memoPortalChildRenders).toEqual(['a']);
+
+				r.click('.b-bump');
+				expect(r.find('.b-bump').textContent).toBe('1');
+				expect(memoPortalChildRenders).toEqual(['a']);
+
+				// Changed props still render the child.
+				r.click('.b-relabel');
+				expect(memoPortalChildRenders).toEqual(['a', 'a!']);
+				expect(target.querySelector('.memo-child')!.textContent).toBe('a!');
+				r.unmount();
+				expect(target.querySelector('.memo-child')).toBe(null);
+			});
+		});
+	}
 
 	it('tears the portal down when an inline text hole flips from a portal to a primitive', () => {
 		withTarget((target) => {

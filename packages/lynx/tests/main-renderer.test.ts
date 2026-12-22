@@ -11,6 +11,7 @@ import {
 	defineUniversalComponent as defineBackgroundUniversalComponent,
 	use as useBackground,
 	useId as useBackgroundId,
+	useContext as useBackgroundContext,
 	type UniversalComponent,
 	type UniversalHostCommitContext,
 } from 'octane/universal/native';
@@ -26,14 +27,17 @@ import {
 import { createLynxElementPAPI } from '../src/core/papi.js';
 import { createLynxMainThreadWorkletRegistry } from '../src/core/worklets.js';
 import {
+	cache,
 	createContext,
 	createPortal,
 	defineUniversalComponent,
 	firstScreenEvent,
 	hmrUniversalComponent,
 	lazy,
+	markWarm,
 	renderLynxFirstScreen,
 	UNIVERSAL_HMR,
+	universalBlock,
 	universalComponent,
 	universalContext,
 	universalActivity,
@@ -350,6 +354,20 @@ const Scene = defineUniversalComponent(
 );
 
 describe('Lynx main-thread first-screen renderer', () => {
+	it('shares cache results only within a first-screen pass', () => {
+		let version = 0;
+		const read = cache(() => ++version);
+		const App = defineUniversalComponent('lynx', () =>
+			universalValue(rowPlan, [{ id: read() + '/' + read() }]),
+		);
+		for (const id of ['1/1', '2/2']) {
+			const { batch } = renderLynxFirstScreen(App, {});
+			expect(batch.commands).toContainEqual(
+				expect.objectContaining({ op: 'create', props: { id } }),
+			);
+		}
+	});
+
 	it('keeps the first-screen wrapper stable while accepting a replacement implementation', () => {
 		const First = defineUniversalComponent('lynx', () =>
 			universalValue(rowPlan, [universalProps([['set', 'version', 'first']])]),
@@ -524,10 +542,11 @@ describe('Lynx main-thread first-screen renderer', () => {
 			(props: { child: UniversalComponent<any>; childProps: Record<string, unknown> }) =>
 				universalComponent('lynx', props.child, props.childProps),
 		);
-		(Branch as any).__warm = (props: {
-			child: UniversalComponent<any>;
-			childProps: Record<string, unknown>;
-		}) => warmChild(props.child, props.childProps);
+		markWarm(
+			Branch,
+			(props: { child: UniversalComponent<any>; childProps: Record<string, unknown> }) =>
+				warmChild(props.child, props.childProps),
+		);
 		const branchProps = { child: Right, childProps: { label: 'right' } };
 		const Boundary = defineUniversalComponent('lynx', () => {
 			useBatch([], () => warmChild(Branch, branchProps));
@@ -542,6 +561,33 @@ describe('Lynx main-thread first-screen renderer', () => {
 			props: { state: 'pending' },
 		});
 		expect(calls).toEqual(['left', 'right']);
+	});
+
+	it('does not warm another component after its static descriptors are hoisted', () => {
+		const calls: string[] = [];
+		const Owner = markWarm(
+			() => null,
+			() => calls.push('stolen'),
+		);
+		const Wrapper = () => null;
+		Object.defineProperty(Wrapper, '__warm', Object.getOwnPropertyDescriptor(Owner, '__warm')!);
+		const Lazy = lazy(() => {
+			calls.push('lazy');
+			return new Promise<never>(() => {});
+		});
+		const Boundary = defineUniversalComponent('lynx', () => {
+			useBatch([], () => warmChild(Wrapper, {}));
+			return universalTry(
+				() => universalComponent('lynx', Lazy),
+				() => universalValue(rowPlan, [universalProps([['set', 'state', 'pending']])]),
+			);
+		});
+
+		expect(renderLynxFirstScreen(Boundary, {}).batch.commands[0]).toMatchObject({
+			op: 'create',
+			props: { state: 'pending' },
+		});
+		expect(calls).toEqual(['lazy']);
 	});
 
 	it('diagnoses pending lazy content that has no authored first-screen boundary', () => {
@@ -1280,6 +1326,7 @@ describe('Lynx main-thread first-screen renderer', () => {
 
 	it('renders context, keyed control flow, caught errors, and pending fallbacks deterministically', () => {
 		const Context = createContext('default');
+		expect(Context).not.toHaveProperty('Provider');
 		const Read = defineUniversalComponent('lynx', () =>
 			universalValue(leafPlan, [universalProps([]), useContext(Context)]),
 		);
@@ -1308,6 +1355,43 @@ describe('Lynx main-thread first-screen renderer', () => {
 		expect(
 			creates.filter((command) => command.type === '#text').map((command) => command.props),
 		).toEqual([{ value: 'provided' }, { value: 'caught' }]);
+	});
+
+	it('provides context component descriptors with the same ownership as the background renderer', () => {
+		const Context = createContext('default');
+		const ContextComponent = Context as unknown as UniversalComponent<{
+			value: string;
+			children: UniversalRenderable;
+			key?: string;
+		}>;
+		const Read = defineUniversalComponent('lynx', () =>
+			universalValue(leafPlan, [universalProps([]), useContext(Context)]),
+		);
+		const BackgroundRead = defineBackgroundUniversalComponent('lynx', () =>
+			universalValue(leafPlan, [universalProps([]), useBackgroundContext(Context)]),
+		);
+		const Main = defineUniversalComponent('lynx', () =>
+			universalComponent('lynx', ContextComponent, {
+				value: 'provided',
+				children: universalComponent('lynx', Read),
+				key: 'context-owner',
+			}),
+		);
+		const Background = defineBackgroundUniversalComponent('lynx', () =>
+			universalComponent('lynx', ContextComponent, {
+				value: 'provided',
+				children: universalComponent('lynx', BackgroundRead),
+				key: 'context-owner',
+			}),
+		);
+
+		const main = renderLynxFirstScreen(Main, {}).batch;
+		expect(main).toEqual(captureBackgroundBatch(Background, {}));
+		expect(
+			main.commands
+				.filter((command) => command.op === 'create' && command.type === '#text')
+				.map((command) => command.op === 'create' && command.props),
+		).toEqual([{ value: 'provided' }]);
 	});
 
 	it('starts every pending member in a compiler-batched suspension stratum', () => {
@@ -1342,6 +1426,7 @@ describe('Lynx main-thread first-screen renderer', () => {
 				if (!props.show) return null;
 				return [
 					universalIf(true, () => universalValue(rowPlan, [universalProps([['set', 'id', 'if']])])),
+					universalBlock(() => universalValue(rowPlan, [universalProps([['set', 'id', 'block']])])),
 					universalSwitch(
 						props.branch,
 						[['a', () => universalValue(rowPlan, [universalProps([['set', 'id', 'case']])])]],

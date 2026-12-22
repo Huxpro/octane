@@ -2,15 +2,10 @@
  * Test helpers — thin wrapper around createRoot + flushSync so tests can
  * mount a component, inspect the DOM, fire events, and unmount cleanly.
  */
-import {
-	createRoot,
-	flushSync,
-	delegateEvents,
-	drainPassiveEffects,
-	act,
-	type ComponentBody,
-	type Root,
-} from '../src/index.js';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { createRoot, flushSync, act, type ComponentBody, type Root } from '../src/index.js';
+import { delegateEvents, drainPassiveEffects } from '../src/internal/client.js';
 
 export { act };
 
@@ -87,17 +82,35 @@ export function mount<P = undefined>(body: ComponentBody<P>, props?: P): MountRe
 }
 
 /**
- * Synchronously drain any pending useEffect (passive) bodies. Deterministic —
- * doesn't rely on happy-dom's rAF/setTimeout fidelity. Use instead of waiting
+ * Deterministic stand-in for letting the browser settle: commit any render a
+ * script-dispatched event or store write left queued for the microtask
+ * scheduler, then synchronously drain the pending useEffect (passive) bodies.
+ * Doesn't rely on happy-dom's rAF/setTimeout fidelity. Use instead of waiting
  * for real paint cycles.
  */
 export function flushEffects(): void {
+	flushSync(() => {});
 	drainPassiveEffects();
+}
+
+/**
+ * Run full garbage collections for a test that holds what it checks only in
+ * WeakRefs. A WeakRef keeps its target alive until the current job ends, so
+ * collect on later macrotasks.
+ */
+export async function collectGarbage(): Promise<void> {
+	setFlagsFromString('--expose-gc');
+	const gc = runInNewContext('gc') as () => void;
+	setFlagsFromString('--no-expose-gc');
+	for (let attempt = 0; attempt < 3; attempt++) {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		gc();
+	}
 }
 
 /** Older name kept for tests that read more naturally with it. */
 export function nextPaint(): Promise<void> {
-	drainPassiveEffects();
+	flushEffects();
 	return Promise.resolve();
 }
 

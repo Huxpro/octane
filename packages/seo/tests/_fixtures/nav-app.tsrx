@@ -29,7 +29,9 @@ function Toggling() @{
 			<Meta name="robots" content="noindex" />
 		}
 		<main>
-			<button id="drop" onClick={() => setExtra(false)}>drop</button>
+			<button id="drop" onClick={() => setExtra(false)}>
+				drop
+			</button>
 		</main>
 	</>
 }
@@ -41,8 +43,49 @@ function Renaming() @{
 		<Title text="Renaming" />
 		<Meta name={name} content="value" />
 		<main>
-			<button id="rename" onClick={() => setName('second')}>rename</button>
+			<button id="rename" onClick={() => setName('second')}>
+				rename
+			</button>
 		</main>
+	</>
+}
+
+function FailingBody() {
+	throw new Error('page failed');
+}
+
+function FailedMetadata() @{
+	const [show, setShow] = useState(true);
+	const [local, setLocal] = useState(false);
+	<>
+		<Meta name="description" content={local ? 'local failed' : 'failed page'} />
+		@if (local) {
+			@try {
+				<>
+					<Meta name="robots" content="noindex" />
+					<FailingBody />
+				</>
+			} @catch {
+				<p id="caught-local">caught</p>
+			}
+		}
+		<button id="fail-local" onClick={() => setLocal(true)}>
+			fail without re-rendering Head
+		</button>
+		@if (show) {
+			@try {
+				<>
+					<Title text="Discarded" />
+					<Meta name="robots" content="noindex" />
+					<FailingBody />
+				</>
+			} @catch {
+				<p id="caught">caught</p>
+			}
+		}
+		<button id="remove-failed" onClick={() => setShow(false)}>
+			remove failed branch
+		</button>
 	</>
 }
 
@@ -52,10 +95,21 @@ export function NavApp() @{
 		<Title text="Site default" />
 		<Link rel="icon" href="/favicon.ico" />
 		<nav>
-			<button id="to-home" onClick={() => setRoute('home')}>home</button>
-			<button id="to-article" onClick={() => setRoute('article')}>article</button>
-			<button id="to-toggling" onClick={() => setRoute('toggling')}>toggling</button>
-			<button id="to-renaming" onClick={() => setRoute('renaming')}>renaming</button>
+			<button id="to-home" onClick={() => setRoute('home')}>
+				home
+			</button>
+			<button id="to-article" onClick={() => setRoute('article')}>
+				article
+			</button>
+			<button id="to-toggling" onClick={() => setRoute('toggling')}>
+				toggling
+			</button>
+			<button id="to-renaming" onClick={() => setRoute('renaming')}>
+				renaming
+			</button>
+			<button id="to-failed" onClick={() => setRoute('failed')}>
+				failed
+			</button>
 		</nav>
 		@switch (route) {
 			@case 'home': {
@@ -66,6 +120,9 @@ export function NavApp() @{
 			}
 			@case 'toggling': {
 				<Toggling />
+			}
+			@case 'failed': {
+				<FailedMetadata />
 			}
 			@default: {
 				<Renaming />

@@ -390,7 +390,8 @@ ABI is static plan plus dynamic values, not these local variable names.
 There is no runtime JSX descriptor walk. A static element is represented once
 in the plan; only its dynamic slots are reevaluated. Nested components are
 compiler-emitted component records, and render bodies are stable child-region
-records. Keyed template control flow uses explicit keys and produces logical
+records. Keyed template control flow uses explicit keys — or a positional key
+the compiler synthesizes when `@for` omits `key` — and produces logical
 ranges when an item has more than one root.
 
 The selected renderer module is expected to provide the compiler ABI helpers,
@@ -418,6 +419,14 @@ The executable universal target accepts normal Octane component composition:
 
 - local and imported function components, props, render-body children,
   fragments, arrays, null, primitives, and legal early/non-JSX returns;
+- JSX anywhere in a module, as in the DOM target. A JSX expression outside a
+  component (a module value, a registry entry, a registration, route, or test
+  callback) lowers to a renderable value, and a callback that returns it stays
+  an ordinary function. A function declared in any statement list, including a
+  factory's or callback's body, becomes a component when its own return is JSX,
+  exactly as in component setup; a multi-declarator statement declares such a
+  component on its own. Render a component through a declared binding
+  (`const Screen = () => <view />`), not an inline callback;
 - ordered host and component spreads, including later-property precedence,
   `children`, `key`, `ref`, `undefined` removal, and callback replacement;
 - `@if`/`@else`, `@switch`/`@case`/`@default`, keyed `@for` with `@empty`, and
@@ -427,13 +436,17 @@ The executable universal target accepts normal Octane component composition:
   error ownership, HMR, profiling, and parallel-`use()` planning;
 - `<Activity mode="visible"|"hidden">` when the selected renderer declares
   `visibility`, with retained hosts and renderer-owned effect/event semantics.
+- `Children.toArray`/`Children.map` and the `descriptorChildren` marker, so a
+  shared `.tsrx` component that enumerates its children compiles for universal
+  renderers; scoped blocks and control flow stay opaque single entries.
 - `createPortal(children, target)` descriptors, whose execution requires the
   active driver's `portals` capability; renderer metadata may advertise
   `portal` for tooling while component/context/error/effect ownership stays at
   the authored location and only physical host placement is redirected through
   an opaque driver target handle.
 
-Scoped `<style>`, cross-renderer portals, async template collections, and live
+Scoped `<style>` (the sibling-scope style model, where a block styles its
+siblings and everything below them, with `$class` and `apply`, DOM-only today), cross-renderer portals, async template collections, and live
 universal server output remain capability gaps and diagnose rather than
 silently changing targets. Static authored text follows the selected
 descriptor's `host`/`ignore`/`reject` policy; dynamic primitive materialization
@@ -441,12 +454,27 @@ is checked again against the active driver. Renderer-specific host/property
 validation belongs to renderer capability metadata or the driver, not to DOM
 attribute, class, or style rules in the universal core.
 
-Volar prepends a file-local `@jsxImportSource` pragma only when the selected
-descriptor declares `intrinsics`. Its mappings are shifted back to authored
-TSRX offsets, so DOM and non-DOM files can assign conflicting types to names
-such as `line`, `path`, `audio`, and `source`. Renderer-local module
-augmentation extends only that renderer's catalogue; it does not merge into a
-process-global intrinsic namespace.
+Volar prints a file-local `@jsxImportSource` pragma as part of the mapped
+type-only output. Without an explicit override, a leading authored pragma
+wins, followed by the selected descriptor's `intrinsics`; DOM files default
+to Octane's JSX types (or `octane/strong` in strong mode). DOM and non-DOM files
+can therefore assign conflicting types to names such as `line`, `path`,
+`audio`, and `source` without merging into a process-global namespace.
+
+Editor integrations that check shared sources against a portable JSX surface
+can pass `intrinsics` to `compileToVolarMappings`:
+
+```ts
+compileToVolarMappings(source, filename, {
+  renderers,
+  intrinsics: '@example/portable-intrinsics',
+});
+```
+
+The type-only override takes precedence over an authored pragma and the
+renderer defaults. The chosen renderer and its diagnostics still describe
+the runtime target. The override changes neither runtime compilation nor the
+original source, and mappings still refer to authored TSRX positions.
 
 Universal source maps compose the lowered intermediate map back to the
 original TSRX source. Boundary lowering likewise preserves the authored file
@@ -631,6 +659,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 		readonly text?: 'reject' | 'ignore' | 'host';
 		readonly localHostCallbacks?: boolean;
 		readonly visibility?: boolean;
+		readonly mutableBatches?: boolean;
 	};
 	readonly events?: {
 		classify(name: string): {
@@ -642,6 +671,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 		classify(type: string, previous: object, next: object): 'update' | 'recreate';
 		same?(name: string, previous: unknown, next: unknown): boolean;
 	};
+	readonly mutations?: UniversalHostMutationCapability;
 	readonly portals?: UniversalPortalCapability<Container>;
 	prepareBatch(
 		container: Container,
@@ -729,7 +759,11 @@ and an ordered delivery list; `dispatchTransportEvent()` validates its root and
 accepted batch version before expanding the whole message inside one such scope.
 
 Host props pass through a codec as serializable values, root-scoped resource
-handles, or explicit unsupported results. Event, lifecycle, and local-callback
+handles, or explicit unsupported results. Each encoding call receives its own
+context; codecs may retain its host type, prop name, input value, and resource
+handle factory across later props and renders. The input value remains the
+caller's value, while a successful `value` result is cloned for the host batch.
+Event, lifecycle, and local-callback
 functions become listener IDs rather than entering a batch. Styles, asset
 loading, layout, and specialized collection attachment remain optional
 extensions rather than mandatory methods every driver must fake.
@@ -796,7 +830,11 @@ order even when removed hooks and dependency-changed hooks share a phase.
 Universal roots use the host's standard `queueMicrotask` by default. A runtime
 without that global must pass `scheduleMicrotask` in `UniversalRootOptions` so
 updates, retries, passive work, and asynchronous error propagation keep the
-host scheduler's ordering and error channel.
+host scheduler's ordering and error channel. Transition and deferred renders
+wait for a host task of their own instead, posted as the DOM runtime posts
+its transition task (`scheduler.postTask`, then `MessageChannel`, then
+`setTimeout`). A runtime can pass `scheduleTask`; one with no timers and no
+`scheduleTask` renders that work on its microtask scheduler.
 
 Within the host batch, the core orders creates/updates/recreates, callback and
 event descriptors, detach/removes, placements (`insert`/`move`), descendant-
@@ -919,6 +957,15 @@ while a retry is pending. Context Providers and consumers work between
 universal owners and inherit a bridged DOM ancestry when entered through a DOM
 boundary.
 
+That copy-on-write state includes a render-phase write to a `useRef` object's
+`current`. Until the attempt commits, code outside it, such as an event handler
+or a timer, reads the committed value, and a discarded attempt discards the
+write. An event delivered between `prepare()` and commit runs the committed
+handler, so its props, state, and refs all come from the same committed render.
+Work that must observe the new values, such as mutating a host-owned data
+source, belongs in a layout effect, which runs after commit publishes hook
+state, not in the render body.
+
 Visibility is inherited through owner records. Hidden Activity and retained
 Suspense hosts keep logical/public identity, resources, state, and insertion
 effects while public refs, layout/passive effects, and event delivery disconnect.
@@ -942,9 +989,39 @@ host scheduler boundary. The Three package composes that drain with Octane's
 DOM `flushSync`/`act`, so direct Three roots and DOM-owned `Canvas` boundaries
 settle under one public scheduling call without making DOM scheduling part of
 the universal ABI.
-Transition/deferred/action/form compatibility APIs currently execute without a
-separate lane scheduler, and `memo` does not yet provide a render bailout;
-those timing/optimization gaps do not weaken transactional ownership.
+
+For fine-grained native host updates, `universalHostBinding(source, select)`
+accepts a source with `get()` and `subscribe(notify)` methods as an ordinary host
+property value. A scoped `signal$` from `octane/signals` is one such source.
+The root shares one subscription per source, reads a notified source once for
+its bound hosts, and publishes changed selected properties in an accepted host batch. This
+updates the host without rerunning the component or its effects; a later
+component render reads the latest source value. Bindings are released when
+their host is replaced, hidden, or unmounted. They are opt-in for local direct
+roots and host properties the driver can update in place. Transported roots,
+DOM-owned bridges, event props, and specialized compact `universalFor` leaf
+descriptors do not support this path. In-process codec-free drivers without an
+update classifier or transport can also supply `driver.mutations`
+(`commitTextUpdate`, `commitPropUpdate`, `resetAfterCommit`, and optional
+two-phase `prepareStyleEntry` / `commitStyleEntry`) to apply host-binding
+updates without building a command batch, and `capabilities.mutableBatches` to
+skip `Object.freeze` on transient batches and props.
+
+Both of these optional host paths stay out of renderers that never use them.
+The first `universalHostBinding()` call installs the subscription, flush, and
+binding-only transaction code, so a root without bindings never reaches it.
+Template programs are opted into by the driver: the `templateProgramMount`,
+`templateProgramRuns`, and `collapsedTemplateMount` capabilities take effect
+only when the driver also passes `templates: universalHostTemplates`. Without
+it those trees mount and update through ordinary host commands. The Lynx
+background driver passes it; Three does not, and so ships none of the program
+preparation, collapsed-template, or compact template update code.
+
+Transition, deferred, action, and form updates queue in lane-tagged transition
+batches. Urgent work renders first on the microtask flush, and transition work
+rebases over it in a later host task, time-sliced (§6). `memo` does not yet
+provide a render bailout; that optimization gap does not weaken transactional
+ownership.
 
 Renderer identity is explicit at every durable boundary:
 
@@ -973,11 +1050,56 @@ Durable callbacks close over the owner:
 - an async retry re-enters through the owning root rather than consulting a
   process-global renderer.
 
-The universal runtime does not yet implement transition lanes. Its
-`startTransition` behavior is synchronous, so it makes no timing parity claim.
-The scheduler expansion must carry the root owner and renderer
-identity on queued transition work exactly as urgent updates do; introducing a
-mutable renderer switch is not an option.
+A settled thenable's first observed settlement retries on its own microtask, so
+ordinary data reveals immediately. A retry can suspend again on a thenable
+already seen to settle. That happens when its owner publishes `status` on a
+later task, or when `use()` reads a status React does not recognize, such as
+router-core's `'resolved'`. In that case the retry waits for the thenable's next
+notification, then yields one macrotask, as the DOM runtime and React's
+Scheduler do. Retrying on the microtask would re-render forever and starve the
+timer or native callback that ends the suspension. Local and root replays,
+transition holds, hidden Activity, and suspensions a reverse-region DOM child
+routes to its universal owner all share this subscription. It still goes
+through `then`, so a reusable custom wakeable is not polled. `use()`
+instruments only a thenable with no `status`. It leaves any status it did not
+write untouched and treats it as pending, matching React's `trackUsedThenable`.
+A universal root hosted in a DOM boundary also resumes through the DOM
+runtime's listeners, so both runtimes must pace for that path. See
+[retry pacing](../packages/octane/audit/SUSPENSE_DIVERGENCE.md#13-retry-pacing-after-an-already-settled-wakeable).
+
+Transition work renders in a later host task, as the DOM runtime's does. So
+does a suspended transition's retry once its data settles, unless the retry
+also reveals a fallback an urgent render committed: that reveal keeps the
+microtask.
+
+A transition render in that task yields to the host between owners (components,
+keyed `@for` rows, and scoped branches) once its ~5 ms budget is spent, and
+resumes in the root's next task. Yielding claims each remaining owner, which
+fixes its identity and position, and queues the continuation that renders it;
+continuations run in the order an unsliced render would reach them. A paused
+render is a staged attempt: nothing reaches the host until its last owner has
+rendered. Urgent work, a newer transition, or a direct `render()` reaching the
+root while it is paused discards it, requeues its transitions, and starts over.
+A drain (`flushUniversalSync`, `act`, or a transported root's
+`flushTransport()`) finishes it without yielding, as does the first task after
+it has been paused for 5 s. On an asynchronous transport (Lynx), the batch
+version is taken when the last slice commits, so a preempted render consumes
+none and the host acknowledges versions in order. A render that discards its
+output, through a throw or a render-phase update, first runs what it deferred,
+so slicing changes neither what renders nor which error a boundary catches.
+A retry of suspended content, a compact list's rows, and compiler leaf rows
+still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
+as a DOM transition of its owner, in the DOM's transition task: the boundary
+re-renders inside `startTransition`, and the root's render yields when the DOM
+slice rendering it spends its budget. The DOM resumes it in that slice's
+deferred work, before the DOM render commits, so a throw in a later slice
+reaches the same DOM boundary. A DOM render that preempts or discards the
+boundary's render discards the paused root render with it, which restarts with
+the boundary's next render. A direct render, such as a `Canvas` prop change or
+its first mount, still renders whole. Queued transition work
+carries the root owner and renderer identity exactly as urgent updates do;
+introducing a mutable renderer switch is not an option.
 
 ## 7. Explicit mixed-renderer boundaries
 
@@ -1207,12 +1329,12 @@ declare, implement, or reject these independently.
 | --- | --- | --- |
 | Text | Registry and driver policies independently choose `host`, `ignore`, or `reject`; static authored text diagnoses at compile time and dynamic primitives fail at materialization when unsupported. | A concrete renderer defines whether and how it allocates/updates text hosts. |
 | Events | Driver classification lowers event props to listener-ID/priority commands; replacement, removal, teardown, owner-routed dispatch, and scoped multi-listener delivery are transactional. The local Three driver supplies the R3F-shaped ray/pointer surface. | A transported renderer must serialize native delivery/priority semantics. There is deliberately no synthetic event layer. |
-| Styles | No renderer-neutral style object or stylesheet lifecycle. | Add typed renderer extensions for material/style application and disposal; do not copy CSS rules into native renderers. |
+| Styles | `scoped-styles` delivers ordered module-owned CSS through the renderer module; see below. | The adapter supplies host CSS registration/removal. Style props remain renderer-specific. |
 | Assets | No prepare-time asset allocation. | Add cancellable/resource-owned capabilities whose acquisition is staged or externally cached. |
 | Visibility / `Activity` | Core-owned Activity and retained Suspense issue capability-gated visibility commands, retain identity/resources/insertion effects, and disconnect public refs, events, and layout/passive effects. Hidden Activity contains suspension without replacing the visible shell; reveal reconnects the current refs. Three maps visibility onto `Object3D.visible`, and its client pending/error projection is implemented. | Cross-boundary DOM-owner Activity propagation remains separate from local Three visibility. |
 | Portal | `createPortal` creates a logical range whose hosts are placed under an opaque, root-scoped driver target handle. Registration, stable reuse, retarget, retained Suspense, abort, rejected preparation, removal, and teardown are transactional. Three Milestone 6 supplies borrowed `Object3D` targets, R3F-style state/event enclaves, nested context, shared frame/interaction state, and physical Three event bubbling. | Transported renderers must resolve serializable target tokens without sharing local objects; cross-renderer portals remain unsupported. |
 | Hydration / serialization | Client-only renderers preserve server exports, omit declared regions, and expose stable manifest identity for one client mount without serializing the host tree. | A live renderer serializer/adopter must define seed identity and mismatch behavior separately; absence remains valid. |
-| Layout measurement | Local public instances are available after commit. A transported adapter installs a cloned public/layout snapshot before acknowledgement; refs and layout effects run only after that acknowledgement. There is no neutral live measure call. | A native renderer may add an explicitly asynchronous measure capability; it must not imply synchronous access to a remote live object. |
+| Layout measurement | Local public instances are available after commit. A transported adapter installs a cloned public/layout snapshot before acknowledgement; refs and layout effects run only after that acknowledgement. A renderer whose host reads committed layout synchronously declares `layout-snapshot` for `useLayoutSnapshot` and the layout phase API; see below. | A native renderer may add an explicitly asynchronous measure capability; it must not imply synchronous access to a remote live object. Lynx does not declare `layout-snapshot`. |
 | Specialized collections | Not forced into generic child insertion. | Add renderer-namespaced commands/capabilities for Three `attach`, render lists, native collections, or other ownership models. |
 | Template programs | A renderer declaring `template-program-mount` gets keyed loop bodies lowered to one `mount-template-run` command carrying a program plus a flat value run, instead of per-node descriptors. Six driver flags gate the runtime half. Only the Lynx renderers declare any of it; `@octanejs/three` declares none and its driver has no `mount-template-run` arm. | Measured on Three and declined — see the inventory below. A renderer wanting this must have a boundary to amortize the collapse across; without one the mechanism buys descriptor allocation only. |
 
@@ -1285,6 +1407,146 @@ never the component and hook execution. Octane already leads
 Against a
 mechanism that costs Lynx +1,721 B of main-thread gzip plus a compiler backend
 and a second driver path, that is not a trade Three should take.
+### Scoped CSS for universal renderers
+
+A renderer that can consume CSS opts in with `capabilities: ['scoped-styles']`.
+The compiler uses the same scope pass as DOM/SSR: lexical sibling/descendant
+scopes, `tsrx-*` classes, conservative selector pruning, class composition,
+assigned theme maps (`$class` and selector keys), `style(expr)`, and `apply`
+(including imported themes) have the same semantics. The renderer must apply
+`class` values to its host's CSS class facility; `class-name-alias` can also
+canonicalize authored `className` to `class`.
+
+For example, a NativeScript integration can configure:
+
+```js
+const nativeRenderer = {
+  id: 'nativescript',
+  target: 'universal',
+  module: '@example/nativescript/renderer',
+  text: 'reject',
+  capabilities: ['scoped-styles', 'class-name-alias'],
+};
+```
+
+The renderer module re-exports `octane/universal/native` (which includes
+`normalizeClass`) and supplies `registerUniversalStyles`. Its public ABI is:
+
+```ts
+interface UniversalStyleSheet {
+  readonly id: string; // the tsrx-* scope class, not the ownership key
+  readonly css: string;
+}
+type RegisterUniversalStyles = (
+  moduleId: string,
+  sheets: readonly UniversalStyleSheet[],
+) => () => void;
+```
+
+The compiler calls this export once at module evaluation with the complete
+ordered sheet array, before component declarations. For instance:
+
+```ts
+// Authored:
+export function Card() @{
+  <><style>.card { color: red; }</style><view class="card" /></>
+}
+// Emitted delivery (illustrative hash):
+const disposeStyles = registerUniversalStyles('/src/Card.native.tsrx', [
+  { id: 'tsrx-ab123456', css: '.card.tsrx-ab123456 { color: red; }' },
+]);
+```
+
+`moduleId` is the compiler filename; a renderer-owned boundary specialization
+adds `#__octaneRendererRegionN` so sibling regions have separate owners. Build
+integrations must supply stable, unique filenames across updates. The scope
+hash can change when source positions change; it is never the module owner.
+Sheets arrive in lexical pre-order, matching DOM emission. Across modules,
+initial evaluation order determines registration order; adapters should retain
+an owner's position when replacing it in place. No global cross-module cascade
+order is promised after a disposed module is registered again.
+
+`createUniversalStyleRegistry` from `octane/universal/native` or
+`octane/universal` implements the registration ABI without browser globals:
+
+```ts
+import { createUniversalStyleRegistry } from 'octane/universal/native';
+export * from 'octane/universal/native';
+export const registerUniversalStyles = createUniversalStyleRegistry(
+  (moduleId, sheets) => replaceTaggedCss(moduleId, sheets),
+);
+```
+
+`replaceTaggedCss` is adapter code. It must synchronously replace **all** CSS
+owned by that module, in array order, and remove it for an empty array. For
+NativeScript, the adapter can remove the module's old tag with
+`removeTaggedAdditionalCSS` and add the ordered CSS under that tag with
+`addTaggedAdditionalCSS`. Keep the registry singleton in the renderer realm,
+not in individual roots or component instances. It skips identical sets and
+makes cleanup idempotent; an old evaluation's disposer cannot remove a newer
+registration. A replacement callback that throws must leave its previous host
+state intact; registration does not swallow errors or roll back host writes.
+
+Ownership is per module evaluation, not per mount: repeated component instances,
+updates, aborted renders, and root unmounts do not register or remove CSS.
+Production CSS persists for the realm's lifetime. Vite and webpack HMR call the
+returned disposer during module disposal, then register the replacement set on
+reevaluation. Vite also drains module cleanup on `hot.prune` when the module
+leaves the import graph. This removes deleted blocks, changed hashes, and CSS
+from modules that lose every style block. Imported themes retain their declaring module's
+ownership. Themes must be declared inside the universal region or in a module
+compiled for that renderer. CSS is not transported across renderer boundaries;
+statically identifiable captures of owner-local themes (including aliases)
+diagnose rather than producing unmatched classes. HMR may briefly remove CSS between disposal and reevaluation; failed
+replacement evaluation does not restore the disposed styles.
+
+This capability accepts static raw CSS in TSRX blocks. It does not implement
+browser `<style>{expression}</style>`, Float stylesheet resources, CSS asset
+loading, preprocessors, or CSS dialect translation. Browser style elements/resources
+with this capability diagnose at compile time. Unsupported renderers continue
+to reject scoped blocks, including themes and `apply`, with a capability
+message. Host CSS selector/property support remains the adapter's responsibility.
+DOM and SSR delivery remain unchanged; this ABI does not add universal SSR or
+hydration support.
+
+### Layout snapshots and layout phases
+
+A renderer whose host can read its committed layout synchronously, from a ref's
+public instance, opts in with `capabilities: ['layout-snapshot']`. Its modules
+may then import `useLayoutSnapshot`, `getPhase`, `RenderingPhase`, `readLayout`,
+`writeLayout`, `flushLayoutSync` and `setLayoutSnapshotTiming` from `octane`.
+The compiler routes them to the renderer module, which re-exports them from
+`octane/universal/native` or `octane/universal`. Without the capability these
+imports are a compile error that names it. Lynx does not declare it: its
+background thread cannot read layout synchronously.
+
+The contract is the DOM runtime's (see `docs/tsrx-basics.md`), with a universal
+commit in place of a DOM commit:
+
+- A component's snapshot measures after every commit that rendered it, in one
+  read pass that follows all the layout effects of that commit. A changed
+  snapshot schedules an urgent update, as a layout effect's state update does,
+  so it has rendered when `flushUniversalSync` returns. Measurements skip hidden
+  Activity and retained Suspense content, and errors go to the nearest
+  `@catch`.
+- `setLayoutSnapshotTiming('frame')` measures in the layout queue's
+  `readLayout` pass instead and commits changed snapshots in its `writeLayout`
+  pass. Use it when the host lays out after the commit but before the next
+  frame. `flushUniversalAct` runs the queue while snapshots wait for it.
+  Snapshots already waiting for a frame when the timing changes still measure
+  in that frame.
+- `getPhase()` returns `READ` in a `readLayout` task and a measurement. It
+  returns `WRITE` in a `writeLayout` task and during a commit: host mutations,
+  refs, lifecycle callbacks, insertion and layout effects, and a root's
+  unmount. Renders, passive effects and event handlers are `IDLE`.
+- `flushUniversalSync` called from a `readLayout` task does not commit there;
+  its updates commit in the microtask after the queue.
+
+There is one layout queue per app. The DOM runtime and every universal entry
+export the same queue, so DOM and universal reads share one read pass, and a
+native adapter that batches host layout work should queue it there. The
+timing setting and `getPhase` are per runtime: the universal ones see universal
+commits, and the DOM ones see DOM commits.
 
 ## 10. Invariants
 
@@ -1386,13 +1648,13 @@ target and boundary decisions.
 The remaining foundation limitations are capability/scheduler boundaries:
 
 - live universal host serialization/adoption, cross-renderer portals, async
-  template collections, scoped styles, and neutral live layout measurement are
-  not implemented;
+  template collections, and neutral live layout measurement are not
+  implemented;
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- transition/deferred/action/form compatibility behavior has no universal lane
-  scheduler, and `memo` has no universal bailout optimization;
+- a retry of suspended content renders whole rather than time-sliced, and
+  `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;

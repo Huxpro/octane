@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "project": "tanstack-virtual-pristine-suite",
+  "roots": ["packages/tanstack-virtual/upstream/tests"],
+  "files": ["packages/tanstack-virtual/upstream/tests/index.test.tsx"],
+  "tests": [
+    {
+      "id": "runtime:38c8b9e130dd8514",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "directDomUpdates positions a row a child mounts without the owner"
+    },
+    {
+      "id": "runtime:03ef6d2cb69cd185",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "directDomUpdates positions rows a child mounts together with the container"
+    },
+    {
+      "id": "runtime:1efca1eb6af7cd74",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "getOffsetForIndex in a layout effect sees the rows measured in the same commit"
+    },
+    {
+      "id": "runtime:f0b9062ab14b3c3f",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should handle count change"
+    },
+    {
+      "id": "runtime:0b095f6b57693d5f",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should handle gap change"
+    },
+    {
+      "id": "runtime:ab4db1a50238a61f",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should handle handle height change"
+    },
+    {
+      "id": "runtime:8e4ee554e292f03a",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should not flushSync while measuring an item from its ref callback"
+    },
+    {
+      "id": "runtime:563cfc78a6be56ef",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should render"
+    },
+    {
+      "id": "runtime:3af51a8a10c375e8",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should render given dynamic size"
+    },
+    {
+      "id": "runtime:c712ec51c1fd4b9c",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should render with overscan"
+    },
+    {
+      "id": "runtime:0d4bd8215f2adbd9",
+      "file": "packages/tanstack-virtual/upstream/tests/index.test.tsx",
+      "fullName": "should use rangeExtractor"
+    }
+  ],
+  "snapshots": 0
+}

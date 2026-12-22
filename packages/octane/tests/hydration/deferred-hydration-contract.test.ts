@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, flushSync, hydrateRoot } from 'octane';
+import { act, flushSync, hydrateRoot, startTransition } from 'octane';
 import {
 	condition,
 	idle,
@@ -10,9 +10,11 @@ import {
 	never,
 	visible,
 	type HydrationPrefetchContext,
+	type HydrationStrategy,
 } from 'octane/hydration';
 import { renderToString } from 'octane/server';
 import { flushEffects } from '../_helpers.js';
+import { installViewTransitionMocks } from '../conformance/_helpers/view-transition-mocks.js';
 import { loadServerFixture } from '../_server-fixture.js';
 import {
 	createHydrationInteractionEvent,
@@ -89,7 +91,7 @@ describe('deferred hydration contract edges', () => {
 		document.body.appendChild(iframe);
 		try {
 			const foreignDocument = iframe.contentDocument!;
-			const foreignWindow = iframe.contentWindow!;
+			const foreignWindow = iframe.contentWindow! as Window & typeof globalThis;
 			expect(foreignWindow.Element).not.toBe(Element);
 			foreignDocument.body.innerHTML =
 				'<div data-octane-hydrate-id="foreign" data-octane-hydrate-when="interaction"><button id="foreign-intent">Activate</button></div>';
@@ -228,13 +230,335 @@ describe('deferred hydration contract edges', () => {
 		observation!.cleanup();
 	});
 
+	const POINTER_LIFECYCLE = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const;
+	type PointerRecord = {
+		type: string;
+		pointerId: number;
+		clientX: number;
+		isTrusted: boolean;
+		defaultPrevented: boolean;
+	};
+
+	function pointerRecord(event: Event): PointerRecord {
+		const pointer = event as PointerEvent;
+		return {
+			type: pointer.type,
+			pointerId: pointer.pointerId,
+			clientX: pointer.clientX,
+			isTrusted: pointer.isTrusted,
+			defaultPrevented: pointer.defaultPrevented,
+		};
+	}
+
+	function dispatchPointer(target: Element, type: string, clientX: number): PointerEvent {
+		const event = new PointerEvent(type, {
+			bubbles: true,
+			cancelable: type !== 'pointercancel',
+			composed: true,
+			pointerId: 31,
+			pointerType: 'touch',
+			clientX,
+		});
+		target.dispatchEvent(event);
+		return event;
+	}
+
+	// Records which originals still reach a page listener after capture ran.
+	function observePropagation(ownerDocument: Document): { types: string[]; stop(): void } {
+		const types: string[] = [];
+		const listener = (event: Event) => types.push(event.type);
+		for (const type of POINTER_LIFECYCLE) ownerDocument.addEventListener(type, listener);
+		return {
+			types,
+			stop() {
+				for (const type of POINTER_LIFECYCLE) ownerDocument.removeEventListener(type, listener);
+			},
+		};
+	}
+
+	it('replays an opted-in pointer press lifecycle captured before hydrateRoot with native defaults', () => {
+		const when = interaction({ events: POINTER_LIFECYCLE });
+		container.innerHTML = renderToString(eventReplayServer.DeferredHydrationEventReplay, {
+			when,
+		}).html;
+		const target = container.querySelector('#hydration-replay-target')!;
+
+		initializeHydrationEventCapture(document);
+		const propagation = observePropagation(document);
+		let originals: PointerEvent[];
+		try {
+			originals = [
+				// Hovering before a press is not intent, even when movement is selected.
+				dispatchPointer(target, 'pointermove', 1),
+				dispatchPointer(target, 'pointerdown', 2),
+				dispatchPointer(target, 'pointermove', 3),
+				dispatchPointer(target, 'pointerup', 4),
+				dispatchPointer(target, 'pointerdown', 5),
+				dispatchPointer(target, 'pointermove', 6),
+				dispatchPointer(target, 'pointercancel', 7),
+			];
+		} finally {
+			propagation.stop();
+		}
+		expect(propagation.types).toEqual(['pointermove']);
+		expect(originals.map((event) => event.defaultPrevented)).toEqual(originals.map(() => false));
+
+		const replayed: PointerRecord[] = [];
+		root = hydrateRoot(container, eventReplayClient.DeferredHydrationEventReplay, {
+			when,
+			onHydrated() {
+				for (const type of POINTER_LIFECYCLE) {
+					target.addEventListener(type, (event) => replayed.push(pointerRecord(event)));
+				}
+			},
+		});
+		flushSync(() => {});
+		flushEffects();
+
+		expect(container.querySelector('#hydration-replay-target')).toBe(target);
+		expect(replayed).toEqual(
+			originals.slice(1).map((event) => ({
+				type: event.type,
+				pointerId: 31,
+				clientX: event.clientX,
+				isTrusted: false,
+				defaultPrevented: false,
+			})),
+		);
+	});
+
+	for (const selection of ['default', 'lifecycle-only'] as const) {
+		it(`keeps a mounted ${selection} boundary dormant on pointer movement and cancellation`, () => {
+			const when =
+				selection === 'default'
+					? interaction()
+					: interaction({ events: ['pointermove', 'pointercancel'] });
+			const onHydrated = vi.fn();
+			container.innerHTML = renderToString(server.EarlyInteractionHydration, { when }).html;
+			const button = container.querySelector('#early-interaction')!;
+			initializeHydrationEventCapture(document);
+			root = hydrateRoot(container, client.EarlyInteractionHydration, { when, onHydrated });
+			flushSync(() => {});
+			flushEffects();
+
+			const propagation = observePropagation(document);
+			let move: PointerEvent;
+			try {
+				move = dispatchPointer(button, 'pointermove', 1);
+				dispatchPointer(button, 'pointercancel', 2);
+			} finally {
+				propagation.stop();
+			}
+			flushSync(() => {});
+			flushEffects();
+
+			expect(onHydrated).not.toHaveBeenCalled();
+			expect(propagation.types).toEqual(['pointermove', 'pointercancel']);
+			expect(move.defaultPrevented).toBe(false);
+		});
+	}
+
+	it('captures an opted-in press lifecycle while a mounted boundary is still activating', async () => {
+		const when = interaction({ events: POINTER_LIFECYCLE });
+		const pending = deferred<void>();
+		container.innerHTML = renderToString(server.ActivationSuspendingHydration, {
+			when,
+			suspend: false,
+			shellLabel: 'Shell',
+		}).html;
+		const original = container.querySelector('#activation-content')!;
+		const replayed: PointerRecord[] = [];
+		const onHydrated = vi.fn(() => {
+			for (const type of POINTER_LIFECYCLE) {
+				original.addEventListener(type, (event) => replayed.push(pointerRecord(event)));
+			}
+		});
+		root = hydrateRoot(container, client.ActivationSuspendingHydration, {
+			when,
+			suspend: true,
+			promise: pending.promise,
+			shellLabel: 'Shell',
+			onHydrated,
+		});
+		flushSync(() => {});
+		flushEffects();
+
+		const propagation = observePropagation(document);
+		let originals: PointerEvent[];
+		try {
+			originals = [
+				dispatchPointer(original, 'pointerdown', 1),
+				dispatchPointer(original, 'pointermove', 2),
+				dispatchPointer(original, 'pointermove', 3),
+				dispatchPointer(original, 'pointerup', 4),
+			];
+		} finally {
+			propagation.stop();
+		}
+		flushSync(() => {});
+		flushEffects();
+		expect(onHydrated).not.toHaveBeenCalled();
+		expect(propagation.types).toEqual([]);
+		expect(originals.map((event) => event.defaultPrevented)).toEqual(originals.map(() => false));
+
+		await act(() => pending.resolve());
+
+		expect(onHydrated).toHaveBeenCalledOnce();
+		expect(container.querySelector('#activation-content')).toBe(original);
+		expect(replayed).toEqual(
+			originals.map((event) => ({
+				type: event.type,
+				pointerId: 31,
+				clientX: event.clientX,
+				isTrusted: false,
+				defaultPrevented: false,
+			})),
+		);
+	});
+
+	it('leaves movement alone while an ancestor activates for a reason other than a press', async () => {
+		const pending = deferred<void>();
+		const innerWhen = interaction({ events: POINTER_LIFECYCLE });
+		const serverProps = { outerWhen: condition(false), innerWhen, suspend: false };
+		container.innerHTML = renderToString(
+			eventReplayServer.AncestorActivationPressLifecycle,
+			serverProps,
+		).html;
+		const hover = container.querySelector('#press-ancestor-hover')!;
+		const onOuterHydrated = vi.fn();
+		const clientProps = {
+			...serverProps,
+			suspend: true,
+			promise: pending.promise,
+			onOuterHydrated,
+		};
+		root = hydrateRoot(container, eventReplayClient.AncestorActivationPressLifecycle, clientProps);
+		flushSync(() => {});
+		flushEffects();
+		root.render(eventReplayClient.AncestorActivationPressLifecycle, {
+			...clientProps,
+			outerWhen: condition(true),
+		});
+		flushSync(() => {});
+		flushEffects();
+		expect(onOuterHydrated).not.toHaveBeenCalled();
+
+		// The ancestor is waking, but no press was captured: the nested
+		// boundary's movement selection must not turn hover into intent.
+		const propagation = observePropagation(document);
+		let move: PointerEvent;
+		try {
+			move = dispatchPointer(hover, 'pointermove', 1);
+			dispatchPointer(hover, 'pointercancel', 2);
+		} finally {
+			propagation.stop();
+		}
+		expect(propagation.types).toEqual(['pointermove', 'pointercancel']);
+		expect(move.defaultPrevented).toBe(false);
+
+		await act(() => pending.resolve());
+		expect(onOuterHydrated).toHaveBeenCalledOnce();
+		expect(container.querySelector('#press-ancestor-hover')).toBe(hover);
+	});
+
+	it('listens for pointer movement only after an opted-in boundary captures intent', () => {
+		const iframe = document.createElement('iframe');
+		document.body.appendChild(iframe);
+		try {
+			const foreignDocument = iframe.contentDocument!;
+			const foreignWindow = iframe.contentWindow! as Window & typeof globalThis;
+			foreignDocument.body.innerHTML =
+				'<div data-octane-hydrate-id="default" data-octane-hydrate-when="interaction"><button id="default-press">Default</button></div>' +
+				'<div data-octane-hydrate-id="opted" data-octane-hydrate-when="interaction" data-octane-hydrate-interaction-events="pointerdown pointermove"><button id="opted-press">Opted</button></div>';
+			const addEventListener = vi.spyOn(foreignDocument, 'addEventListener');
+			const movementListeners = () =>
+				addEventListener.mock.calls.filter(([type]) => type === 'pointermove').length;
+			const press = (id: string) =>
+				foreignDocument
+					.getElementById(id)!
+					.dispatchEvent(
+						new foreignWindow.PointerEvent('pointerdown', { bubbles: true, cancelable: true }),
+					);
+
+			initializeHydrationEventCapture(foreignDocument);
+			press('default-press');
+			expect(movementListeners()).toBe(0);
+			press('opted-press');
+			press('opted-press');
+			expect(movementListeners()).toBe(1);
+		} finally {
+			iframe.remove();
+		}
+	});
+
+	it('replays through a nested dormant boundary with each original event clock', async () => {
+		const outerWhen = interaction({ events: HYDRATION_INTERACTION_EVENT_TYPES });
+		const innerWhen = interaction({ events: HYDRATION_INTERACTION_EVENT_TYPES });
+		container.innerHTML = renderToString(eventReplayServer.NestedDeferredHydrationEventReplay, {
+			outerWhen,
+			innerWhen,
+		}).html;
+		const parent = container.querySelector('#hydration-replay-parent')!;
+		const target = container.querySelector('#hydration-replay-target')!;
+		const relatedTarget = container.querySelector('#hydration-replay-related')!;
+
+		initializeHydrationEventCapture(document);
+		for (const testCase of HYDRATION_INTERACTION_EVENT_CASES) {
+			target.dispatchEvent(
+				createHydrationInteractionEvent(document.defaultView!, relatedTarget, testCase),
+			);
+		}
+
+		const order: string[] = [];
+		const outerReplays: string[] = [];
+		let observation: ReturnType<typeof observeHydrationReplays> | undefined;
+		const recordOuterReplay = (event: Event) => {
+			if (observation === undefined) outerReplays.push(event.type);
+		};
+		root = hydrateRoot(container, eventReplayClient.NestedDeferredHydrationEventReplay, {
+			outerWhen,
+			innerWhen,
+			onOuterHydrated() {
+				order.push('outer hydrated');
+				for (const type of HYDRATION_INTERACTION_EVENT_TYPES) {
+					window.addEventListener(type, recordOuterReplay, true);
+				}
+			},
+			onHydrated() {
+				order.push('inner hydrated');
+				observation = observeHydrationReplays(parent, target);
+			},
+		});
+		flushSync(() => {});
+		await act(() => {});
+		for (const type of HYDRATION_INTERACTION_EVENT_TYPES) {
+			window.removeEventListener(type, recordOuterReplay, true);
+		}
+
+		expect(order).toEqual(['outer hydrated', 'inner hydrated']);
+		// The inner boundary was still dormant when the outer one replayed, so the
+		// inner replay is a clone of the outer replay rather than of the original.
+		expect(outerReplays).toEqual(HYDRATION_INTERACTION_EVENT_TYPES);
+		const targetRecords = observation!.records.filter((record) => record.phase === 'target');
+		expect(targetRecords.map((record) => record.type)).toEqual(HYDRATION_INTERACTION_EVENT_TYPES);
+		for (let i = 0; i < HYDRATION_INTERACTION_EVENT_CASES.length; i++) {
+			const testCase = HYDRATION_INTERACTION_EVENT_CASES[i];
+			expect(targetRecords[i]).toMatchObject({
+				type: testCase.type,
+				targetIsOriginal: true,
+				...expectedHydrationReplayMetadata(testCase),
+			});
+		}
+		observation!.cleanup();
+	});
+
 	it('preserves replay event subclasses from another document realm', () => {
 		const iframe = document.createElement('iframe');
 		document.body.appendChild(iframe);
 		let observation: ReturnType<typeof observeHydrationReplays> | undefined;
 		try {
 			const foreignDocument = iframe.contentDocument!;
-			const foreignWindow = iframe.contentWindow!;
+			const foreignWindow = iframe.contentWindow! as Window & typeof globalThis;
 			const foreignContainer = foreignDocument.createElement('div');
 			foreignDocument.body.appendChild(foreignContainer);
 			const replayCases = HYDRATION_INTERACTION_EVENT_CASES.filter(
@@ -287,7 +611,7 @@ describe('deferred hydration contract edges', () => {
 		let observation: ReturnType<typeof observeHydrationReplays> | undefined;
 		try {
 			const foreignDocument = iframe.contentDocument!;
-			const foreignWindow = iframe.contentWindow!;
+			const foreignWindow = iframe.contentWindow! as Window & typeof globalThis;
 			const foreignContainer = foreignDocument.createElement('div');
 			foreignDocument.body.appendChild(foreignContainer);
 			const replayCases = HYDRATION_INTERACTION_CROSS_REALM_CASES;
@@ -375,7 +699,7 @@ describe('deferred hydration contract edges', () => {
 		document.body.appendChild(iframe);
 		let observation: ReturnType<typeof observeHydrationReplays> | undefined;
 		try {
-			const foreignWindow = iframe.contentWindow!;
+			const foreignWindow = iframe.contentWindow! as Window & typeof globalThis;
 			expect(foreignWindow.MouseEvent).not.toBe(MouseEvent);
 			const replayCases = HYDRATION_INTERACTION_CROSS_REALM_CASES;
 			const when = interaction({ events: replayCases.map((testCase) => testCase.type) });
@@ -493,7 +817,17 @@ describe('deferred hydration contract edges', () => {
 
 		await act(() =>
 			intersect(
-				[{ isIntersecting: true, target: wrapper } as IntersectionObserverEntry],
+				[
+					{
+						isIntersecting: true,
+						target: wrapper,
+						boundingClientRect: wrapper.getBoundingClientRect(),
+						intersectionRect: wrapper.getBoundingClientRect(),
+						intersectionRatio: 1,
+						rootBounds: null,
+						time: 0,
+					},
+				],
 				{} as IntersectionObserver,
 			),
 		);
@@ -714,6 +1048,35 @@ describe('deferred hydration contract edges', () => {
 		expect(onHydrated).toHaveBeenCalledOnce();
 	});
 
+	it('resolves every concurrent procedural waitFor subscriber when hydration starts', async () => {
+		let reasons: string[] | undefined;
+		const onHydrated = vi.fn();
+		const prefetch = vi.fn(async ({ waitFor }: HydrationPrefetchContext) => {
+			reasons = await Promise.all([
+				waitFor(idle({ timeout: 100_000 })),
+				waitFor(idle({ timeout: 100_000 })),
+			]);
+		});
+		const props = { when: condition(false), prefetch, onHydrated };
+		container.innerHTML = renderToString(server.ProceduralPrefetchHydration, props).html;
+
+		root = hydrateRoot(container, client.ProceduralPrefetchHydration, props);
+		flushSync(() => {});
+		flushEffects();
+		expect(prefetch).toHaveBeenCalledOnce();
+		expect(reasons).toBeUndefined();
+
+		await act(() =>
+			root!.render(client.ProceduralPrefetchHydration, {
+				...props,
+				when: load(),
+			}),
+		);
+
+		expect(reasons).toEqual(['hydrate', 'hydrate']);
+		expect(onHydrated).toHaveBeenCalledOnce();
+	});
+
 	it('blocks load hydration on awaited procedural work but not fire-and-forget work', async () => {
 		const required = deferred<void>();
 		const onRequiredHydrated = vi.fn();
@@ -785,7 +1148,10 @@ describe('deferred hydration contract edges', () => {
 	it('hydrates from idle, visibility, and media-query strategies', async () => {
 		vi.useFakeTimers();
 		const onIdleHydrated = vi.fn();
-		let props = { when: idle({ timeout: 25 }), onHydrated: onIdleHydrated };
+		let props: { when: HydrationStrategy; onHydrated: () => void } = {
+			when: idle({ timeout: 25 }),
+			onHydrated: onIdleHydrated,
+		};
 		container.innerHTML = renderToString(server.ProceduralPrefetchHydration, props).html;
 		root = hydrateRoot(container, client.ProceduralPrefetchHydration, props);
 		flushSync(() => {});
@@ -820,7 +1186,17 @@ describe('deferred hydration contract edges', () => {
 		expect(observe).toHaveBeenCalledWith(visibleWrapper);
 		await act(() =>
 			intersect(
-				[{ isIntersecting: true, target: visibleWrapper } as IntersectionObserverEntry],
+				[
+					{
+						isIntersecting: true,
+						target: visibleWrapper,
+						boundingClientRect: visibleWrapper.getBoundingClientRect(),
+						intersectionRect: visibleWrapper.getBoundingClientRect(),
+						intersectionRatio: 1,
+						rootBounds: null,
+						time: 0,
+					},
+				],
 				{} as IntersectionObserver,
 			),
 		);
@@ -888,6 +1264,64 @@ describe('deferred hydration contract edges', () => {
 
 		await act(() => pending.resolve());
 
+		expect(container.querySelector('#activation-content')?.textContent).toBe('Server reviews');
+		expect(container.querySelector('#activation-fallback')).toBeNull();
+		expect(onHydrated).toHaveBeenCalledOnce();
+	});
+
+	it('lets a timer end activation that keeps suspending on an already-settled thenable', async () => {
+		// use() treats an unrecognized status as pending, like React. Retrying on
+		// the settled thenable's own microtask would starve the timer that fulfills
+		// it, so the status getter fulfills after 2,000 reads and records that.
+		let status = 'resolved';
+		let reads = 0;
+		let starved = false;
+		const promise = Object.defineProperty(Promise.resolve(), 'status', {
+			get() {
+				if (status === 'resolved' && ++reads === 2_000) {
+					starved = true;
+					status = 'fulfilled';
+				}
+				return status;
+			},
+		});
+		const onHydrated = vi.fn();
+		const serverProps = {
+			when: condition(false),
+			suspend: false,
+			promise,
+			onHydrated,
+			shellLabel: 'Initial shell',
+		};
+		container.innerHTML = renderToString(server.ActivationSuspendingHydration, serverProps).html;
+		root = hydrateRoot(container, client.ActivationSuspendingHydration, {
+			...serverProps,
+			suspend: true,
+		});
+		flushSync(() => {});
+		flushEffects();
+
+		root.render(client.ActivationSuspendingHydration, {
+			...serverProps,
+			when: condition(true),
+			suspend: true,
+		});
+		flushSync(() => {});
+		flushEffects();
+		expect(container.querySelector('#activation-content')?.textContent).toBe('Server reviews');
+		expect(onHydrated).not.toHaveBeenCalled();
+
+		await act(async () => {
+			await new Promise<void>((resolve) =>
+				setTimeout(() => {
+					status = 'fulfilled';
+					resolve();
+				}, 0),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+
+		expect(starved).toBe(false);
 		expect(container.querySelector('#activation-content')?.textContent).toBe('Server reviews');
 		expect(container.querySelector('#activation-fallback')).toBeNull();
 		expect(onHydrated).toHaveBeenCalledOnce();
@@ -1199,16 +1633,22 @@ describe('deferred hydration contract edges', () => {
 			}),
 		);
 
+		// Reactivation hydrates with the captures the boundary was claimed with,
+		// whose promise has settled, then applies the newer ones as an update, as
+		// React hydrates a dehydrated boundary before the update that reached it.
+		// The update suspends on the fresh promise outside a transition, so the
+		// hydrated boundary hides its content behind the authored fallback.
 		expect(container.querySelector('#activation-shell')?.textContent).toBe('Reactivated shell');
-		expect(container.querySelector('#activation-content')?.textContent).toBe('Server reviews');
-		expect(container.querySelector('#activation-fallback')).toBeNull();
-		expect(onHydrated).not.toHaveBeenCalled();
+		expect(onHydrated).toHaveBeenCalledOnce();
+		expect(container.querySelector('#activation-content')).toBe(pendingContent);
+		expect(container.querySelector('#activation-fallback')).not.toBeNull();
 
 		await act(() => fresh.resolve());
 
 		expect(container.querySelector('#activation-fallback')).toBeNull();
 		expect(onHydrated).toHaveBeenCalledOnce();
 		const activeContent = container.querySelector('#activation-content') as HTMLButtonElement;
+		expect(activeContent).toBe(pendingContent);
 		await act(() => activeContent.click());
 		expect(onClick).toHaveBeenCalledOnce();
 		expect(onHydrated).toHaveBeenCalledOnce();
@@ -1270,4 +1710,97 @@ describe('deferred hydration contract edges', () => {
 		expect(container.querySelector('#activation-content')?.textContent).toBe('Server reviews');
 		expect(onHydrated).toHaveBeenCalledOnce();
 	});
+	it.each(['remove', 'cancel'] as const)(
+		'keeps hydration resources alive until a %s transition commits',
+		async (mode) => {
+			const mocks = installViewTransitionMocks();
+			const handles: Array<{
+				update(): void | Promise<void>;
+				ready: ReturnType<typeof deferred<void>>;
+				finished: ReturnType<typeof deferred<void>>;
+			}> = [];
+			(document as any).startViewTransition = (options: { update(): void | Promise<void> }) => {
+				const ready = deferred<void>();
+				const finished = deferred<void>();
+				handles.push({ update: options.update, ready, finished });
+				return { ready: ready.promise, finished: finished.promise, skipTransition() {} };
+			};
+			const events: string[] = [];
+			let signal: AbortSignal | undefined;
+			const when: HydrationStrategy<'interaction'> = {
+				_t: 'interaction',
+				_s:
+					({ element }) =>
+					() => {
+						events.push('strategy:' + element!.isConnected);
+					},
+			};
+			const prefetch = ({ element, signal: nextSignal }: HydrationPrefetchContext) => {
+				signal = nextSignal;
+				signal.addEventListener('abort', () => events.push('abort:' + element!.isConnected));
+			};
+			const pending = deferred<void>();
+			const props = {
+				show: true,
+				when,
+				prefetch,
+				suspend: false,
+				promise: pending.promise,
+				label: 'before',
+			};
+			try {
+				container.innerHTML = renderToString(server.TransitionHydration, props).html;
+				const child = container.querySelector('#transition-hydration-child');
+				root = hydrateRoot(container, client.TransitionHydration, props);
+				flushSync(() => {});
+				flushEffects();
+				expect(signal?.aborted).toBe(false);
+				startTransition(() =>
+					root!.render(client.TransitionHydration, {
+						...props,
+						show: mode === 'cancel',
+						when: mode === 'cancel' ? never() : when,
+						suspend: mode === 'cancel',
+						label: 'after',
+					}),
+				);
+				await vi.waitFor(() => expect(handles).toHaveLength(1));
+				expect(container.querySelector('#transition-hydration-child')).toBe(child);
+				expect(container.querySelector('#transition-hydration-suffix')?.textContent).toBe('before');
+				expect(events).toEqual([]);
+				expect(signal?.aborted).toBe(false);
+				await handles[0].update();
+				handles[0].ready.resolve();
+				handles[0].finished.resolve();
+				await Promise.resolve();
+				if (mode === 'remove') {
+					expect(container.querySelector('#transition-hydration-child')).toBeNull();
+					expect(container.querySelector('#transition-hydration-suffix')?.textContent).toBe(
+						'after',
+					);
+					expect(events).toEqual(['strategy:true', 'abort:true']);
+					expect(signal?.aborted).toBe(true);
+				} else {
+					expect(container.querySelector('#transition-hydration-child')).toBe(child);
+					expect(container.querySelector('#transition-hydration-suffix')?.textContent).toBe(
+						'before',
+					);
+					expect(events).toEqual([]);
+					expect(signal?.aborted).toBe(false);
+					flushSync(() => root!.unmount());
+					root = undefined;
+					expect(events).toEqual(['strategy:true', 'abort:true']);
+				}
+			} finally {
+				flushSync(() => root?.unmount());
+				root = undefined;
+				for (const handle of handles) {
+					handle.ready.resolve();
+					handle.finished.resolve();
+				}
+				await Promise.resolve();
+				mocks.restore();
+			}
+		},
+	);
 });

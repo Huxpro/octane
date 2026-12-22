@@ -15,7 +15,7 @@ function Passthrough(props) {
 // between the compiled children-block FUNCTION its `.tsrx` consumer passed and an element
 // DESCRIPTOR — the two dialects a Provider must accept.
 function DialectRoot(props) {
-	return createElement(Ctx.Provider, {
+	return createElement(Ctx, {
 		value: props.value,
 		children: props.wrapped
 			? createElement(Passthrough, { children: props.children })
@@ -26,7 +26,9 @@ function DialectRoot(props) {
 export function ProviderChildrenDialectFlip() @{
 	const [wrapped, setWrapped, getWrapped] = useState(false);
 	<div>
-		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>toggle</button>
+		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>
+			toggle
+		</button>
 		<DialectRoot wrapped={wrapped} value="ctx">
 			<Reader />
 		</DialectRoot>
@@ -36,13 +38,17 @@ export function ProviderChildrenDialectFlip() @{
 // The same flip with live state inside the children, so a remount is observable as a reset.
 function Counter() @{
 	const [n, setN, getN] = useState(0);
-	<button class="count" onClick={() => setN(getN() + 1)}>{'n' + n as string}</button>
+	<button class="count" onClick={() => setN(getN() + 1)}>
+		{('n' + n) as string}
+	</button>
 }
 
 export function ProviderChildrenDialectFlipWithState() @{
 	const [wrapped, setWrapped, getWrapped] = useState(false);
 	<div>
-		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>toggle</button>
+		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>
+			toggle
+		</button>
 		<DialectRoot wrapped={wrapped} value="ctx">
 			<Counter />
 		</DialectRoot>
@@ -55,7 +61,9 @@ export function ProviderChildrenDialectFlipWithSiblings() @{
 	const [wrapped, setWrapped, getWrapped] = useState(false);
 	<div>
 		<span class="before">before</span>
-		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>toggle</button>
+		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>
+			toggle
+		</button>
 		<DialectRoot wrapped={wrapped} value="ctx">
 			<Reader />
 		</DialectRoot>
@@ -66,22 +74,28 @@ export function ProviderChildrenDialectFlipWithSiblings() @{
 // A cleanup that throws while the Provider swaps dialects. The deletion happens mid-render rather
 // than through the normal unmount path, so this checks the teardown error still reaches the
 // enclosing boundary instead of being logged and swallowed.
-function ThrowingCleanup() @{
+type ThrowingCleanupProps = { failure?: Error; lifecycle?: string[] };
+
+function ThrowingCleanup(props: ThrowingCleanupProps = {}) @{
 	useLayoutEffect(() => {
+		props.lifecycle?.push('connect');
 		return () => {
-			throw new Error('cleanup-boom');
+			props.lifecycle?.push('cleanup');
+			throw props.failure ?? new Error('cleanup-boom');
 		};
 	}, []);
 	<span class="throwing" />
 }
 
-export function ProviderDialectFlipCleanupThrows() @{
+export function ProviderDialectFlipCleanupThrows(props: ThrowingCleanupProps = {}) @{
 	const [wrapped, setWrapped, getWrapped] = useState(false);
 	<div>
-		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>toggle</button>
+		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>
+			toggle
+		</button>
 		@try {
 			<DialectRoot wrapped={wrapped} value="ctx">
-				<ThrowingCleanup />
+				<ThrowingCleanup failure={props.failure} lifecycle={props.lifecycle} />
 			</DialectRoot>
 		} @catch (err) {
 			<span class="caught">{(err.message ?? String(err)) as string}</span>
@@ -94,7 +108,9 @@ export function ProviderDialectFlipCleanupThrows() @{
 export function IfBranchSwapCleanupThrows() @{
 	const [shown, setShown, getShown] = useState(true);
 	<div>
-		<button class="toggle" onClick={() => setShown(!getShown())}>toggle</button>
+		<button class="toggle" onClick={() => setShown(!getShown())}>
+			toggle
+		</button>
 		@try {
 			@if (shown) {
 				<ThrowingCleanup />
@@ -113,11 +129,15 @@ export function IfBranchSwapCleanupThrows() @{
 export function ProviderRefFlipUnderSuspense(props) @{
 	const [wrapped, setWrapped, getWrapped] = useState(false);
 	<div>
-		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>toggle</button>
+		<button class="toggle" onClick={() => setWrapped(!getWrapped())}>
+			toggle
+		</button>
 		@try {
 			const value = use(props.promise);
 			<DialectRoot wrapped={wrapped} value="ctx">
-				<span class="reffed" ref={props.cbRef}>{value as string}</span>
+				<span class="reffed" ref={props.cbRef}>
+					{value as string}
+				</span>
 			</DialectRoot>
 		} @pending {
 			<span class="pending-arm" />

@@ -1,5 +1,6 @@
 import useEmblaCarousel from '@octanejs/embla-carousel';
-import { createRoot, delegateEvents, useEffect, useState } from 'octane';
+import { createRoot, useEffect, useState } from 'octane';
+import { delegateEvents } from 'octane/internal/client';
 
 delegateEvents(['click']);
 
@@ -28,8 +29,12 @@ function Carousel() @{
 			</div>
 		</div>
 		<output data-selected>{selected as string}</output>
-		<button aria-label="Next slide" onClick={() => api?.scrollNext()}>Next</button>
-		<button aria-label="Unmount carousel" onClick={() => root.unmount()}>Unmount</button>
+		<button aria-label="Next slide" onClick={() => api?.scrollNext()}>
+			Next
+		</button>
+		<button aria-label="Unmount carousel" onClick={() => root.unmount()}>
+			Unmount
+		</button>
 	</main>
 }
 

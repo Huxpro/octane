@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseModule } from '@tsrx/core';
 import { compile } from '../../src/compiler/compile.js';
 import { createOctaneCompiler } from '../../src/compiler/bundler.js';
+import { analyzeNativeChangeDiagnostics } from '../../src/compiler/native-change-diagnostics.js';
 import { octane } from '../../src/compiler/vite.js';
 import { compileToVolarMappings } from '../../src/compiler/volar.js';
 import { normalizeRendererConfig } from '../../src/compiler/renderers.js';
@@ -16,6 +18,49 @@ function diagnostics(source: string, options: Record<string, unknown> = {}) {
 }
 
 describe('native text onChange compiler diagnostic', () => {
+	it('returns independent empty analyses when authored source has no native text-entry host', () => {
+		const source = component('<main><Input {...props} /><custom-field {...props} /></main>');
+		const ast = parseModule(source, '/src/App.tsrx');
+		const first = analyzeNativeChangeDiagnostics(ast, source, '/src/App.tsrx');
+		const second = analyzeNativeChangeDiagnostics(ast, source, '/src/App.tsrx');
+
+		expect(first).toEqual({ diagnostics: [], classifications: new Map() });
+		expect(second).toEqual(first);
+		expect(second.diagnostics).not.toBe(first.diagnostics);
+		expect(second.classifications).not.toBe(first.classifications);
+
+		const spreadSource = component('<input {...props} />');
+		const spread = analyzeNativeChangeDiagnostics(
+			parseModule(spreadSource, '/src/App.tsrx'),
+			spreadSource,
+			'/src/App.tsrx',
+		);
+		expect([...spread.classifications.values()]).toEqual(['runtime-check']);
+	});
+
+	it('retains analysis for recovered and escaped native host spellings', () => {
+		for (const host of [
+			'< input onChange={() => {}} />',
+			'<\ntextarea onChange={() => {}} />',
+			'<\\u0069nput onChange={() => {}} />',
+		]) {
+			const source = component(host);
+			// An escaped name is TS17021, as in TypeScript. The editor's collecting
+			// parse reports it and still reads the name the escape spells.
+			const errors: { code?: string }[] = [];
+			const result = analyzeNativeChangeDiagnostics(
+				parseModule(source, '/src/App.tsrx', { collect: true, errors } as any),
+				source,
+				'/src/App.tsrx',
+			);
+			expect(result.diagnostics, host).toHaveLength(1);
+			expect(
+				errors.map(({ code }) => code),
+				host,
+			).toEqual(host.includes('\\u') ? ['TS17021'] : []);
+		}
+	});
+
 	it('publishes a stable warning range and phase-preserving suggestions', () => {
 		const source = component(
 			'<input value={props.value} onChange={() => {}} onChangeCapture={() => {}} />',
@@ -322,6 +367,7 @@ export function App(props) @{
 		expect(server?.diagnostics).toHaveLength(1);
 		expect(warn).toHaveBeenCalledTimes(1);
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining('/src/App.tsrx:1:'));
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining('warning:'));
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining(CODE));
 
 		compiler.invalidate(id);

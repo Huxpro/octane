@@ -1,0 +1,33 @@
+{
+  "classificationChecksum": "ce336f36e31d0df9ab509e0e526bf8e588bbb732a507b2fff6990d04b99dd607",
+  "integrated": {
+    "production-client-8": {
+      "classificationChecksum": "935c93096b6300ae272dcb82f67af3874d4af170ea0c64199f69463278a646e3",
+      "dependencyChecksum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "mapChecksum": "dbffcf3b7fe81a38ce2844c470088274eee9f120937c7ef07fa8618000c398d1",
+      "metaChecksum": "c441aa92b2b97c02a3623ee45b8026904dc31db88d8f8a0896c9030d88c9cc4c",
+      "outputChecksum": "0dddad98d91cb0b1586efd3f2e91215f32c2585ebce2e296ffd01f8307d2b0b1"
+    },
+    "production-server-8": {
+      "classificationChecksum": "935c93096b6300ae272dcb82f67af3874d4af170ea0c64199f69463278a646e3",
+      "dependencyChecksum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "mapChecksum": "4f911ab05cb2b9c5e8913c53db629851aef7aa96d8720c6867c00116e4b43d98",
+      "metaChecksum": "5bf423bb6c4f34fa39cf0accedbba2a9428c78ba4f82563f8136f9f1a8996499",
+      "outputChecksum": "5ea8266813afcf0b09ad832cd63df3ac1433a7d8b729e8172bbf2bfd18341811"
+    },
+    "production-client-256": {
+      "classificationChecksum": "935c93096b6300ae272dcb82f67af3874d4af170ea0c64199f69463278a646e3",
+      "dependencyChecksum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "mapChecksum": "e7fc5cbe28a3bfb428a2c76f3eb306670bb9f2218961bf072ad6815d910b5d79",
+      "metaChecksum": "cef17144ce6e4ecb3542415a516392b61df99342851436865fd71cb6f8daba46",
+      "outputChecksum": "e42841f917849034bad2a387c9b3df4f374c6f6ebc79be6a5c0d58d53d62991b"
+    },
+    "production-server-256": {
+      "classificationChecksum": "935c93096b6300ae272dcb82f67af3874d4af170ea0c64199f69463278a646e3",
+      "dependencyChecksum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "mapChecksum": "9a96c9d7d590b836c77d8d00edcaae4d34482b960f378aea40be155449e4caf4",
+      "metaChecksum": "5bf423bb6c4f34fa39cf0accedbba2a9428c78ba4f82563f8136f9f1a8996499",
+      "outputChecksum": "cad22eeafc9e0147999b72c41748398fa01cbc0362a8a9a77b154096d2ad8c6e"
+    }
+  }
+}

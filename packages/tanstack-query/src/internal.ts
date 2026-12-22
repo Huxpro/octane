@@ -1,6 +1,6 @@
 // Shared internals for the binding hooks.
 import { shouldThrowError } from '@tanstack/query-core';
-import { subSlot, use, useRef } from 'octane';
+import { subSlot, use, useMemo } from 'octane';
 
 export { subSlot };
 
@@ -43,7 +43,7 @@ export function ensurePreventErrorBoundaryRetry(
 		query?.state.error && typeof options.throwOnError === 'function'
 			? shouldThrowError(options.throwOnError, [query.state.error, query])
 			: options.throwOnError;
-	if (options.suspense || options.experimental_prefetchInRender || throwOnError) {
+	if (options.suspense || throwOnError) {
 		if (!errorResetBoundary.isReset()) {
 			options.retryOnMount = false;
 		}
@@ -52,10 +52,6 @@ export function ensurePreventErrorBoundaryRetry(
 
 export const shouldSuspend = (defaultedOptions: any, result: any): boolean =>
 	defaultedOptions?.suspense && result.isPending;
-
-// A pending result that will actually fetch (not blocked by persistence restore).
-export const willFetch = (result: any, isRestoring: boolean): boolean =>
-	result.isLoading && result.isFetching && !isRestoring;
 
 // react-query's suspense fetch: kick the optimistic fetch and — CRUCIALLY — clear
 // the reset boundary on error. Without the clearReset, a boundary reset→retry
@@ -78,7 +74,6 @@ type SuspensePromise = PromiseLike<unknown> & {
 };
 
 interface SuspensePromiseCache {
-	key: unknown;
 	promise: SuspensePromise | undefined;
 }
 
@@ -95,8 +90,14 @@ interface SuspensePromiseCache {
  *
  * Retain the promise that suspended this query hook and keep reading it after
  * it settles. That reserves the query hook's call-order position throughout
- * the replay episode. A new query key or retry replaces a settled promise;
- * re-renders during the same pending fetch reuse the in-flight promise.
+ * the replay episode. A key-specific memo lets a held transition restore the
+ * committed key's promise when publishing its pending cue. A mutable ref would
+ * make that old-key render read the new key's pending promise and show fallback.
+ * Re-renders during the same pending fetch reuse the in-flight promise.
+ *
+ * `key` must identify the queries this call site suspends on, never only the
+ * ones still pending: settling must not change it, or the memo drops the
+ * settled promise mid-episode and the call site stops reserving its position.
  */
 export function useSuspensePromise(
 	shouldSuspend: boolean,
@@ -104,12 +105,8 @@ export function useSuspensePromise(
 	createPromise: () => PromiseLike<unknown>,
 	slot: symbol | undefined,
 ): void {
-	const cache = useRef<SuspensePromiseCache>({ key: undefined, promise: undefined }, slot).current;
-	if (
-		shouldSuspend &&
-		(cache.promise === undefined || cache.key !== key || cache.promise.status !== 'pending')
-	) {
-		cache.key = key;
+	const cache = useMemo<SuspensePromiseCache>(() => ({ promise: undefined }), [key], slot);
+	if (shouldSuspend && (cache.promise === undefined || cache.promise.status !== 'pending')) {
 		cache.promise = createPromise() as SuspensePromise;
 	}
 	if (cache.promise !== undefined) use(cache.promise);

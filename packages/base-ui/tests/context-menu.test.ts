@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { mount, flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { ContextMenuInteractive } from './_fixtures/base-ui-diff.tsrx';
+import { ContextMenuInteractive, ContextMenuToggleDisabled } from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for ContextMenu — Phase 3f stage 4. The rig proves the open menu's DOM; what it
 // cannot see is the gesture that opens it, the cursor-anchored positioning, or the suppression of
@@ -69,6 +69,20 @@ describe('@octanejs/base-ui — ContextMenu behavior', () => {
 		m.unmount();
 	});
 
+	// @parity-case ordinary:base-ui-strong-popup-hooks
+	it('lets the browser context menu through once the menu is disabled', async () => {
+		const m = mount(ContextMenuToggleDisabled, { disabled: false });
+		await settle();
+		expect(rightClick(m.find('.ctx-trigger')).defaultPrevented).toBe(true);
+		await settle();
+
+		m.root.render(ContextMenuToggleDisabled, { disabled: true });
+		await settle();
+		expect(rightClick(m.find('.ctx-trigger')).defaultPrevented).toBe(false);
+
+		m.unmount();
+	});
+
 	it('anchors the positioner at the cursor rather than at the trigger', async () => {
 		const m = mount(ContextMenuInteractive);
 		await settle();
@@ -80,9 +94,10 @@ describe('@octanejs/base-ui — ContextMenu behavior', () => {
 		// menu is absolute), because it is anchored to a point in the viewport, not to an element.
 		const positioner = m.find('.ctx-positioner') as HTMLElement;
 		expect(positioner.style.position).toBe('fixed');
+		// The pinned React control in react-controls/menu-contracts.test.jsx verifies these origins.
 		// The anchor is a synthetic zero-size rect at the cursor, held on `ContextMenu.Root` and
 		// repointed by the trigger on every gesture, so the computed origin tracks the pointer.
-		expect(positioner.style.getPropertyValue('--transform-origin')).toBe('1px 74px');
+		expect(positioner.style.getPropertyValue('--transform-origin')).toBe('1px 75px');
 
 		m.unmount();
 
@@ -95,7 +110,7 @@ describe('@octanejs/base-ui — ContextMenu behavior', () => {
 		await settle();
 		expect(
 			(m2.find('.ctx-positioner') as HTMLElement).style.getPropertyValue('--transform-origin'),
-		).toBe('1px 294px');
+		).toBe('1px 295px');
 
 		m2.unmount();
 	});

@@ -3,23 +3,41 @@
 // non-function value the test wants validated and stamped as the target's click
 // slot; the ancestor handler proves Octane's guarded native dispatch walk keeps
 // propagating after reporting it.
+declare module 'octane/jsx-runtime' {
+	namespace Octane {
+		namespace JSX {
+			interface IntrinsicElements {
+				'diagnostic-widget': IntrinsicElements['div'] & {
+					onCustomEvent?: unknown;
+					oncustomevent?: unknown;
+					'oncustom-event'?: unknown;
+					oncustomeventCapture?: unknown;
+				};
+			}
+		}
+	}
+}
+
 export function BadListenerTree(props: { onAnc: (e: Event) => void; bad: any }) @{
 	<div class="anc" onClick={props.onAnc}>
-		<div class="target" onClick={props.bad}>{'x'}</div>
+		<div class="target" onClick={props.bad}>
+			{'x'}
+		</div>
 	</div>
 }
 
-export function BadCaptureListenerTree(props: {
-	onAnc: (e: Event) => void;
-	bad: any;
-}) @{
+export function BadCaptureListenerTree(props: { onAnc: (e: Event) => void; bad: any }) @{
 	<div class="anc" onClickCapture={props.onAnc}>
-		<div class="target" onClickCapture={props.bad}>{'x'}</div>
+		<div class="target" onClickCapture={props.bad}>
+			{'x'}
+		</div>
 	</div>
 }
 
 export function BadScrollListener(props: { bad: any }) @{
-	<div class="target" onScroll={props.bad}>{'scroll target'}</div>
+	<div class="target" onScroll={props.bad}>
+		{'scroll target'}
+	</div>
 }
 
 export function BadLoadListener(props: { bad: any }) @{
@@ -31,7 +49,9 @@ export function ThrowingListenerTree(props: {
 	onTarget: (event: Event) => void;
 }) @{
 	<div class="anc" onClick={props.onAnc}>
-		<button class="target" onClick={props.onTarget}>{'throwing target'}</button>
+		<button class="target" onClick={props.onTarget}>
+			{'throwing target'}
+		</button>
 	</div>
 }
 

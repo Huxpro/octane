@@ -1,0 +1,27 @@
+'use client';
+import * as React from 'octane';
+
+interface GroupCollectionContext {
+	items: readonly any[];
+}
+
+const GroupCollectionContext = React.createContext<GroupCollectionContext | null>(null);
+
+export function useGroupCollectionContext() {
+	return React.useContext(GroupCollectionContext);
+}
+
+export function GroupCollectionProvider(props: GroupCollectionProvider.Props) {
+	const { children, items } = props;
+
+	const contextValue = React.useMemo(() => ({ items }), [items]);
+
+	return <GroupCollectionContext value={contextValue}>{children}</GroupCollectionContext>;
+}
+
+namespace GroupCollectionProvider {
+	export interface Props {
+		children: React.OctaneNode;
+		items: readonly any[];
+	}
+}

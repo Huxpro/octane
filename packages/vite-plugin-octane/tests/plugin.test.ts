@@ -3,16 +3,18 @@
 // option forwarding to the bundled compiler, the appType default, and the
 // config resolution of `router.preHydrate` / RenderRoute `status`.
 import { fileURLToPath } from 'node:url';
+import { statSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { createServer } from 'vite';
-import type { RenderBuiltAssetUrl, UserConfig } from 'vite';
+import { createServer, resolveConfig } from 'vite';
+import type { InlineConfig, RenderBuiltAssetUrl, UserConfig } from 'vite';
 import { octane, isViteOwnedUrl, resolveOctaneConfig, RenderRoute } from '../src/index.js';
 import { RESOLVED_ADAPTER_BROWSER_STUB_ID } from '../src/project-codegen.js';
 import { createClientAssetMap } from '../src/client-assets.js';
-import type { Component } from '@octanejs/vite-plugin';
+import type { Component, OctanePluginOptions } from '@octanejs/vite-plugin';
 
 function url(u: string): URL {
 	return new URL(u, 'http://localhost');
@@ -23,6 +25,18 @@ function url(u: string): URL {
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const REPO_ROOT = dirname(dirname(PKG_ROOT));
 const APP_FIXTURE_ROOT = fileURLToPath(new URL('./_fixtures/app', import.meta.url));
+
+async function configuredOctane(
+	options: Parameters<typeof octane>[0],
+	root = '/repo',
+	command: 'serve' | 'build' = 'serve',
+) {
+	const plugins = octane(options);
+	// Vite resolves the compiler and metaframework hooks together before any
+	// transform, including their shared project and client-build metadata.
+	await resolveConfig({ root, configFile: false, plugins, logLevel: 'silent' }, command);
+	return plugins;
+}
 
 describe('production client assets', () => {
 	it('links CSS from deferred hydration branches without promoting their JavaScript', () => {
@@ -96,6 +110,43 @@ describe('production client assets', () => {
 			},
 		});
 	});
+
+	it('preserves route-local CSS order when manifest imports form a cycle', () => {
+		const assets = createClientAssetMap(
+			{
+				'src/Alpha.tsrx': {
+					file: 'assets/Alpha.js',
+					imports: ['_cycle-a.js'],
+				},
+				'src/Beta.tsrx': {
+					file: 'assets/Beta.js',
+					imports: ['_cycle-b.js'],
+				},
+				'_cycle-a.js': {
+					file: 'assets/cycle-a.js',
+					css: ['assets/a.css'],
+					imports: ['_cycle-b.js'],
+				},
+				'_cycle-b.js': {
+					file: 'assets/cycle-b.js',
+					css: ['assets/b.css'],
+					imports: ['_cycle-a.js'],
+				},
+			},
+			['/src/Alpha.tsrx', '/src/Beta.tsrx'],
+		);
+
+		expect(assets).toEqual({
+			'/src/Alpha.tsrx': {
+				js: 'assets/Alpha.js',
+				css: ['assets/a.css', 'assets/b.css'],
+			},
+			'/src/Beta.tsrx': {
+				js: 'assets/Beta.js',
+				css: ['assets/b.css', 'assets/a.css'],
+			},
+		});
+	});
 });
 
 describe('isViteOwnedUrl', () => {
@@ -145,16 +196,87 @@ describe('isViteOwnedUrl', () => {
 });
 
 describe('octane() plugin factory', () => {
+	it('forwards bounded fixed child props without specializing distinct labels', async () => {
+		const source = `import { FixedChild } from './FixedChild.tsrx';
+export function Pair(props) @{ 'use dom bindings'; <section>
+ <FixedChild variant="ghost" radius="full" label="First" title={props.title} />
+ <FixedChild variant="ghost" radius="full" label="Second" title={props.title} />
+</section> }`;
+		for (const domBindingFixedProps of [undefined, ['variant', 'radius']]) {
+			const [compiler] = await configuredOctane({ hmr: false, domBindingFixedProps });
+			const output = await (compiler.transform as any).call(
+				{},
+				source,
+				'/repo/src/Pair.tsrx?octane-bindings=Pair',
+			);
+			const requests = [...output.code.matchAll(/from\s+["'](\.\/FixedChild\.tsrx\?[^"']+)["']/g)];
+			expect(requests).toHaveLength(1);
+			const shape = JSON.parse(
+				new URL(requests[0][1], 'https://fixture.test/').searchParams.get('octane-props')!,
+			);
+			const keys = ['variant', 'radius', 'label', 'title'];
+			expect(shape).toEqual(
+				domBindingFixedProps === undefined
+					? [1, keys]
+					: [
+							2,
+							keys,
+							[
+								['variant', 'ghost'],
+								['radius', 'full'],
+							],
+						],
+			);
+		}
+	});
+
+	it('forwards TypeScript output and its native-transform requirement to the compiler', async () => {
+		await expect(
+			resolveConfig(
+				{
+					root: '/repo',
+					configFile: false,
+					logLevel: 'silent',
+					plugins: octane({ output: 'ts', hmr: false }),
+					oxc: false,
+				},
+				'build',
+			),
+		).rejects.toThrow("output: 'ts' requires Vite's OXC transform to be enabled");
+	});
+
+	it('forwards typed-text and native attribute provider options to the compiler', async () => {
+		expect(() => octane({ textTypes: { tsconfig: ' tsconfig.json ' } })).toThrow(
+			'`textTypes` requires { tsconfig: string }.',
+		);
+		const [compiler] = await configuredOctane({
+			hmr: false,
+			knownAttributeSpreads: [
+				{
+					source: 'presentation',
+					imported: 'props',
+					fields: ['className', 'style'],
+					style: 'object',
+					jsxAttribute: 'sx',
+				},
+			],
+		});
+		const output = await (compiler.transform as any).call(
+			{},
+			'import {props} from "presentation"; export function App() @{ <main sx={{}} /> }',
+			'/repo/src/App.tsrx',
+		);
+		expect(output.code).toContain('props({})');
+		expect(output.code).not.toContain('"sx"');
+	});
+
 	it('types components with the live props-first ABI', () => {
 		const Component: Component<{ value: string }> = (props) => props.value;
 		expect(Component({ value: 'props-first' }, undefined)).toBe('props-first');
 	});
 
-	it('forwards `exclude` to the bundled compiler (hook-slotting skip)', () => {
-		const [compiler] = octane({ exclude: ['/packages/tanstack-router/src/'] });
-		// Vite calls config() before transforms; pin the synthetic project root so
-		// linked paths outside it are correctly treated as external packages.
-		(compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
+	it('forwards `exclude` to the bundled compiler (hook-slotting skip)', async () => {
+		const [compiler] = await configuredOctane({ exclude: ['/packages/tanstack-router/src/'] });
 		const code =
 			"import { useState } from 'octane';\nexport function useThing() { return useState(0); }\n";
 		const transform = compiler.transform as (code: string, id: string) => unknown;
@@ -172,14 +294,7 @@ describe('octane() plugin factory', () => {
 			[true, true],
 			[false, false],
 		] as const) {
-			const [compiler] = octane({ hmr });
-			await (compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
-			(compiler.configResolved as (config: unknown) => void)({
-				root: '/repo',
-				command: 'serve',
-				build: {},
-				define: {},
-			});
+			const [compiler] = await configuredOctane({ hmr });
 			const output = await (
 				compiler.transform as (source: string, id: string) => Promise<{ code: string }>
 			).call({}, source, '/repo/src/App.tsrx');
@@ -194,8 +309,7 @@ describe('octane() plugin factory', () => {
 			[false, true],
 			[true, false],
 		] as const) {
-			const [compiler] = octane({ hmr: false, requireDirective });
-			await (compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
+			const [compiler] = await configuredOctane({ hmr: false, requireDirective });
 			const output = await (
 				compiler.transform as (
 					source: string,
@@ -214,14 +328,11 @@ describe('octane() plugin factory', () => {
 		const provider = vi.fn(() => ({
 			default: { root: '_panel_root', label: '_panel_label' },
 		}));
-		const [compiler] = octane({ hmr: false, cssModuleConstants: provider });
-		await (compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
-		(compiler.configResolved as (config: unknown) => void)({
-			root: '/repo',
-			command: 'build',
-			build: {},
-			define: {},
-		});
+		const [compiler] = await configuredOctane(
+			{ hmr: false, cssModuleConstants: provider },
+			'/repo',
+			'build',
+		);
 		const source =
 			'import styles from "./panel.module.css"; ' +
 			'export function Panel() @{ <section class={styles.root}><span class={styles.label}>Ready</span></section> }';
@@ -246,8 +357,7 @@ describe('octane() plugin factory', () => {
 	});
 
 	it.each([true, false])('forwards strong=%s to the bundled compiler', async (strong) => {
-		const [compiler] = octane({ hmr: false, strong });
-		await (compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
+		const [compiler] = await configuredOctane({ hmr: false, strong });
 		const transform = compiler.transform as (source: string, id: string) => { code: string };
 		const source =
 			"import { useState } from 'octane';\n" +
@@ -273,6 +383,110 @@ describe('octane() plugin factory', () => {
 		).toThrow('`strong` must be a boolean when provided.');
 	});
 
+	it.each([true, false])(
+		'forwards crossOriginIsolation=%s to the dev and preview servers',
+		async (crossOriginIsolation) => {
+			// Typed by the published declaration, which app config files see.
+			const options: OctanePluginOptions = { hmr: false, crossOriginIsolation };
+			const config = await resolveConfig(
+				{ root: '/repo', configFile: false, logLevel: 'silent', plugins: octane(options) },
+				'serve',
+			);
+			const headers = crossOriginIsolation
+				? {
+						'Cross-Origin-Opener-Policy': 'same-origin',
+						'Cross-Origin-Embedder-Policy': 'require-corp',
+					}
+				: {};
+			expect(config.server.headers ?? {}).toEqual(headers);
+			expect(config.preview.headers ?? {}).toEqual(headers);
+		},
+	);
+
+	it('rejects a non-boolean inline crossOriginIsolation setting', () => {
+		expect(() =>
+			octane({
+				// @ts-expect-error JavaScript configuration still receives runtime validation.
+				crossOriginIsolation: 'true',
+			}),
+		).toThrow('`crossOriginIsolation` must be a boolean when provided.');
+	});
+
+	it('sends server.headers and the isolation headers with route responses in dev', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'octane-vite-route-headers-'));
+		await mkdir(join(root, 'node_modules'));
+		await symlink(join(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await writeFile(
+			join(root, 'octane.config.ts'),
+			`export default {
+	router: {
+		routes: [
+			{
+				type: 'server',
+				path: '/hello',
+				methods: ['GET'],
+				before: [],
+				after: [],
+				handler: () => new Response('hello', { headers: { 'X-Custom': 'from-route' } }),
+			},
+			{
+				type: 'render',
+				path: '/boom',
+				entry: '/src/Unreachable.tsrx',
+				hydrate: 'full',
+				before: [
+					() => {
+						throw new Error('boom');
+					},
+				],
+			},
+		],
+	},
+};
+`,
+		);
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const server = await createServer({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false, crossOriginIsolation: true })],
+			server: {
+				host: '127.0.0.1',
+				port: 0,
+				hmr: false,
+				ws: false,
+				// A configured Content-Length describes no body written here, so it stays off.
+				headers: { 'X-Custom': 'from-config', 'X-Config': 'yes', 'Content-Length': '2' },
+			},
+		});
+
+		try {
+			await server.listen();
+			const address = server.httpServer?.address();
+			if (!address || typeof address !== 'object') throw new Error('dev server has no address');
+			const response = await fetch(`http://127.0.0.1:${address.port}/hello`);
+			expect(await response.text()).toBe('hello');
+			expect(response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
+			expect(response.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+			expect(response.headers.get('X-Config')).toBe('yes');
+			// The route's own header replaces the configured one.
+			expect(response.headers.get('X-Custom')).toBe('from-route');
+
+			// A route that throws gets the dev error page, with the same headers.
+			const failed = await fetch(`http://127.0.0.1:${address.port}/boom`);
+			expect(failed.status).toBe(500);
+			expect(await failed.text()).toContain('boom');
+			expect(failed.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
+			expect(failed.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+			expect(failed.headers.get('X-Config')).toBe('yes');
+		} finally {
+			logged.mockRestore();
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it('reads Strong mode from app config, honors inline overrides, and restarts for changes', async () => {
 		const root = await mkdtemp(join(tmpdir(), 'octane-vite-strong-mode-'));
 		const configPath = join(root, 'octane.config.ts');
@@ -291,15 +505,13 @@ describe('octane() plugin factory', () => {
 				"import { strong } from './strong.config.ts';\nexport default { compiler: { strong } };\n",
 			);
 
-			const [compiler, meta] = octane({ hmr: false });
-			await (compiler.config as (config: { root: string }) => unknown)({ root });
+			const [compiler, meta] = await configuredOctane({ hmr: false }, root);
 			const transform = compiler.transform as (source: string, id: string) => { code: string };
 			expect(() => transform.call({}, source, join(root, 'src/App.tsrx'))).toThrow(
 				/useLinkedState/,
 			);
 
-			const [override] = octane({ hmr: false, strong: false });
-			await (override.config as (config: { root: string }) => unknown)({ root });
+			const [override] = await configuredOctane({ hmr: false, strong: false }, root);
 			expect(
 				(override.transform as (source: string, id: string) => { code: string }).call(
 					{},
@@ -315,11 +527,10 @@ describe('octane() plugin factory', () => {
 				),
 			).toThrow(/useLinkedState/);
 
-			const [inlineRenderers] = octane({
-				hmr: false,
-				renderers: { registry: { alternate: 'octane/universal' } },
-			});
-			await (inlineRenderers.config as (config: { root: string }) => unknown)({ root });
+			const [inlineRenderers] = await configuredOctane(
+				{ hmr: false, renderers: { registry: { alternate: 'octane/universal' } } },
+				root,
+			);
 			expect(() =>
 				(inlineRenderers.transform as (source: string, id: string) => { code: string }).call(
 					{},
@@ -330,6 +541,7 @@ describe('octane() plugin factory', () => {
 
 			const add = vi.fn();
 			(meta.configureServer as (server: unknown) => void)({
+				ws: { on: vi.fn(), send: vi.fn() },
 				watcher: { add },
 				middlewares: { use: vi.fn() },
 			});
@@ -343,6 +555,49 @@ describe('octane() plugin factory', () => {
 			await hotUpdate.handler.call(
 				{ environment: { name: 'client' } },
 				{ file: watchedPolicyPath, modules: [], server: { restart } },
+			);
+			expect(restart).toHaveBeenCalledOnce();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('watches real config imports when an imported module uses decorators', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'octane-vite-decorated-config-'));
+		const configPath = join(root, 'octane.config.ts');
+		const entityPath = join(root, 'entity.ts');
+		try {
+			await writeFile(
+				join(root, 'tsconfig.json'),
+				JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+			);
+			await writeFile(
+				entityPath,
+				'function entity(value) { return value; }\n@entity class Entity {}\nexport const strong = Entity.name === "Entity";\n',
+			);
+			await writeFile(
+				configPath,
+				"import { strong } from './entity.ts';\nexport default { compiler: { strong } };\n",
+			);
+
+			const [, meta] = await configuredOctane({ hmr: false }, root);
+
+			const add = vi.fn((files: string[]) => {
+				for (const file of files) statSync(file);
+			});
+			(meta.configureServer as (server: unknown) => void)({
+				ws: { on: vi.fn(), send: vi.fn() },
+				watcher: { add },
+				middlewares: { use: vi.fn() },
+			});
+			const watchedEntityPath = await realpath(entityPath);
+			expect(add).toHaveBeenCalledWith(expect.arrayContaining([configPath, watchedEntityPath]));
+
+			const restart = vi.fn(async () => undefined);
+			const hotUpdate = meta.hotUpdate as { handler(context: unknown): Promise<unknown> };
+			await hotUpdate.handler.call(
+				{ environment: { name: 'client' } },
+				{ file: watchedEntityPath, modules: [], server: { restart } },
 			);
 			expect(restart).toHaveBeenCalledOnce();
 		} finally {
@@ -395,8 +650,8 @@ export default {
 		},
 	);
 
-	it('forwards inline renderer rules to the bundled compiler', () => {
-		const [compiler] = octane({
+	it('forwards inline renderer rules to the bundled compiler', async () => {
+		const [compiler] = await configuredOctane({
 			hmr: false,
 			renderers: {
 				registry: { object: 'octane/universal' },
@@ -412,7 +667,6 @@ export default {
 				rules: [{ include: 'src/**/*.object.tsrx', renderer: 'object' }],
 			},
 		});
-		(compiler.config as (config: { root: string }) => unknown)({ root: '/repo' });
 		const transform = compiler.transform as (code: string, id: string) => { code: string };
 		const result = transform.call(
 			{},
@@ -464,8 +718,7 @@ export default { compiler: { renderers } };
 			);
 			const watchedRendererConfigPath = await realpath(rendererConfigPath);
 
-			const [compiler, meta] = octane({ hmr: false });
-			await (compiler.config as (config: { root: string }) => unknown)({ root });
+			const [compiler, meta] = await configuredOctane({ hmr: false }, root);
 			const transform = compiler.transform as (code: string, id: string) => { code: string };
 			const appConfigured = transform.call(
 				{},
@@ -477,6 +730,7 @@ export default { compiler: { renderers } };
 
 			const add = vi.fn();
 			(meta.configureServer as (server: unknown) => void)({
+				ws: { on: vi.fn(), send: vi.fn() },
 				watcher: { add },
 				middlewares: { use: vi.fn() },
 			});
@@ -494,14 +748,16 @@ export default { compiler: { renderers } };
 			);
 			expect(restart).toHaveBeenCalledOnce();
 
-			const [inlineCompiler] = octane({
-				hmr: false,
-				renderers: {
-					registry: { inline: 'octane/universal' },
-					rules: [{ include: 'src/**/*.object.tsrx', renderer: 'inline' }],
+			const [inlineCompiler] = await configuredOctane(
+				{
+					hmr: false,
+					renderers: {
+						registry: { inline: 'octane/universal' },
+						rules: [{ include: 'src/**/*.object.tsrx', renderer: 'inline' }],
+					},
 				},
-			});
-			await (inlineCompiler.config as (config: { root: string }) => unknown)({ root });
+				root,
+			);
 			const inlineConfigured = (
 				inlineCompiler.transform as (code: string, id: string) => { code: string }
 			).call(
@@ -544,6 +800,25 @@ export default { compiler: { renderers } };
 		expect(
 			(await config({}, { command: 'serve', mode: 'production', isPreview: true })).appType,
 		).toBe(undefined);
+	});
+
+	it('configures SSR dependencies only when the Vite build has an SSR environment', async () => {
+		const config: InlineConfig = {
+			root: PKG_ROOT,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: octane(),
+		};
+		const workerBuild = await resolveConfig(
+			{ ...config, environments: { worker: { consumer: 'server' } }, builder: {} },
+			'build',
+		);
+		expect(Object.keys(workerBuild.environments).sort()).toEqual(['client', 'worker']);
+
+		const ssrBuild = await resolveConfig({ ...config, build: { ssr: 'entry.ts' } }, 'build');
+		expect(ssrBuild.environments.ssr.resolve.noExternal).toEqual(
+			expect.arrayContaining(['octane', 'octane/compiler']),
+		);
 	});
 
 	it('keeps routed production chunk URLs independent of the document base', async () => {
@@ -651,6 +926,250 @@ export default { compiler: { renderers } };
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	it('aborts a failed streamed route and ends HEAD without its body in dev', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'octane-vite-stream-completion-'));
+		const control = Promise.withResolvers<{
+			fail: () => void;
+			cancelled: Promise<unknown>;
+		}>();
+		(globalThis as any).__octaneStreamCompletion = control;
+		await mkdir(join(root, 'node_modules'));
+		await symlink(join(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await writeFile(join(root, 'index.html'), '<main>shell</main>');
+		await writeFile(
+			join(root, 'octane.config.ts'),
+			`function openStream() {
+	const cancelled = Promise.withResolvers();
+	let producer;
+	const body = new ReadableStream({
+		start(controller) {
+			producer = controller;
+			controller.enqueue(new TextEncoder().encode('first-line\\n'));
+		},
+		cancel: (reason) => cancelled.resolve(reason),
+	});
+	globalThis.__octaneStreamCompletion.resolve({
+		fail: () => producer.error(new Error('producer failed')),
+		cancelled: cancelled.promise,
+	});
+	return body;
+}
+export default {
+	router: {
+		routes: [
+			{
+				type: 'server',
+				path: '/warm',
+				methods: ['GET'],
+				before: [],
+				after: [],
+				handler: () => new Response('warm'),
+			},
+			{
+				type: 'server',
+				path: '/stream',
+				methods: ['GET', 'HEAD'],
+				before: [],
+				after: [],
+				handler: () =>
+					new Response(openStream(), {
+						headers: { 'Content-Type': 'text/plain', 'X-Ready': 'yes' },
+					}),
+			},
+		],
+	},
+};
+`,
+		);
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const server = await createServer({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false })],
+			server: { host: '127.0.0.1', port: 0, hmr: false, ws: false },
+		});
+		const exchange = (method: string, onFirstChunk?: () => void) =>
+			new Promise<{ status: number; ready: unknown; body: string; aborted: boolean }>(
+				(resolve, reject) => {
+					const address = server.httpServer?.address();
+					if (!address || typeof address !== 'object') throw new Error('no dev server address');
+					const client = httpRequest(
+						`http://127.0.0.1:${address.port}/stream`,
+						{ method, agent: false, headers: { Connection: 'close' } },
+						(response) => {
+							let body = '';
+							let aborted = false;
+							response.setEncoding('utf8');
+							response.on('data', (chunk: string) => {
+								const first = body === '';
+								body += chunk;
+								if (first) onFirstChunk?.();
+							});
+							response.on('aborted', () => (aborted = true));
+							response.on('error', () => {});
+							response.on('close', () =>
+								resolve({
+									status: response.statusCode ?? 0,
+									ready: response.headers['x-ready'],
+									body,
+									aborted,
+								}),
+							);
+						},
+					);
+					// Armed with the request, not the response: Node holds a HEAD
+					// response's headers until it ends, so a HEAD that waits on its
+					// producer never reaches the response callback. The route is warm
+					// by now, so the bound covers dispatch and settling, not startup.
+					const bound = setTimeout(
+						() => client.destroy(new Error(`${method} did not settle without its producer`)),
+						2000,
+					);
+					client.on('close', () => clearTimeout(bound));
+					client.on('error', reject);
+					client.end();
+				},
+			);
+
+		try {
+			await server.listen();
+			// The first routed request pays for the cold SSR loads of
+			// octane.config.ts and octane/server, which a loaded runner can stretch
+			// past the exchange bound. Pay it on a sibling route, outside any bound.
+			const address = server.httpServer?.address();
+			if (!address || typeof address !== 'object') throw new Error('no dev server address');
+			const warm = await fetch(`http://127.0.0.1:${address.port}/warm`);
+			expect(await warm.text()).toBe('warm');
+
+			const failed = await exchange('GET', () => {
+				void control.promise.then(({ fail }) => fail());
+			});
+			expect(failed).toMatchObject({ status: 200, body: 'first-line\n', aborted: true });
+			// The failure is reported once; the error page must not be written into
+			// a response whose headers were already sent.
+			expect(
+				logged.mock.calls
+					.map(([message]) => message)
+					.filter((message) => String(message).startsWith('[@octanejs/vite-plugin]')),
+			).toEqual(['[@octanejs/vite-plugin] Request error:']);
+
+			const head = Promise.withResolvers<{
+				fail: () => void;
+				cancelled: Promise<unknown>;
+			}>();
+			(globalThis as any).__octaneStreamCompletion = head;
+			expect(await exchange('HEAD')).toEqual({
+				status: 200,
+				ready: 'yes',
+				body: '',
+				aborted: false,
+			});
+			await (
+				await head.promise
+			).cancelled;
+		} finally {
+			logged.mockRestore();
+			delete (globalThis as any).__octaneStreamCompletion;
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	it('takes the dev request origin from a trusted proxy when server.trustProxy is enabled', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'octane-vite-trust-proxy-'));
+		await mkdir(join(root, 'node_modules'));
+		await symlink(join(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await writeFile(join(root, 'index.html'), '<main>shell</main>');
+		await writeFile(
+			join(root, 'octane.config.ts'),
+			`export default {
+	server: { trustProxy: true },
+	router: {
+		routes: [
+			{
+				type: 'server',
+				path: '/origin',
+				methods: ['GET'],
+				before: [],
+				after: [],
+				handler: (context) => new Response(context.url.href),
+			},
+		],
+	},
+};
+`,
+		);
+		const server = await createServer({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false })],
+			server: { host: '127.0.0.1', port: 0, hmr: false, ws: false },
+		});
+		try {
+			await server.listen();
+			const address = server.httpServer?.address();
+			if (!address || typeof address !== 'object') throw new Error('no dev server address');
+			const response = await fetch(`http://127.0.0.1:${address.port}/origin?next=%2F`, {
+				headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'app.example.com' },
+			});
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe('https://app.example.com/origin?next=%2F');
+		} finally {
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	it('routes a dev request by its whole path when it starts with //', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'octane-vite-request-target-'));
+		await mkdir(join(root, 'node_modules'));
+		await symlink(join(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await writeFile(join(root, 'index.html'), '<main>shell</main>');
+		await writeFile(
+			join(root, 'octane.config.ts'),
+			`export default {
+	router: {
+		routes: [
+			{
+				type: 'server',
+				path: '/*rest',
+				methods: ['GET'],
+				before: [],
+				after: [],
+				handler: (context) =>
+					Response.json({ url: context.url.href, rest: context.params.rest }),
+			},
+		],
+	},
+};
+`,
+		);
+		const server = await createServer({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false })],
+			server: { host: '127.0.0.1', port: 0, hmr: false, ws: false },
+		});
+		try {
+			await server.listen();
+			const address = server.httpServer?.address();
+			if (!address || typeof address !== 'object') throw new Error('no dev server address');
+			const origin = `http://127.0.0.1:${address.port}`;
+			const response = await fetch(`${origin}//evil.example/x?next=%2F`);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				url: `${origin}//evil.example/x?next=%2F`,
+				rest: '/evil.example/x',
+			});
+		} finally {
+			await server.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 30_000);
 
 	it('SSR-loads a manifest-discovered raw binding without app build shims', async () => {
 		const root = await mkdtemp(join(tmpdir(), 'octane-vite-raw-binding-'));

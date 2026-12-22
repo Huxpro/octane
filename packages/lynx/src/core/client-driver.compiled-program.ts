@@ -11,6 +11,7 @@ import type {
 	UniversalSerializableValue,
 	UniversalTemplateHostPlacement,
 } from 'octane/universal/native';
+import { encodedUniversalHostTemplates } from 'octane/universal/native';
 
 import { isLynxNativeResource } from '../resource.js';
 import { classifyLynxHostPropUpdate, sameLynxUniversalHostPropValue } from './host-props.js';
@@ -447,7 +448,8 @@ export function createLynxClientDriver(
 			},
 			publicInstanceAnnouncements: LYNX_PUBLIC_INSTANCE_ANNOUNCEMENTS,
 		}) satisfies UniversalHostCapabilities,
-		templates: TEMPLATE_HOSTS,
+		templates: encodedUniversalHostTemplates,
+		templateHosts: TEMPLATE_HOSTS,
 		props: Object.freeze({
 			encode(context: UniversalHostPropCodecContext<LynxClientContainer>) {
 				if (isLynxNativeResource(context.value)) {

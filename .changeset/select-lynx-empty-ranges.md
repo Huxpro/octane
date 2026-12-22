@@ -1,5 +1,4 @@
 ---
-'@octanejs/rspeedy-plugin': patch
 'octane': patch
 ---
 

@@ -1,6 +1,6 @@
 /** @jsxImportSource @octanejs/three/intrinsics */
 import { type ThreeElements, type ThreeRef, useFrame } from '@octanejs/three';
-import { useMemo, useRef, useState } from '@octanejs/three/renderer';
+import { useMemo, useRef } from '@octanejs/three/renderer';
 import { createContext, useContext } from 'octane';
 import * as THREE from 'three';
 import { MarchingCubes as MarchingCubesImpl } from 'three-stdlib';
@@ -51,7 +51,7 @@ export function MarchingCubes({
 		marchingCubes.reset();
 	}, -1);
 	<primitive object={marchingCubes} ref={mergedRef as any} {...props as any}>
-		<MarchingContext.Provider value={api}>{children}</MarchingContext.Provider>
+		<MarchingContext value={api}>{children}</MarchingContext>
 	</primitive>
 }
 

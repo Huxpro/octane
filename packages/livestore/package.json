@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/livestore",
-  "version": "0.0.17",
+  "version": "0.0.64",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -44,22 +44,23 @@
   "scripts": {
     "test": "vitest run --config vitest.config.ts && vitest run --config vitest.ssr.config.ts",
     "test:upstream": "node ../../scripts/react-parity/run-pristine.mjs livestore",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json && tsrx-tsc --noEmit -p typetests/tsconfig.json",
+    "typecheck": "octane-tsc -p tsconfig.json -p typetests/tsconfig.json",
     "upstream:verify": "node ../../scripts/react-port/materialize.mjs run --check --package-dir ."
   },
   "dependencies": {
     "@livestore/common": "catalog:default",
     "@livestore/framework-toolkit": "catalog:default",
     "@livestore/livestore": "catalog:default",
-    "@livestore/utils": "catalog:default",
-    "@opentelemetry/api": "catalog:default"
+    "@livestore/utils": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "@opentelemetry/api": "^1.9.0",
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@livestore/adapter-web": "catalog:default",
     "@livestore/utils-dev": "catalog:livestore-react-oracle",
+    "@opentelemetry/api": "catalog:default",
     "@opentelemetry/sdk-trace-base": "catalog:livestore-react-oracle",
     "@testing-library/dom": "catalog:livestore-react-oracle",
     "@testing-library/react": "catalog:livestore-react-oracle",

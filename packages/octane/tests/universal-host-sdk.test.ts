@@ -16,6 +16,8 @@ import {
 	universalContext,
 	universalFor,
 	universalHostComponentLeafPlan,
+	encodedUniversalHostTemplates,
+	universalHostTemplates,
 	universalPlan,
 	universalProps,
 	universalTry,
@@ -40,6 +42,7 @@ function createTemplateObjectDriver(
 	const base = createObjectDriver();
 	return {
 		...base,
+		templates: universalHostTemplates,
 		capabilities: {
 			...base.capabilities,
 			templateMount: true,
@@ -152,6 +155,59 @@ function createTemplateObjectDriver(
 }
 
 describe('universal prepared host SDK', () => {
+	it('retires descendant listeners after retaining a host template through parent renders', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createTemplateObjectDriver(true, true));
+		const template = universalPlan('object', {
+			kind: 'host',
+			type: 'group',
+			children: [{ kind: 'host', type: 'button', bindings: [['onClick', 0]] }],
+		});
+		const label = universalPlan('object', {
+			kind: 'host',
+			type: 'label',
+			bindings: [['value', 0]],
+		});
+		const clicks: string[] = [];
+		const click = () => clicks.push('clicked');
+		const Child = defineUniversalComponent('object', (props: { active: boolean }) =>
+			universalValue(template, [props.active ? click : null]),
+		);
+		const Scene = defineUniversalComponent(
+			'object',
+			(props: { version: number; active: boolean }) => [
+				universalValue(label, [props.version]),
+				universalComponent('object', Child, { active: props.active }),
+			],
+		);
+		root.render(Scene, { version: 0, active: true });
+		const group = container.children[1];
+		const button = group.children[0];
+		const listener = container.commits[0].commands.flatMap((command) => {
+			if (command.op === 'event') return command.listener === null ? [] : [command.listener.id];
+			if (command.op === 'mount-template') {
+				return command.nodes.flatMap(
+					(node) => node.events?.map((event) => event.listener.id) ?? [],
+				);
+			}
+			if (command.op === 'mount-template-range' || command.op === 'mount-template-run') {
+				return command.firstListenerId === null ? [] : [command.firstListenerId];
+			}
+			return [];
+		})[0];
+		for (const version of [1, 2]) root.render(Scene, { version, active: true });
+		expect(container.children[1]).toBe(group);
+		expect(group.children[0]).toBe(button);
+		container.dispatchEvent(button, 'click', undefined);
+		root.dispatchEvent(listener, undefined);
+		expect(clicks).toEqual(['clicked', 'clicked']);
+		root.render(Scene, { version: 3, active: false });
+		expect(group.children[0]).toBe(button);
+		expect(() => root.dispatchEvent(listener, undefined)).toThrow(/Unknown or inactive/);
+		expect(clicks).toEqual(['clicked', 'clicked']);
+		root.unmount();
+	});
+
 	it('rejects invalid prepared tokens without publishing or losing accepted hosts', () => {
 		const container = createObjectContainer();
 		const objectDriver = createObjectDriver();
@@ -1037,7 +1093,11 @@ describe('universal prepared host SDK', () => {
 		};
 
 		const container = createObjectContainer();
-		const root = createUniversalRoot(container, createTemplateObjectDriver(true, true, true, true));
+		// Namespaced slot values are the encoder-owned (Lynx) program support's contract.
+		const root = createUniversalRoot(container, {
+			...createTemplateObjectDriver(true, true, true, true),
+			templates: encodedUniversalHostTemplates,
+		});
 		const prepared = root.prepare(scene('renderer:handle'), { ids: ['a', 'b', 'c'] });
 		if (prepared.status !== 'prepared') throw new Error('Expected a prepared transaction.');
 		const runs = prepared.batch.commands.filter((command) => command.op === 'mount-template-run');
@@ -1389,6 +1449,117 @@ describe('universal prepared host SDK', () => {
 		expect(container.instanceCount).toBe(0);
 	});
 
+	it('keeps fallback template handlers atomic across many native event sites', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createTemplateObjectDriver(true));
+		const calls: string[] = [];
+		const sites = 32;
+		const plan = universalPlan('object', {
+			kind: 'host',
+			type: 'row',
+			children: Array.from({ length: sites }, (_, index) => ({
+				kind: 'host' as const,
+				type: 'action',
+				props: { index },
+				bindings: [['onSelect', index * 2] as const, ['onPress', index * 2 + 1] as const],
+			})),
+		});
+		const Scene = defineUniversalComponent(
+			'object',
+			({ version, inactive }: { version: string; inactive: ReadonlySet<number> }) =>
+				universalValue(
+					plan,
+					Array.from({ length: sites * 2 }, (_, slot) => {
+						const index = slot >> 1;
+						const type = slot % 2 === 0 ? 'select' : 'press';
+						if (type === 'select' && inactive.has(index)) return null;
+						return () => calls.push(`${version}:${index}:${type}`);
+					}),
+				),
+		);
+		const noInactiveSites = new Set<number>();
+		const sampled = [0, 15, 31];
+
+		const accepted = root.prepare(Scene, { version: 'accepted', inactive: noInactiveSites });
+		if (accepted.status !== 'prepared') throw new Error('Expected a prepared transaction.');
+		const template = accepted.batch.commands.find((command) => command.op === 'mount-template');
+		if (template?.op !== 'mount-template') throw new Error('Expected a host template command.');
+		const firstActionEvents = template.nodes[1]?.events;
+		const selectListener = firstActionEvents?.find((event) => event.type === 'select')?.listener.id;
+		const pressListener = firstActionEvents?.find((event) => event.type === 'press')?.listener.id;
+		if (selectListener === undefined || pressListener === undefined) {
+			throw new Error('Expected the first action listeners.');
+		}
+		accepted.commit();
+		const row = container.children[0];
+		const actions = [...row.children];
+		for (const index of sampled) {
+			container.dispatchEvent(actions[index], 'select', undefined);
+			container.dispatchEvent(actions[index], 'press', undefined);
+		}
+		expect(calls).toEqual(
+			sampled.flatMap((index) => [`accepted:${index}:select`, `accepted:${index}:press`]),
+		);
+
+		const abandoned = root.prepare(Scene, {
+			version: 'abandoned',
+			inactive: noInactiveSites,
+		});
+		if (abandoned.status !== 'prepared') throw new Error('Expected a prepared transaction.');
+		abandoned.abort();
+		container.dispatchEvent(actions[0], 'select', undefined);
+		container.dispatchEvent(actions[15], 'press', undefined);
+		expect(calls.slice(-2)).toEqual(['accepted:0:select', 'accepted:15:press']);
+
+		const inactive = new Set(sampled);
+		root.render(Scene, { version: 'next', inactive });
+		expect(container.children[0]).toBe(row);
+		expect(row.children).toEqual(actions);
+		for (const index of sampled) {
+			expect(() => container.dispatchEvent(actions[index], 'select', undefined)).toThrow(
+				/no "select" listener/,
+			);
+			container.dispatchEvent(actions[index], 'press', undefined);
+		}
+		for (const index of [1, 16, 30]) {
+			container.dispatchEvent(actions[index], 'select', undefined);
+		}
+		expect(calls.slice(-6)).toEqual([
+			'next:0:press',
+			'next:15:press',
+			'next:31:press',
+			'next:1:select',
+			'next:16:select',
+			'next:30:select',
+		]);
+		expect(() => root.dispatchEvent(selectListener, undefined)).toThrow(
+			/Unknown or inactive universal event listener/,
+		);
+		root.dispatchEvent(pressListener, undefined);
+		expect(calls.at(-1)).toBe('next:0:press');
+
+		root.render(Scene, { version: 'restored', inactive: noInactiveSites });
+		for (const index of sampled) {
+			container.dispatchEvent(actions[index], 'select', undefined);
+			container.dispatchEvent(actions[index], 'press', undefined);
+		}
+		expect(calls.slice(-6)).toEqual(
+			sampled.flatMap((index) => [`restored:${index}:select`, `restored:${index}:press`]),
+		);
+		expect(() => root.dispatchEvent(selectListener, undefined)).toThrow(
+			/Unknown or inactive universal event listener/,
+		);
+		root.dispatchEvent(pressListener, undefined);
+		expect(calls.at(-1)).toBe('restored:0:press');
+
+		root.unmount();
+		expect(container.children).toEqual([]);
+		expect(container.instanceCount).toBe(0);
+		expect(() => container.dispatchEvent(actions[0], 'select', undefined)).toThrow(
+			/Object driver: unknown event target/,
+		);
+	});
+
 	it('shares immutable intrinsic programs while preserving keyed events, updates, and anchors', () => {
 		const container = createObjectContainer();
 		const root = createUniversalRoot(container, createTemplateObjectDriver(true, true));
@@ -1487,6 +1658,69 @@ describe('universal prepared host SDK', () => {
 		container.dispatchEvent(container.children[0].children[1], 'select', undefined);
 		expect(log).toEqual(['first:a', 'second:a', 'third:c']);
 		root.unmount();
+	});
+
+	it('mounts program-capable keyed rows through ordinary host commands without template support', () => {
+		const container = createObjectContainer();
+		// The driver negotiates every program capability but does not pass the
+		// template support, so these rows must still mount, update, and dispatch.
+		const root = createUniversalRoot(container, {
+			...createTemplateObjectDriver(true, true, false, true),
+			templates: undefined,
+		});
+		const log: string[] = [];
+		const plan = universalPlan('object', {
+			kind: 'host',
+			type: 'row',
+			bindings: [['id', 0]],
+			children: [
+				{ kind: 'slot', slot: 1 },
+				{ kind: 'host', type: 'action', bindings: [['onSelect', 2]] },
+			],
+		});
+		const Scene = defineUniversalComponent(
+			'object',
+			(props: { ids: readonly string[]; prefix: string }) =>
+				universalFor(
+					props.ids,
+					(id) => id,
+					(id) =>
+						universalValue(plan, [
+							id,
+							`${props.prefix}-${id}`,
+							() => log.push(`${props.prefix}:${id}`),
+						]),
+					null,
+					false,
+					false,
+					true,
+				),
+		);
+
+		const prepared = root.prepare(Scene, { ids: ['a', 'b'], prefix: 'first' });
+		if (prepared.status !== 'prepared') throw new Error('Expected a prepared transaction.');
+		expect(
+			prepared.batch.commands.filter(
+				(command) => command.op === 'mount-template-range' || command.op === 'mount-template-run',
+			),
+		).toEqual([]);
+		prepared.commit();
+
+		const [first, second] = container.children;
+		expect(container.children.map((row) => row.props.id)).toEqual(['a', 'b']);
+		expect(first.children[0].props.value).toBe('first-a');
+		container.dispatchEvent(first.children[1], 'select', undefined);
+		expect(log).toEqual(['first:a']);
+
+		root.render(Scene, { ids: ['b', 'a'], prefix: 'second' });
+		expect(container.children).toHaveLength(2);
+		expect(container.children[0]).toBe(second);
+		expect(container.children[1]).toBe(first);
+		expect(first.children[0].props.value).toBe('second-a');
+		container.dispatchEvent(first.children[1], 'select', undefined);
+		expect(log).toEqual(['first:a', 'second:a']);
+		root.unmount();
+		expect(container.children).toEqual([]);
 	});
 
 	it('ensures an opaque descendant before publishing newly added refs and callbacks', () => {

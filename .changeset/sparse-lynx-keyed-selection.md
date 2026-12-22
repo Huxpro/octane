@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Let compiler-proved keyed selections revisit only the old and new rows on the

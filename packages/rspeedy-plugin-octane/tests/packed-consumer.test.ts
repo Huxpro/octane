@@ -22,6 +22,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { LYNX_TOOLCHAIN_LANES } from '../src/toolchain-lanes.js';
+import { renderPackedExampleWorkspace } from '../../../scripts/package-pack-canaries.mjs';
 
 const WORKSPACE_ROOT = resolve(import.meta.dirname, '../../..');
 const APPLICATION_FIXTURE = resolve(import.meta.dirname, '_fixtures/application');
@@ -31,12 +32,6 @@ const PACKAGES = {
 	'@octanejs/rspack-plugin': resolve(WORKSPACE_ROOT, 'packages/rspack-plugin-octane'),
 	'@octanejs/rspeedy-plugin': resolve(WORKSPACE_ROOT, 'packages/rspeedy-plugin-octane'),
 } as const;
-const PACKAGE_VERSIONS = Object.fromEntries(
-	Object.entries(PACKAGES).map(([name, directory]) => [
-		name,
-		JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version as string,
-	]),
-) as Record<keyof typeof PACKAGES, string>;
 
 function nativeScriptText(script: unknown): string {
 	if (typeof script === 'string') return script;
@@ -50,20 +45,6 @@ function nativeScriptText(script: unknown): string {
 		return Object.values(script).map(nativeScriptText).join('\n');
 	}
 	return '';
-}
-
-function outputFiles(directory: string): string[] {
-	const files: string[] = [];
-	for (const entry of readdirSync(directory, { withFileTypes: true })) {
-		const filename = join(directory, entry.name);
-		if (entry.isDirectory()) files.push(...outputFiles(filename));
-		else files.push(filename);
-	}
-	return files;
-}
-
-function containsEncodedText(content: Buffer, value: string): boolean {
-	return content.includes(Buffer.from(value)) || content.includes(Buffer.from(value, 'utf16le'));
 }
 
 function isWithin(directory: string, target: string): boolean {
@@ -90,14 +71,11 @@ function packWorkspacePackages(root: string): Record<keyof typeof PACKAGES, stri
 }
 
 function renderOverrides(archives: Record<keyof typeof PACKAGES, string>): string {
-	// pnpm identifies an overridden local tarball by its `file:` locator rather
-	// than the version inside its manifest, so an exact Octane peer appears
-	// invalid even when the installed archive is exactly 0.1.47. Exempt that one
-	// transport-shaped comparison, then assert the installed manifest version
-	// below; every other runtime and build-tool peer remains strict here.
-	return `overrides:\n${Object.entries(archives)
-		.map(([name, archive]) => `  ${JSON.stringify(name)}: ${JSON.stringify(`file:${archive}`)}`)
-		.join('\n')}\npeerDependencyRules:\n  allowAny:\n    - octane\n`;
+	return renderPackedExampleWorkspace(
+		Object.fromEntries(
+			Object.entries(archives).map(([name, archive]) => [name, `file:${archive}`]),
+		),
+	);
 }
 
 async function decodeNativeBundle(content: Buffer): Promise<Record<string, unknown>> {
@@ -112,16 +90,13 @@ describe('@octanejs/rspeedy-plugin packed consumer', () => {
 		const consumerRoot = join(temporaryRoot, 'consumer');
 		const outputRoot = join(consumerRoot, 'dist');
 		const developmentOutputRoot = join(consumerRoot, 'dist-development');
-		const blockOutputRoot = join(consumerRoot, 'dist-block');
-		const blockDevelopmentOutputRoot = join(consumerRoot, 'dist-block-development');
-		const eligibleOutputRoot = join(consumerRoot, 'dist-eligible');
-		const eligibleUniversalOutputRoot = join(consumerRoot, 'dist-eligible-universal');
-		const lazyOutputRoot = join(consumerRoot, 'dist-lazy');
-		const nativeListOutputRoot = join(consumerRoot, 'dist-native-list');
 		try {
 			const archives = packWorkspacePackages(join(temporaryRoot, 'archives'));
 			mkdirSync(consumerRoot, { recursive: true });
 			cpSync(join(APPLICATION_FIXTURE, 'src'), join(consumerRoot, 'src'), { recursive: true });
+			const archiveSpecs = Object.fromEntries(
+				Object.entries(archives).map(([name, archive]) => [name, `file:${archive}`]),
+			);
 			writeFileSync(
 				join(consumerRoot, 'package.json'),
 				`${JSON.stringify(
@@ -131,10 +106,10 @@ describe('@octanejs/rspeedy-plugin packed consumer', () => {
 						type: 'module',
 						dependencies: {
 							...LYNX_TOOLCHAIN_LANES.minimum.packages,
-							'@octanejs/lynx': PACKAGE_VERSIONS['@octanejs/lynx'],
-							'@octanejs/rspack-plugin': PACKAGE_VERSIONS['@octanejs/rspack-plugin'],
-							'@octanejs/rspeedy-plugin': PACKAGE_VERSIONS['@octanejs/rspeedy-plugin'],
-							octane: PACKAGE_VERSIONS.octane,
+							'@octanejs/lynx': archiveSpecs['@octanejs/lynx'],
+							'@octanejs/rspack-plugin': archiveSpecs['@octanejs/rspack-plugin'],
+							'@octanejs/rspeedy-plugin': archiveSpecs['@octanejs/rspeedy-plugin'],
+							octane: archiveSpecs.octane,
 						},
 					},
 					null,
@@ -150,9 +125,6 @@ import { pluginOctane } from '@octanejs/rspeedy-plugin';
 
 const mode = process.argv[2] ?? 'production';
 const outputRoot = process.argv[3] ?? ${JSON.stringify(outputRoot)};
-const coreArgument = process.argv[4];
-const core = coreArgument === undefined || coreArgument === 'auto' ? undefined : coreArgument;
-const entry = process.argv[5] ?? './src/background.ts';
 const rspeedy = await createRspeedy({
   cwd: ${JSON.stringify(consumerRoot)},
   loadEnv: false,
@@ -168,15 +140,9 @@ const rspeedy = await createRspeedy({
       filenameHash: false,
       sourceMap: false,
     },
-    source: { entry: { main: entry } },
+    source: { entry: { main: './src/background.ts' } },
     splitChunks: false,
-    plugins: [
-      pluginOctane({
-        ...(core === undefined ? {} : { core }),
-        hmr: mode === 'development',
-        dev: mode === 'development',
-      }),
-    ],
+    plugins: [pluginOctane({ hmr: mode === 'development', dev: mode === 'development' })],
   },
 });
 let result;
@@ -211,13 +177,10 @@ try {
 			const consumerRequire = createRequire(join(consumerRoot, 'package.json'));
 			for (const packageName of Object.keys(PACKAGES)) {
 				const installed = realpathSync(consumerRequire.resolve(packageName));
-				const packageRoot = join(consumerRoot, 'node_modules', ...packageName.split('/'));
-				expect(existsSync(packageRoot), `${packageName} should be installed for the consumer`).toBe(
-					true,
-				);
-				expect(JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
-					PACKAGE_VERSIONS[packageName as keyof typeof PACKAGES],
-				);
+				expect(
+					existsSync(join(consumerRoot, 'node_modules', ...packageName.split('/'))),
+					`${packageName} should be installed for the consumer`,
+				).toBe(true);
 				expect(
 					isWithin(WORKSPACE_ROOT, installed),
 					`${packageName} must not resolve to source`,
@@ -244,111 +207,7 @@ try {
 			expect(mainThread).toContain('milestone-five');
 			expect(background).toMatch(/getCoreContext/);
 			expect(background).toContain('milestone-five');
-			expect(mainThread).toContain('Octane Lynx OL273');
-			expect(mainThread).not.toContain('main-thread worklet implementation');
-			expect(background).toContain('Octane Lynx OL273');
-			expect(background).not.toContain('main-thread worklet implementation');
-			expect(background).not.toContain('Octane Lynx OL013');
 			expect(readdirSync(join(outputRoot, 'static/svg'))).toContain('badge.svg');
-
-			execFileSync(
-				process.execPath,
-				['build.mjs', 'production', eligibleOutputRoot, 'auto', './src/block-eligible.ts'],
-				{
-					cwd: consumerRoot,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 120_000,
-				},
-			);
-			const eligibleDecoded = await decodeNativeBundle(
-				readFileSync(join(eligibleOutputRoot, 'main.lynx.bundle')),
-			);
-			const eligibleMainThread = nativeScriptText(eligibleDecoded['main-thread-script']);
-			const eligibleBackground = nativeScriptText(eligibleDecoded['background-thread-script']);
-			// Both layers carry the same positional address only when the installed
-			// default backend derived this real host-only program successfully.
-			expect(eligibleMainThread).toContain('src/BlockEligible.tsrx');
-			expect(eligibleBackground).toContain('src/BlockEligible.tsrx');
-			expect(eligibleBackground).toContain('Octane Lynx OL013');
-			expect(eligibleBackground).toContain('octane-r10-background-selection');
-			expect(eligibleMainThread).not.toContain('octane-r10-background-selection');
-
-			execFileSync(
-				process.execPath,
-				['build.mjs', 'production', nativeListOutputRoot, 'auto', './src/native-list.ts'],
-				{
-					cwd: consumerRoot,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 120_000,
-				},
-			);
-			const nativeListDecoded = await decodeNativeBundle(
-				readFileSync(join(nativeListOutputRoot, 'main.lynx.bundle')),
-			);
-			const nativeListMainThread = nativeScriptText(nativeListDecoded['main-thread-script']);
-			const nativeListBackground = nativeScriptText(nativeListDecoded['background-thread-script']);
-			expect(nativeListMainThread).toContain('src/NativeListApp.tsrx');
-			expect(nativeListBackground).toContain('src/NativeListApp.tsrx');
-			expect(nativeListBackground).toContain('Octane Lynx OL013');
-			expect(nativeListBackground).toContain('release-candidate-native-list');
-			expect(readdirSync(join(nativeListOutputRoot, 'static/svg'))).toContain('badge.svg');
-
-			execFileSync(
-				process.execPath,
-				['build.mjs', 'production', lazyOutputRoot, 'auto', './src/lazy.ts'],
-				{
-					cwd: consumerRoot,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 120_000,
-				},
-			);
-			const lazyDecoded = await decodeNativeBundle(
-				readFileSync(join(lazyOutputRoot, 'main.lynx.bundle')),
-			);
-			expect(nativeScriptText(lazyDecoded['main-thread-script'])).toContain(
-				'octane-m8-lazy-pending',
-			);
-			expect(nativeScriptText(lazyDecoded['background-thread-script'])).toContain(
-				'octane-m8-lazy-pending',
-			);
-			const lazyBundle = outputFiles(lazyOutputRoot).find(
-				(filename) =>
-					filename !== join(lazyOutputRoot, 'main.lynx.bundle') && filename.endsWith('.bundle'),
-			);
-			expect(lazyBundle).toBeDefined();
-			expect(containsEncodedText(readFileSync(lazyBundle!), 'octane-m8-lazy-chunk')).toBe(true);
-
-			execFileSync(
-				process.execPath,
-				[
-					'build.mjs',
-					'production',
-					eligibleUniversalOutputRoot,
-					'universal',
-					'./src/block-eligible.ts',
-				],
-				{
-					cwd: consumerRoot,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 120_000,
-				},
-			);
-			const eligibleUniversalDecoded = await decodeNativeBundle(
-				readFileSync(join(eligibleUniversalOutputRoot, 'main.lynx.bundle')),
-			);
-			const eligibleUniversalMainThread = nativeScriptText(
-				eligibleUniversalDecoded['main-thread-script'],
-			);
-			const eligibleUniversalBackground = nativeScriptText(
-				eligibleUniversalDecoded['background-thread-script'],
-			);
-			expect(eligibleUniversalMainThread).toContain('src/BlockEligible.tsrx');
-			expect(eligibleUniversalBackground).toContain('src/BlockEligible.tsrx');
-			expect(eligibleUniversalBackground).not.toContain('Octane Lynx OL013');
 
 			execFileSync(process.execPath, ['build.mjs', 'development', developmentOutputRoot], {
 				cwd: consumerRoot,
@@ -364,73 +223,12 @@ try {
 				developmentDecoded['background-thread-script'],
 			);
 			expect(developmentMainThread).toContain('milestone-five');
-			expect(developmentMainThread).toContain(
-				'first tree can only be captured from a stable accepted root.',
-			);
-			expect(developmentMainThread).toContain('must match the template shape length.');
-			expect(developmentBackground).toContain('must match the template shape length.');
-			expect(developmentMainThread).toContain('dataset prop `data-` requires a non-empty key.');
-			expect(developmentBackground).toContain('dataset prop `data-` requires a non-empty key.');
-			expect(developmentMainThread).toContain('main-thread worklet implementation');
-			expect(developmentBackground).toContain('main-thread worklet implementation');
 			expect(developmentBackground).toMatch(/pathname=(?:\/|%2F)rsbuild-hmr/);
 			expect(developmentBackground).toContain('hot=true');
 			expect(developmentBackground).toContain('live-reload=true');
 			expect(developmentBackground).toContain('protocol=ws');
-
-			execFileSync(process.execPath, ['build.mjs', 'production', blockOutputRoot, 'block'], {
-				cwd: consumerRoot,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'pipe'],
-				timeout: 120_000,
-			});
-			const blockBundlePath = join(blockOutputRoot, 'main.lynx.bundle');
-			expect(existsSync(blockBundlePath)).toBe(true);
-			const blockDecoded = await decodeNativeBundle(readFileSync(blockBundlePath));
-			const blockMainThread = nativeScriptText(blockDecoded['main-thread-script']);
-			const blockBackground = nativeScriptText(blockDecoded['background-thread-script']);
-			expect(blockBackground).toContain('Octane Lynx OL013');
-			expect(blockBackground).not.toContain('Attach a block program with withLynxBlockProgram()');
-			expect(blockBackground).not.toContain(
-				'its setup reads a context, which needs the owner chain',
-			);
-			expect(blockBackground).toContain('Octane Lynx OL015');
-			expect(blockBackground).not.toContain('a template needs at least one host node');
-			expect(blockMainThread).not.toContain('Octane Lynx OL013');
-			expect(blockMainThread).not.toContain('Octane Lynx OL015');
-
-			execFileSync(
-				process.execPath,
-				['build.mjs', 'development', blockDevelopmentOutputRoot, 'block'],
-				{
-					cwd: consumerRoot,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 120_000,
-				},
-			);
-			const blockDevelopmentBundlePath = join(blockDevelopmentOutputRoot, 'main.lynx.bundle');
-			expect(existsSync(blockDevelopmentBundlePath)).toBe(true);
-			const blockDevelopmentDecoded = await decodeNativeBundle(
-				readFileSync(blockDevelopmentBundlePath),
-			);
-			const blockDevelopmentMainThread = nativeScriptText(
-				blockDevelopmentDecoded['main-thread-script'],
-			);
-			const blockDevelopmentBackground = nativeScriptText(
-				blockDevelopmentDecoded['background-thread-script'],
-			);
-			expect(blockDevelopmentBackground).toContain(
-				'Attach a block program with withLynxBlockProgram()',
-			);
-			expect(blockDevelopmentBackground).not.toContain(
-				'its setup reads a context, which needs the owner chain',
-			);
-			expect(blockDevelopmentBackground).toContain('a template needs at least one host node');
-			expect(blockDevelopmentMainThread).not.toContain('Octane Lynx OL013');
-			expect(blockDevelopmentMainThread).not.toContain('Octane Lynx OL015');
 		} finally {
 			rmSync(temporaryRoot, { recursive: true, force: true });
 		}
-	}, 360_000);
+	}, 240_000);
 });

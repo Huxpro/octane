@@ -22,21 +22,30 @@ import { PackageInstall } from '../../components/PackageInstall.tsrx';
 
 Choose the package for the framework that runs your app. It covers more than
 compilation, including routes, server rendering, hydration, and content. If you only
-need compiler support, see [Build tools](/docs/build-tools). For React library ports,
-see [Bindings](/docs/bindings).
+need compiler support, see [Build tools](/docs/build-tools). To browse these packages
+alongside React library ports, see [Integrations and bindings](/docs/bindings).
 
 <FrameworkIntegrationsDirectory />
 
 <aside className="doc-callout note">
-	<p className="doc-callout-title">Already have a React app?</p>
+	<p className="doc-callout-title">Mixing React and Octane?</p>
 	<p>
-		{
-			'React isn’t in the list above because it’s a UI library, not a full app framework. If you already have a React 19 app, '
-		}
+		{'React isn’t in the list above because it’s a UI library, not a full app framework. '}
+		<code>OctaneCompat</code>
+		{' hosts compiled Octane components inside React, and '}
+		<code>ReactCompat</code>
+		{' hosts real React components inside Octane. Both come from '}
 		<code>octane/react</code>
-		{' lets you add compiled Octane components one at a time. '}
+		{'. '}
 		<a href="/docs/react-compat">Read the React compatibility guide</a>
 		{'.'}
+	</p>
+	<p>
+		{'In the '}
+		<a href="/playground">Playground</a>
+		{
+			', choose “OctaneCompat in React (multi-file)” or “ReactCompat in Octane (multi-file)” to try each direction.'
+		}
 	</p>
 </aside>
 
@@ -59,7 +68,7 @@ islands. The integration compiles every `.tsrx` file and any `.tsx` files you as
 Octane. It renders those components on the server and connects them to Astro’s `client:*`
 directives.
 
-<PackageInstall packages="octane @octanejs/astro" />
+<PackageInstall packages="octane @octanejs/astro @tsrx/oxc@0.24.0" />
 
 ```js
 // astro.config.mjs
@@ -91,7 +100,7 @@ Use `@octanejs/docusaurus` to keep Docusaurus’s configuration, plugins, routes
 data, and MDX while rendering the site with Octane. The package includes an Octane router,
 static rendering, hydration helpers, and a starter documentation theme.
 
-<PackageInstall packages="octane @octanejs/docusaurus @docusaurus/core@3.10.1" />
+<PackageInstall packages="octane @octanejs/docusaurus @docusaurus/core@3.10.1 @tsrx/oxc@0.24.0" />
 
 ```ts
 // vite.config.ts
@@ -113,9 +122,12 @@ for the pinned Docusaurus version, theme setup, and current scope.
 
 Use `@octanejs/tanstack-start` for a full-stack Octane app built on TanStack Start. It
 includes file-based routing, route splitting, server functions, streaming SSR, hydration,
-and the Vite setup for development and production. This website uses it.
+and Vite (or Rsbuild) integration for development and production. This website uses it.
 
-<PackageInstall packages="octane @octanejs/tanstack-start @octanejs/tanstack-router" dev="vite" />
+<PackageInstall
+	packages="octane @octanejs/tanstack-start @octanejs/tanstack-router @tsrx/oxc@0.24.0"
+	dev="vite"
+/>
 
 ```ts
 // vite.config.ts
@@ -137,7 +149,7 @@ import { createFileRoute } from '@octanejs/tanstack-router';
 
 See the
 [`@octanejs/tanstack-start` package guide](https://github.com/octanejs/octane/tree/main/packages/tanstack-start)
-for the client, server, RPC, hydration, and Vite entry points. TanStack Start is the
+for the client, server, RPC, hydration, Vite, and Rsbuild (`@octanejs/tanstack-start/plugin/rsbuild`) entry points. TanStack Start is the
 framework. Query, Form, Store, Table, Virtual, Router, and the other TanStack packages are
 libraries; you’ll find their Octane ports in the
-[TanStack bindings directory](/docs/bindings#find-a-binding).
+[TanStack bindings directory](/docs/bindings?q=TanStack&kind=binding#find-a-binding).

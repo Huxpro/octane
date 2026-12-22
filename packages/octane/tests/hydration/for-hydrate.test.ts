@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'octane/compiler';
-import { hydrateRoot, flushSync } from '../../src/index.js';
+import { act, hydrateRoot, flushSync } from '../../src/index.js';
 import * as ServerRT from 'octane/server';
 import { loadCompiledFixtureSource } from '../_server-fixture.js';
 import {
@@ -10,6 +9,7 @@ import {
 	ExplicitKeyComponentList,
 	IndexedList,
 	List,
+	SuspendingRows,
 } from './_fixtures/forlist.tsrx';
 
 // SSR Phase 6 (M2) — a keyed @for list hydrates: the server wraps the @for in
@@ -19,16 +19,18 @@ import {
 const FIXTURE = join(process.cwd(), 'packages/octane/tests/hydration/_fixtures/forlist.tsrx');
 
 function serverModule(): Record<string, any> {
-	let { code } = compile(readFileSync(FIXTURE, 'utf8'), 'forlist.tsrx', { mode: 'server' });
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(ServerRT, {});
+	return loadCompiledFixtureSource(readFileSync(FIXTURE, 'utf8'), {
+		id: 'forlist.tsrx',
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
 const server = serverModule();
+
+/** Element and text markup, ignoring hydration comments. */
+function markup(node: Element): string {
+	return node.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
+}
 
 let container: HTMLElement;
 beforeEach(() => {
@@ -96,26 +98,69 @@ describe('hydrateRoot — @for list (SSR Phase 6 / M2)', () => {
 		root.unmount();
 	});
 
-	it('also adopts legacy per-item pairs when the client can self-delimit rows', () => {
+	it('clears an adopted direct-host list and accepts new rows in the same parent', () => {
+		const items = Array.from({ length: 1000 }, (_, id) => ({ id, name: `row-${id}` }));
+		const onPick = vi.fn();
+		container.innerHTML = ServerRT.renderToString(server.List, { items, onPick }).html;
+		const list = container.querySelector('#list');
+		const first = container.querySelector('li.row');
+		const root = hydrateRoot(container, List, { items, onPick });
+		try {
+			expect(container.querySelector('li.row')).toBe(first);
+			flushSync(() => root.render(List, { items: [], onPick }));
+			expect(container.querySelector('#list')).toBe(list);
+			expect(container.querySelectorAll('li.row')).toHaveLength(0);
+			flushSync(() => root.render(List, { items: [{ id: 1000, name: 'new' }], onPick }));
+			const button = container.querySelector('li.row button') as HTMLButtonElement;
+			expect(button.textContent).toBe('pick');
+			flushSync(() => button.click());
+			expect(onPick).toHaveBeenCalledExactlyOnceWith(1000);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// OCTANE DIVERGENCE: rows of one element are self-delimiting on the wire, so
+	// an older server's per-row range is another list shape. The root renders on
+	// the client and reports one recoverable error.
+	it('renders the root on the client for legacy per-item pairs around self-delimiting rows', async () => {
 		const items = [
 			{ id: 1, name: 'Alpha' },
 			{ id: 2, name: 'Beta' },
 		];
-		const { html } = ServerRT.renderToString(server.List, { items, onPick: () => {} });
+		const onPick = vi.fn();
+		const { html } = ServerRT.renderToString(server.List, { items, onPick });
 		container.innerHTML = html;
 		const rows = [...container.querySelectorAll('li.row')];
 		for (const row of rows) {
 			row.parentNode!.insertBefore(document.createComment('['), row);
 			row.parentNode!.insertBefore(document.createComment(']'), row.nextSibling);
 		}
-		const before = container.innerHTML;
-
-		const root = hydrateRoot(container, List, { items, onPick: () => {} });
-		flushSync(() => {});
-
-		expect(container.innerHTML).toBe(before);
-		expect([...container.querySelectorAll('li.row')]).toEqual(rows);
-		root.unmount();
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			List,
+			{ items, onPick },
+			{
+				onRecoverableError: (error: unknown) => recoverable.push(error),
+			},
+		);
+		try {
+			flushSync(() => {});
+			await act(async () => {});
+			expect(recoverable).toHaveLength(1);
+			expect(rows.some((row) => row.isConnected)).toBe(false);
+			expect([...container.querySelectorAll('li.row .name')].map((n) => n.textContent)).toEqual([
+				'Alpha',
+				'Beta',
+			]);
+			flushSync(() => (container.querySelector('li.row button') as HTMLButtonElement).click());
+			expect(onPick).toHaveBeenCalledExactlyOnceWith(1);
+		} finally {
+			root.unmount();
+			errors.mockRestore();
+		}
 	});
 
 	it('adopts stateful component rows and preserves their identity through keyed updates', () => {
@@ -261,6 +306,50 @@ describe('hydrateRoot — @for list (SSR Phase 6 / M2)', () => {
 			expect(onPick).toHaveBeenCalledExactlyOnceWith('b');
 		} finally {
 			root.unmount();
+		}
+	});
+
+	// The client renders one more row than the server: a structural mismatch
+	// inside the `@try` arm, so, as in React 19, that arm renders on the client
+	// and reports once, while the host around it keeps its server node.
+	it('client-renders the @try arm around an extra client row that suspends', async () => {
+		container.innerHTML = ServerRT.renderToString(server.SuspendingRows, {
+			rows: ['a'],
+			text: null,
+		}).html;
+		const main = container.querySelector('main')!;
+		const section = container.querySelector('section')!;
+		const armNodes = [section, ...section.querySelectorAll('*')];
+		let resolve!: (value: string) => void;
+		const text = new Promise<string>((done) => {
+			resolve = done;
+		});
+		// The DEV warning for the mismatch is not the contract under test here.
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			SuspendingRows,
+			{ rows: ['a', 'b'], text },
+			{ onRecoverableError: (error) => recoverable.push(error) },
+		);
+		try {
+			flushSync(() => {});
+			await act(async () => {
+				resolve('R');
+				await text;
+			});
+			expect(markup(container.querySelector('#suspending-rows')!)).toBe(
+				'<li class="suspending-row">a</li>' +
+					'<li class="suspending-row">b<em class="suspending-detail">R</em></li>',
+			);
+			expect(container.querySelector('main')).toBe(main);
+			expect(armNodes.filter((node) => node.isConnected)).toEqual([]);
+			expect(recoverable).toHaveLength(1);
+		} finally {
+			resolve('R');
+			root.unmount();
+			errSpy.mockRestore();
 		}
 	});
 });

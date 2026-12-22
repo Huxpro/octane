@@ -12,27 +12,26 @@
  * governing permissions and limitations under the License.
  */
 
-import {
+import type {
 	AriaLabelingProps,
 	DOMAttributes,
 	DOMProps,
 	GroupDOMAttributes,
 	InputDOMProps,
-	KeyboardEvent,
 	RefObject,
 	ValidationResult,
 } from '@react-types/shared';
-import { createFocusManager, FocusManager } from '../focus/FocusScope';
-import {
+import { createFocusManager, type FocusManager } from '../focus/FocusScope';
+import type {
 	DateFieldProps,
 	DateFieldState,
 	DateValue,
 } from '../upstream-exports/react-stately/useDateFieldState';
 import { filterDOMProps } from '../utils/filterDOMProps';
-import { InputHTMLAttributes, useEffect, useMemo, useRef } from '../compat/react';
+import { type InputHTMLAttributes, useEffect, useMemo, useRef } from '../compat/react';
 import intlMessages from '../intl/datepicker/index';
 import { mergeProps } from '../utils/mergeProps';
-import {
+import type {
 	TimeFieldState,
 	TimePickerProps,
 	TimeValue,
@@ -225,16 +224,8 @@ export function useDateField<T extends DateValue>(
 			},
 		},
 		fieldProps: mergeProps(domProps, fieldDOMProps, groupProps, focusWithinProps, {
-			onKeyDown(e: KeyboardEvent) {
-				if (props.onKeyDown) {
-					props.onKeyDown(e);
-				}
-			},
-			onKeyUp(e: KeyboardEvent) {
-				if (props.onKeyUp) {
-					props.onKeyUp(e);
-				}
-			},
+			onKeyDown: props.onKeyDown,
+			onKeyUp: props.onKeyUp,
 			style: {
 				unicodeBidi: 'isolate',
 			},

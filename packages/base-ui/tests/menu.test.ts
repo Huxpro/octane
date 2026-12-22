@@ -1,13 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { mount, flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { TYPEAHEAD_RESET_MS } from '@octanejs/base-ui/utils/constants';
+import { TYPEAHEAD_RESET_MS } from '@octanejs/base-ui/internals/constants';
 import { Menu } from '@octanejs/base-ui/menu';
 import {
 	MenuInteractive,
 	MenuItemsInteractive,
 	MenuOpenWithSubmenuOpen,
 	MenuSubmenuInteractive,
+	MenuSubmenuKeyboard,
+	MenuHoverTrigger,
 	MenuWithHandle,
 } from './_fixtures/base-ui-diff.tsrx';
 
@@ -54,6 +56,30 @@ function key(target: Element, k: string): void {
 }
 
 describe('@octanejs/base-ui — Menu behavior', () => {
+	// @parity-case ordinary:base-ui-strong-menu
+	it('keeps a hover-opened menu open when its trigger is pressed right away', async () => {
+		const m = mount(MenuHoverTrigger);
+		await settle();
+
+		const trigger = m.find('.menu-trigger');
+		flushSync(() => {
+			trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, cancelable: true }));
+		});
+		await settleUntil(() => m.container.querySelector('.menu-popup') !== null);
+		expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+		// A press within the patient-click window after a hover-open doesn't toggle the menu shut.
+		flushSync(() => {
+			trigger.dispatchEvent(
+				new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+			);
+		});
+		await settle();
+		expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+		m.unmount();
+	});
+
 	it('the trigger opens the menu (Positioner → Popup mounts) and toggles it closed again', async () => {
 		const m = mount(MenuInteractive);
 		await settle();
@@ -103,18 +129,17 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 		m.unmount();
 	});
 
-	it('publishes the Phase 3e list-navigation props onto the popup', async () => {
+	it('publishes the menu role with implicit vertical orientation', async () => {
 		const m = mount(MenuInteractive);
 		await settle();
 
 		m.click('.menu-trigger');
 		await settle();
 
-		// `useListNavigation`'s `floating` bag reaches the popup through
-		// `Menu.Root` → `usePopupInteractionProps` → the store's `popupProps`. The orientation
-		// attribute is the observable proof that the hook is wired to this popup (the fixture's
-		// Root uses the default `orientation="vertical"`).
-		expect(m.find('.menu-popup').getAttribute('aria-orientation')).toBe('vertical');
+		// Base UI 1.8 uses the menu role's implicit vertical orientation.
+		// The pinned React control verifies the same omission.
+		expect(m.find('.menu-popup').getAttribute('role')).toBe('menu');
+		expect(m.find('.menu-popup').getAttribute('aria-orientation')).toBeNull();
 
 		m.unmount();
 	});
@@ -186,6 +211,7 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 	// from `createInitialPopupStoreState`, every assertion below would fail: the emit would reach a
 	// bus with no listener and nothing would open.
 	describe('detached triggers and the imperative handle', () => {
+		// @parity-case ordinary:base-ui-strong-popup-roots
 		it('opens and closes through the handle, and through a trigger rendered outside Menu.Root', async () => {
 			const handle = Menu.createHandle();
 			const m = mount(MenuWithHandle, { handle });
@@ -226,7 +252,7 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 			const m = mount(MenuWithHandle, { handle });
 			await settle();
 
-			expect(() => handle.open('no-such-trigger')).toThrow(/No trigger found with id/);
+			expect(() => handle.open('no-such-trigger')).toThrow(/no matching trigger is registered/);
 
 			m.unmount();
 		});
@@ -250,6 +276,7 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 			return m;
 		}
 
+		// @parity-case ordinary:base-ui-strong-shared-layers
 		it('arrow keys rove data-highlighted between items, skipping the roving-focus tabindex', async () => {
 			const m = await openWithItems();
 
@@ -420,6 +447,31 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 			key(m.find('.submenu-popup'), 'Escape');
 			await settle();
 			expect(m.container.querySelector('.submenu-popup')).toBe(null);
+			expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+			m.unmount();
+		});
+
+		// @parity-case ordinary:base-ui-strong-floating-tree
+		it('moves focus through a submenu opened from the keyboard', async () => {
+			const m = mount(MenuSubmenuKeyboard);
+			await settle();
+			m.click('.menu-trigger');
+			await settle();
+
+			const subtrigger = m.find('.menu-subtrigger') as HTMLElement;
+			flushSync(() => subtrigger.focus());
+			key(subtrigger, 'ArrowRight');
+			await settleUntil(() => document.activeElement?.classList.contains('submenu-email') === true);
+			expect(document.activeElement?.classList.contains('submenu-email')).toBe(true);
+
+			// The menus find each other through the floating tree, which carries each open menu's
+			// floating context. ArrowDown inside the submenu moves to its next item.
+			key(document.activeElement!, 'ArrowDown');
+			await settleUntil(
+				() => document.activeElement?.classList.contains('submenu-message') === true,
+			);
+			expect(document.activeElement?.classList.contains('submenu-message')).toBe(true);
 			expect(m.container.querySelector('.menu-popup')).not.toBe(null);
 
 			m.unmount();

@@ -6,545 +6,1093 @@
       "name": "octane-tsrx",
       "ops": {
         "js_raw": {
-          "median": 59845,
-          "min": 59845,
+          "median": 85559,
+          "min": 85559,
           "samples": 1
         },
         "js_gzip": {
-          "median": 20700,
-          "min": 20700,
+          "median": 28891,
+          "min": 28891,
           "samples": 1
         },
         "js_brotli": {
-          "median": 18537,
-          "min": 18537,
+          "median": 26116,
+          "min": 26116,
           "samples": 1
         },
         "app_raw": {
-          "median": 7036,
-          "min": 7036,
+          "median": 7550,
+          "min": 7550,
           "samples": 1
         },
         "app_gzip": {
-          "median": 2371,
-          "min": 2371,
+          "median": 2616,
+          "min": 2616,
           "samples": 1
         },
         "app_brotli": {
-          "median": 2081,
-          "min": 2081,
+          "median": 2268,
+          "min": 2268,
           "samples": 1
         },
         "fw_raw": {
-          "median": 52809,
-          "min": 52809,
+          "median": 78009,
+          "min": 78009,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 18329,
-          "min": 18329,
+          "median": 26275,
+          "min": 26275,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 16456,
-          "min": 16456,
+          "median": 23848,
+          "min": 23848,
           "samples": 1
         },
         "todo_js_raw": {
-          "median": 62550,
-          "min": 62550,
+          "median": 98402,
+          "min": 98402,
           "samples": 1
         },
         "todo_js_gzip": {
-          "median": 21968,
-          "min": 21968,
+          "median": 33561,
+          "min": 33561,
           "samples": 1
         },
         "todo_js_brotli": {
-          "median": 19664,
-          "min": 19664,
+          "median": 30079,
+          "min": 30079,
           "samples": 1
         },
         "todo_app_raw": {
-          "median": 4604,
-          "min": 4604,
+          "median": 6185,
+          "min": 6185,
           "samples": 1
         },
         "todo_app_gzip": {
-          "median": 2188,
-          "min": 2188,
+          "median": 2774,
+          "min": 2774,
           "samples": 1
         },
         "todo_app_brotli": {
-          "median": 1895,
-          "min": 1895,
+          "median": 2338,
+          "min": 2338,
           "samples": 1
         },
         "todo_fw_raw": {
-          "median": 57946,
-          "min": 57946,
+          "median": 92217,
+          "min": 92217,
           "samples": 1
         },
         "todo_fw_gzip": {
-          "median": 19780,
-          "min": 19780,
+          "median": 30787,
+          "min": 30787,
           "samples": 1
         },
         "todo_fw_brotli": {
-          "median": 17769,
-          "min": 17769,
+          "median": 27741,
+          "min": 27741,
           "samples": 1
         },
         "chat_js_raw": {
-          "median": 62215,
-          "min": 62215,
+          "median": 97211,
+          "min": 97211,
           "samples": 1
         },
         "chat_js_gzip": {
-          "median": 21968,
-          "min": 21968,
+          "median": 33276,
+          "min": 33276,
           "samples": 1
         },
         "chat_js_brotli": {
-          "median": 19691,
-          "min": 19691,
+          "median": 29891,
+          "min": 29891,
           "samples": 1
         },
         "chat_app_raw": {
-          "median": 5849,
-          "min": 5849,
+          "median": 7132,
+          "min": 7132,
           "samples": 1
         },
         "chat_app_gzip": {
-          "median": 2716,
-          "min": 2716,
+          "median": 3212,
+          "min": 3212,
           "samples": 1
         },
         "chat_app_brotli": {
-          "median": 2397,
-          "min": 2397,
+          "median": 2802,
+          "min": 2802,
           "samples": 1
         },
         "chat_fw_raw": {
-          "median": 56366,
-          "min": 56366,
+          "median": 90079,
+          "min": 90079,
           "samples": 1
         },
         "chat_fw_gzip": {
-          "median": 19252,
-          "min": 19252,
+          "median": 30064,
+          "min": 30064,
           "samples": 1
         },
         "chat_fw_brotli": {
-          "median": 17294,
-          "min": 17294,
+          "median": 27089,
+          "min": 27089,
           "samples": 1
         },
         "weather_js_raw": {
-          "median": 94785,
-          "min": 94785,
+          "median": 135447,
+          "min": 135447,
           "samples": 1
         },
         "weather_js_gzip": {
-          "median": 32209,
-          "min": 32209,
+          "median": 45089,
+          "min": 45089,
           "samples": 1
         },
         "weather_js_brotli": {
-          "median": 28491,
-          "min": 28491,
+          "median": 40032,
+          "min": 40032,
           "samples": 1
         },
         "weather_app_raw": {
-          "median": 22590,
-          "min": 22590,
+          "median": 25070,
+          "min": 25070,
           "samples": 1
         },
         "weather_app_gzip": {
-          "median": 8001,
-          "min": 8001,
+          "median": 8627,
+          "min": 8627,
           "samples": 1
         },
         "weather_app_brotli": {
-          "median": 6793,
-          "min": 6793,
+          "median": 7289,
+          "min": 7289,
           "samples": 1
         },
         "weather_fw_raw": {
-          "median": 72195,
-          "min": 72195,
+          "median": 110377,
+          "min": 110377,
           "samples": 1
         },
         "weather_fw_gzip": {
-          "median": 24208,
-          "min": 24208,
+          "median": 36462,
+          "min": 36462,
           "samples": 1
         },
         "weather_fw_brotli": {
-          "median": 21698,
-          "min": 21698,
+          "median": 32743,
+          "min": 32743,
+          "samples": 1
+        },
+        "bindings_js_raw": {
+          "median": 692677,
+          "min": 692677,
+          "samples": 1
+        },
+        "bindings_js_gzip": {
+          "median": 228989,
+          "min": 228989,
+          "samples": 1
+        },
+        "bindings_js_brotli": {
+          "median": 195136,
+          "min": 195136,
+          "samples": 1
+        },
+        "bindings_app_raw": {
+          "median": 360992,
+          "min": 360992,
+          "samples": 1
+        },
+        "bindings_app_gzip": {
+          "median": 119259,
+          "min": 119259,
+          "samples": 1
+        },
+        "bindings_app_brotli": {
+          "median": 99117,
+          "min": 99117,
+          "samples": 1
+        },
+        "bindings_fw_raw": {
+          "median": 331685,
+          "min": 331685,
+          "samples": 1
+        },
+        "bindings_fw_gzip": {
+          "median": 109730,
+          "min": 109730,
+          "samples": 1
+        },
+        "bindings_fw_brotli": {
+          "median": 96019,
+          "min": 96019,
+          "samples": 1
+        },
+        "wayfinder_js_raw": {
+          "median": 446924,
+          "min": 446924,
+          "samples": 1
+        },
+        "wayfinder_js_gzip": {
+          "median": 147423,
+          "min": 147423,
+          "samples": 1
+        },
+        "wayfinder_js_brotli": {
+          "median": 128804,
+          "min": 128804,
+          "samples": 1
+        },
+        "threadline_oxc_js_raw": {
+          "median": 152767,
+          "min": 152767,
+          "samples": 1
+        },
+        "threadline_oxc_js_gzip": {
+          "median": 50507,
+          "min": 50507,
+          "samples": 1
+        },
+        "threadline_oxc_js_brotli": {
+          "median": 44499,
+          "min": 44499,
+          "samples": 1
+        },
+        "threadline_esbuild_js_raw": {
+          "median": 178739,
+          "min": 178739,
+          "samples": 1
+        },
+        "threadline_esbuild_js_gzip": {
+          "median": 59909,
+          "min": 59909,
+          "samples": 1
+        },
+        "threadline_esbuild_js_brotli": {
+          "median": 52681,
+          "min": 52681,
+          "samples": 1
+        },
+        "pagecraft_oxc_js_raw": {
+          "median": 545890,
+          "min": 545890,
+          "samples": 1
+        },
+        "pagecraft_oxc_js_gzip": {
+          "median": 171782,
+          "min": 171782,
+          "samples": 1
+        },
+        "pagecraft_oxc_js_brotli": {
+          "median": 145785,
+          "min": 145785,
+          "samples": 1
+        },
+        "pagecraft_esbuild_js_raw": {
+          "median": 579155,
+          "min": 579155,
+          "samples": 1
+        },
+        "pagecraft_esbuild_js_gzip": {
+          "median": 187364,
+          "min": 187364,
+          "samples": 1
+        },
+        "pagecraft_esbuild_js_brotli": {
+          "median": 159337,
+          "min": 159337,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 538893,
+          "min": 538893,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 168627,
+          "min": 168627,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 143333,
+          "min": 143333,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-M4eijZlk.js",
+            "file": "assets/framework-BnD0y94Y.js",
             "bucket": "fw",
-            "bytes": 52809,
+            "bytes": 78009,
             "set": "js"
           },
           {
-            "file": "assets/index-rv5LeF2u.js",
+            "file": "assets/index-BrurRB68.js",
             "bucket": "app",
-            "bytes": 7036,
+            "bytes": 7550,
             "set": "js"
           },
           {
-            "file": "assets/framework-LGSuaOJr.js",
+            "file": "assets/framework-BEn3Y4qj.js",
             "bucket": "fw",
-            "bytes": 57946,
+            "bytes": 92217,
             "set": "todo_"
           },
           {
-            "file": "assets/index-DSGDOu1i.js",
+            "file": "assets/index-vZ3SzQxX.js",
             "bucket": "app",
-            "bytes": 4604,
+            "bytes": 6185,
             "set": "todo_"
           },
           {
-            "file": "assets/framework-Dh6tRXrH.js",
+            "file": "assets/framework-BL_0gusd.js",
             "bucket": "fw",
-            "bytes": 56366,
+            "bytes": 90079,
             "set": "chat_"
           },
           {
-            "file": "assets/index-CGOGl6iL.js",
+            "file": "assets/index-DPsvl1Hg.js",
             "bucket": "app",
-            "bytes": 5849,
+            "bytes": 7132,
             "set": "chat_"
           },
           {
-            "file": "assets/framework-D1tuUx-k.js",
+            "file": "assets/framework-Tor5dEo_.js",
             "bucket": "fw",
-            "bytes": 72195,
+            "bytes": 110377,
             "set": "weather_"
           },
           {
-            "file": "assets/index-CrsWk--z.js",
+            "file": "assets/index-B4BuZydU.js",
             "bucket": "app",
-            "bytes": 22590,
+            "bytes": 25070,
             "set": "weather_"
+          },
+          {
+            "file": "assets/framework-CIiP1I6W.js",
+            "bucket": "fw",
+            "bytes": 331118,
+            "set": "bindings_"
+          },
+          {
+            "file": "assets/index-r_gka6CW.js",
+            "bucket": "app",
+            "bytes": 360992,
+            "set": "bindings_"
+          },
+          {
+            "file": "assets/rolldown-runtime-Bh1tDfsg.js",
+            "bucket": "fw",
+            "bytes": 567,
+            "set": "bindings_"
+          },
+          {
+            "file": "assets/App-CYfVfBTB.js",
+            "bytes": 60511,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/control-capture-C16OKohQ.js",
+            "bytes": 13329,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/forms-BLikonFz.js",
+            "bytes": 294065,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/host-task-o6hPS0Wd.js",
+            "bytes": 714,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/hydration-aOwv10HY.js",
+            "bytes": 6063,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/independent-strategies-CDGThRdH.js",
+            "bytes": 2035,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/octane-hydrate-Vv_JIl91.js",
+            "bytes": 5702,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/pre-hydrate-eMPqy8ol.js",
+            "bytes": 197,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/preload-helper-Cku7CZ5W.js",
+            "bytes": 7288,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/streamed-signals-DqtXTNAK.js",
+            "bytes": 53861,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/types-CxcrtTv_.js",
+            "bytes": 3159,
+            "set": "wayfinder"
+          },
+          {
+            "file": "assets/index-ChLxEAPZ.js",
+            "bytes": 152767,
+            "set": "threadline_oxc"
+          },
+          {
+            "file": "assets/index-BVGP_GdE.js",
+            "bytes": 178739,
+            "set": "threadline_esbuild"
+          },
+          {
+            "file": "assets/index-B63p60oi.js",
+            "bytes": 545890,
+            "set": "pagecraft_oxc"
+          },
+          {
+            "file": "assets/index-BizCqr26.js",
+            "bytes": 579155,
+            "set": "pagecraft_esbuild"
           }
-        ]
+        ],
+        "voidRoots": {
+          "octane-tsrx": "specialized",
+          "todo_octane-tsrx": "specialized",
+          "chat_octane-tsrx": "specialized",
+          "weather_octane-tsrx": "specialized",
+          "bindings_octane-tsrx": "specialized"
+        },
+        "sharedRendererComments": {
+          "threadline_oxc": {
+            "HomeIcon": 1,
+            "BookmarkIcon": 2,
+            "PersonIcon": 1,
+            "ReplyIcon": 1,
+            "HeartIcon": 1
+          },
+          "threadline_esbuild": {
+            "HomeIcon": 1,
+            "BookmarkIcon": 2,
+            "PersonIcon": 1,
+            "ReplyIcon": 1,
+            "HeartIcon": 1
+          }
+        },
+        "ceiling": ["octane", "octane/internal/client"]
       }
     },
     {
       "name": "octane-jsx",
       "ops": {
         "js_raw": {
-          "median": 129907,
-          "min": 129907,
+          "median": 162862,
+          "min": 162862,
           "samples": 1
         },
         "js_gzip": {
-          "median": 41940,
-          "min": 41940,
+          "median": 53222,
+          "min": 53222,
           "samples": 1
         },
         "js_brotli": {
-          "median": 36871,
-          "min": 36871,
+          "median": 47024,
+          "min": 47024,
           "samples": 1
         },
         "app_raw": {
-          "median": 8561,
-          "min": 8561,
+          "median": 11053,
+          "min": 11053,
           "samples": 1
         },
         "app_gzip": {
-          "median": 2914,
-          "min": 2914,
+          "median": 3581,
+          "min": 3581,
           "samples": 1
         },
         "app_brotli": {
-          "median": 2494,
-          "min": 2494,
+          "median": 2922,
+          "min": 2922,
           "samples": 1
         },
         "fw_raw": {
-          "median": 121346,
-          "min": 121346,
+          "median": 151809,
+          "min": 151809,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 39026,
-          "min": 39026,
+          "median": 49641,
+          "min": 49641,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 34377,
-          "min": 34377,
+          "median": 44102,
+          "min": 44102,
+          "samples": 1
+        },
+        "shell_js_raw": {
+          "median": 336206,
+          "min": 336206,
+          "samples": 1
+        },
+        "shell_js_gzip": {
+          "median": 109543,
+          "min": 109543,
+          "samples": 1
+        },
+        "shell_js_brotli": {
+          "median": 95073,
+          "min": 95073,
+          "samples": 1
+        },
+        "shell_app_raw": {
+          "median": 1093,
+          "min": 1093,
+          "samples": 1
+        },
+        "shell_app_gzip": {
+          "median": 766,
+          "min": 766,
+          "samples": 1
+        },
+        "shell_app_brotli": {
+          "median": 652,
+          "min": 652,
+          "samples": 1
+        },
+        "shell_fw_raw": {
+          "median": 335113,
+          "min": 335113,
+          "samples": 1
+        },
+        "shell_fw_gzip": {
+          "median": 108777,
+          "min": 108777,
+          "samples": 1
+        },
+        "shell_fw_brotli": {
+          "median": 94421,
+          "min": 94421,
+          "samples": 1
+        },
+        "shell_client_js_raw": {
+          "median": 281331,
+          "min": 281331,
+          "samples": 1
+        },
+        "shell_client_js_gzip": {
+          "median": 91162,
+          "min": 91162,
+          "samples": 1
+        },
+        "shell_client_js_brotli": {
+          "median": 79724,
+          "min": 79724,
+          "samples": 1
+        },
+        "shell_client_app_raw": {
+          "median": 1101,
+          "min": 1101,
+          "samples": 1
+        },
+        "shell_client_app_gzip": {
+          "median": 767,
+          "min": 767,
+          "samples": 1
+        },
+        "shell_client_app_brotli": {
+          "median": 658,
+          "min": 658,
+          "samples": 1
+        },
+        "shell_client_fw_raw": {
+          "median": 280230,
+          "min": 280230,
+          "samples": 1
+        },
+        "shell_client_fw_gzip": {
+          "median": 90395,
+          "min": 90395,
+          "samples": 1
+        },
+        "shell_client_fw_brotli": {
+          "median": 79066,
+          "min": 79066,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 538893,
+          "min": 538893,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 168627,
+          "min": 168627,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 143333,
+          "min": 143333,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-43sRr2AM.js",
+            "file": "assets/framework-D8nCcYDE.js",
             "bucket": "fw",
-            "bytes": 121346,
+            "bytes": 151809,
             "set": "js"
           },
           {
-            "file": "assets/index-DK5dILPm.js",
+            "file": "assets/index-DeEfTd5j.js",
             "bucket": "app",
-            "bytes": 8561,
+            "bytes": 11053,
             "set": "js"
+          },
+          {
+            "file": "assets/framework-D0VsVkL0.js",
+            "bucket": "fw",
+            "bytes": 335113,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/index-BwUCuT3K.js",
+            "bucket": "app",
+            "bytes": 866,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/page-DMxYOaR_.js",
+            "bucket": "app",
+            "bytes": 227,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/framework-BMfC9mAn.js",
+            "bucket": "fw",
+            "bytes": 280230,
+            "set": "shell_client_"
+          },
+          {
+            "file": "assets/index-client-frplvWlv.js",
+            "bucket": "app",
+            "bytes": 874,
+            "set": "shell_client_"
+          },
+          {
+            "file": "assets/page-C4rT24b2.js",
+            "bucket": "app",
+            "bytes": 227,
+            "set": "shell_client_"
           }
-        ]
+        ],
+        "voidRoots": {
+          "octane-jsx": "generic-root",
+          "shell_octane-jsx": "generic-root",
+          "shell_client_octane-jsx": "generic-root"
+        },
+        "ceiling": ["octane", "octane/internal/client"]
       }
     },
     {
       "name": "react",
       "ops": {
         "js_raw": {
-          "median": 200184,
-          "min": 200184,
+          "median": 198782,
+          "min": 198782,
           "samples": 1
         },
         "js_gzip": {
-          "median": 63308,
-          "min": 63308,
+          "median": 62401,
+          "min": 62401,
           "samples": 1
         },
         "js_brotli": {
-          "median": 54477,
-          "min": 54477,
+          "median": 53821,
+          "min": 53821,
           "samples": 1
         },
         "app_raw": {
-          "median": 8372,
-          "min": 8372,
+          "median": 8302,
+          "min": 8302,
           "samples": 1
         },
         "app_gzip": {
-          "median": 3214,
-          "min": 3214,
+          "median": 3208,
+          "min": 3208,
           "samples": 1
         },
         "app_brotli": {
-          "median": 2723,
-          "min": 2723,
+          "median": 2699,
+          "min": 2699,
           "samples": 1
         },
         "fw_raw": {
-          "median": 191812,
-          "min": 191812,
+          "median": 190480,
+          "min": 190480,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 60094,
-          "min": 60094,
+          "median": 59193,
+          "min": 59193,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 51754,
-          "min": 51754,
+          "median": 51122,
+          "min": 51122,
           "samples": 1
         },
         "todo_js_raw": {
-          "median": 196040,
-          "min": 196040,
+          "median": 194606,
+          "min": 194606,
           "samples": 1
         },
         "todo_js_gzip": {
-          "median": 61662,
-          "min": 61662,
+          "median": 60706,
+          "min": 60706,
           "samples": 1
         },
         "todo_js_brotli": {
-          "median": 53170,
-          "min": 53170,
+          "median": 52371,
+          "min": 52371,
           "samples": 1
         },
         "todo_app_raw": {
-          "median": 4173,
-          "min": 4173,
+          "median": 4082,
+          "min": 4082,
           "samples": 1
         },
         "todo_app_gzip": {
-          "median": 1555,
-          "min": 1555,
+          "median": 1500,
+          "min": 1500,
           "samples": 1
         },
         "todo_app_brotli": {
-          "median": 1355,
-          "min": 1355,
+          "median": 1332,
+          "min": 1332,
           "samples": 1
         },
         "todo_fw_raw": {
-          "median": 191867,
-          "min": 191867,
+          "median": 190524,
+          "min": 190524,
           "samples": 1
         },
         "todo_fw_gzip": {
-          "median": 60107,
-          "min": 60107,
+          "median": 59206,
+          "min": 59206,
           "samples": 1
         },
         "todo_fw_brotli": {
-          "median": 51815,
-          "min": 51815,
+          "median": 51039,
+          "min": 51039,
           "samples": 1
         },
         "chat_js_raw": {
-          "median": 196970,
-          "min": 196970,
+          "median": 195549,
+          "min": 195549,
           "samples": 1
         },
         "chat_js_gzip": {
-          "median": 62475,
-          "min": 62475,
+          "median": 61547,
+          "min": 61547,
           "samples": 1
         },
         "chat_js_brotli": {
-          "median": 53896,
-          "min": 53896,
+          "median": 53218,
+          "min": 53218,
           "samples": 1
         },
         "chat_app_raw": {
-          "median": 5158,
-          "min": 5158,
+          "median": 5069,
+          "min": 5069,
           "samples": 1
         },
         "chat_app_gzip": {
-          "median": 2381,
-          "min": 2381,
+          "median": 2354,
+          "min": 2354,
           "samples": 1
         },
         "chat_app_brotli": {
-          "median": 2142,
-          "min": 2142,
+          "median": 2096,
+          "min": 2096,
           "samples": 1
         },
         "chat_fw_raw": {
-          "median": 191812,
-          "min": 191812,
+          "median": 190480,
+          "min": 190480,
           "samples": 1
         },
         "chat_fw_gzip": {
-          "median": 60094,
-          "min": 60094,
+          "median": 59193,
+          "min": 59193,
           "samples": 1
         },
         "chat_fw_brotli": {
-          "median": 51754,
-          "min": 51754,
+          "median": 51122,
+          "min": 51122,
           "samples": 1
         },
         "weather_js_raw": {
-          "median": 215975,
-          "min": 215975,
+          "median": 214347,
+          "min": 214347,
           "samples": 1
         },
         "weather_js_gzip": {
-          "median": 68143,
-          "min": 68143,
+          "median": 67127,
+          "min": 67127,
           "samples": 1
         },
         "weather_js_brotli": {
-          "median": 58534,
-          "min": 58534,
+          "median": 57748,
+          "min": 57748,
           "samples": 1
         },
         "weather_app_raw": {
-          "median": 23623,
-          "min": 23623,
+          "median": 23322,
+          "min": 23322,
           "samples": 1
         },
         "weather_app_gzip": {
-          "median": 7625,
-          "min": 7625,
+          "median": 7547,
+          "min": 7547,
           "samples": 1
         },
         "weather_app_brotli": {
-          "median": 6460,
-          "min": 6460,
+          "median": 6469,
+          "min": 6469,
           "samples": 1
         },
         "weather_fw_raw": {
-          "median": 192352,
-          "min": 192352,
+          "median": 191025,
+          "min": 191025,
           "samples": 1
         },
         "weather_fw_gzip": {
-          "median": 60518,
-          "min": 60518,
+          "median": 59580,
+          "min": 59580,
           "samples": 1
         },
         "weather_fw_brotli": {
-          "median": 52074,
-          "min": 52074,
+          "median": 51279,
+          "min": 51279,
+          "samples": 1
+        },
+        "shell_js_raw": {
+          "median": 226449,
+          "min": 226449,
+          "samples": 1
+        },
+        "shell_js_gzip": {
+          "median": 70566,
+          "min": 70566,
+          "samples": 1
+        },
+        "shell_js_brotli": {
+          "median": 60682,
+          "min": 60682,
+          "samples": 1
+        },
+        "shell_app_raw": {
+          "median": 1193,
+          "min": 1193,
+          "samples": 1
+        },
+        "shell_app_gzip": {
+          "median": 805,
+          "min": 805,
+          "samples": 1
+        },
+        "shell_app_brotli": {
+          "median": 717,
+          "min": 717,
+          "samples": 1
+        },
+        "shell_fw_raw": {
+          "median": 225256,
+          "min": 225256,
+          "samples": 1
+        },
+        "shell_fw_gzip": {
+          "median": 69761,
+          "min": 69761,
+          "samples": 1
+        },
+        "shell_fw_brotli": {
+          "median": 59965,
+          "min": 59965,
+          "samples": 1
+        },
+        "shell_client_js_raw": {
+          "median": 226295,
+          "min": 226295,
+          "samples": 1
+        },
+        "shell_client_js_gzip": {
+          "median": 70503,
+          "min": 70503,
+          "samples": 1
+        },
+        "shell_client_js_brotli": {
+          "median": 60733,
+          "min": 60733,
+          "samples": 1
+        },
+        "shell_client_app_raw": {
+          "median": 1200,
+          "min": 1200,
+          "samples": 1
+        },
+        "shell_client_app_gzip": {
+          "median": 804,
+          "min": 804,
+          "samples": 1
+        },
+        "shell_client_app_brotli": {
+          "median": 709,
+          "min": 709,
+          "samples": 1
+        },
+        "shell_client_fw_raw": {
+          "median": 225095,
+          "min": 225095,
+          "samples": 1
+        },
+        "shell_client_fw_gzip": {
+          "median": 69699,
+          "min": 69699,
+          "samples": 1
+        },
+        "shell_client_fw_brotli": {
+          "median": 60024,
+          "min": 60024,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 190969,
+          "min": 190969,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 59474,
+          "min": 59474,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 51235,
+          "min": 51235,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-DE5bC0zI.js",
+            "file": "assets/framework-BXsB4TD7.js",
             "bucket": "fw",
-            "bytes": 191812,
+            "bytes": 190480,
             "set": "js"
           },
           {
-            "file": "assets/index-D9nOR0es.js",
+            "file": "assets/index-43Vg2rY2.js",
             "bucket": "app",
-            "bytes": 8372,
+            "bytes": 8302,
             "set": "js"
           },
           {
-            "file": "assets/framework-Cszc5kEA.js",
+            "file": "assets/framework--XjN8FF9.js",
             "bucket": "fw",
-            "bytes": 191867,
+            "bytes": 190524,
             "set": "todo_"
           },
           {
-            "file": "assets/index-mVHbHaOZ.js",
+            "file": "assets/index-Q9ggGWUW.js",
             "bucket": "app",
-            "bytes": 4173,
+            "bytes": 4082,
             "set": "todo_"
           },
           {
-            "file": "assets/framework-DE5bC0zI.js",
+            "file": "assets/framework-BXsB4TD7.js",
             "bucket": "fw",
-            "bytes": 191812,
+            "bytes": 190480,
             "set": "chat_"
           },
           {
-            "file": "assets/index-dEXlQQY2.js",
+            "file": "assets/index-rGn7SzKH.js",
             "bucket": "app",
-            "bytes": 5158,
+            "bytes": 5069,
             "set": "chat_"
           },
           {
-            "file": "assets/framework-BnVQKtFc.js",
+            "file": "assets/framework-DS7gfPVa.js",
             "bucket": "fw",
-            "bytes": 191784,
+            "bytes": 190458,
             "set": "weather_"
           },
           {
-            "file": "assets/index-BTNfKrlG.js",
+            "file": "assets/index-DPUurrzi.js",
             "bucket": "app",
-            "bytes": 23623,
+            "bytes": 23322,
             "set": "weather_"
           },
           {
-            "file": "assets/rolldown-runtime-xSXa1GVp.js",
+            "file": "assets/rolldown-runtime-Bh1tDfsg.js",
             "bucket": "fw",
-            "bytes": 568,
+            "bytes": 567,
             "set": "weather_"
+          },
+          {
+            "file": "assets/framework-CPMiKI_U.js",
+            "bucket": "fw",
+            "bytes": 225256,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/index-BK4ONm7S.js",
+            "bucket": "app",
+            "bytes": 966,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/page-CZTzHoGF.js",
+            "bucket": "app",
+            "bytes": 227,
+            "set": "shell_"
+          },
+          {
+            "file": "assets/framework-DeVRIWYs.js",
+            "bucket": "fw",
+            "bytes": 225095,
+            "set": "shell_client_"
+          },
+          {
+            "file": "assets/index-client-C2dKkFaa.js",
+            "bucket": "app",
+            "bytes": 973,
+            "set": "shell_client_"
+          },
+          {
+            "file": "assets/page-DRprNRef.js",
+            "bucket": "app",
+            "bytes": 227,
+            "set": "shell_client_"
           }
+        ],
+        "voidRoots": {},
+        "ceiling": [
+          "react",
+          "react-dom",
+          "react-dom/client",
+          "react/compiler-runtime",
+          "react/jsx-runtime"
         ]
       }
     },
@@ -552,535 +1100,1291 @@
       "name": "preact",
       "ops": {
         "js_raw": {
-          "median": 25247,
-          "min": 25247,
+          "median": 24937,
+          "min": 24937,
           "samples": 1
         },
         "js_gzip": {
-          "median": 9990,
-          "min": 9990,
+          "median": 9782,
+          "min": 9782,
           "samples": 1
         },
         "js_brotli": {
-          "median": 9056,
-          "min": 9056,
+          "median": 8889,
+          "min": 8889,
           "samples": 1
         },
         "app_raw": {
-          "median": 5307,
-          "min": 5307,
+          "median": 5270,
+          "min": 5270,
           "samples": 1
         },
         "app_gzip": {
-          "median": 2005,
-          "min": 2005,
+          "median": 1972,
+          "min": 1972,
           "samples": 1
         },
         "app_brotli": {
-          "median": 1783,
-          "min": 1783,
+          "median": 1758,
+          "min": 1758,
           "samples": 1
         },
         "fw_raw": {
-          "median": 19940,
-          "min": 19940,
+          "median": 19667,
+          "min": 19667,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 7985,
-          "min": 7985,
+          "median": 7810,
+          "min": 7810,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 7273,
-          "min": 7273,
+          "median": 7131,
+          "min": 7131,
           "samples": 1
         },
         "todo_js_raw": {
-          "median": 16244,
-          "min": 16244,
+          "median": 16017,
+          "min": 16017,
           "samples": 1
         },
         "todo_js_gzip": {
-          "median": 6841,
-          "min": 6841,
+          "median": 6677,
+          "min": 6677,
           "samples": 1
         },
         "todo_js_brotli": {
-          "median": 6180,
-          "min": 6180,
+          "median": 6035,
+          "min": 6035,
           "samples": 1
         },
         "todo_app_raw": {
-          "median": 2156,
-          "min": 2156,
+          "median": 2137,
+          "min": 2137,
           "samples": 1
         },
         "todo_app_gzip": {
-          "median": 991,
-          "min": 991,
+          "median": 952,
+          "min": 952,
           "samples": 1
         },
         "todo_app_brotli": {
-          "median": 868,
-          "min": 868,
+          "median": 832,
+          "min": 832,
           "samples": 1
         },
         "todo_fw_raw": {
-          "median": 14088,
-          "min": 14088,
+          "median": 13880,
+          "min": 13880,
           "samples": 1
         },
         "todo_fw_gzip": {
-          "median": 5850,
-          "min": 5850,
+          "median": 5725,
+          "min": 5725,
           "samples": 1
         },
         "todo_fw_brotli": {
-          "median": 5312,
-          "min": 5312,
+          "median": 5203,
+          "min": 5203,
           "samples": 1
         },
         "chat_js_raw": {
-          "median": 17744,
-          "min": 17744,
+          "median": 17485,
+          "min": 17485,
           "samples": 1
         },
         "chat_js_gzip": {
-          "median": 7607,
-          "min": 7607,
+          "median": 7453,
+          "min": 7453,
           "samples": 1
         },
         "chat_js_brotli": {
-          "median": 6886,
-          "min": 6886,
+          "median": 6754,
+          "min": 6754,
           "samples": 1
         },
         "chat_app_raw": {
-          "median": 3898,
-          "min": 3898,
+          "median": 3847,
+          "min": 3847,
           "samples": 1
         },
         "chat_app_gzip": {
-          "median": 1846,
-          "min": 1846,
+          "median": 1817,
+          "min": 1817,
           "samples": 1
         },
         "chat_app_brotli": {
-          "median": 1645,
-          "min": 1645,
+          "median": 1621,
+          "min": 1621,
           "samples": 1
         },
         "chat_fw_raw": {
-          "median": 13846,
-          "min": 13846,
+          "median": 13638,
+          "min": 13638,
           "samples": 1
         },
         "chat_fw_gzip": {
-          "median": 5761,
-          "min": 5761,
+          "median": 5636,
+          "min": 5636,
           "samples": 1
         },
         "chat_fw_brotli": {
-          "median": 5241,
-          "min": 5241,
+          "median": 5133,
+          "min": 5133,
           "samples": 1
         },
         "weather_js_raw": {
-          "median": 29422,
-          "min": 29422,
+          "median": 29108,
+          "min": 29108,
           "samples": 1
         },
         "weather_js_gzip": {
-          "median": 10641,
-          "min": 10641,
+          "median": 10401,
+          "min": 10401,
           "samples": 1
         },
         "weather_js_brotli": {
-          "median": 9528,
-          "min": 9528,
+          "median": 9315,
+          "min": 9315,
           "samples": 1
         },
         "weather_app_raw": {
-          "median": 15168,
-          "min": 15168,
+          "median": 15063,
+          "min": 15063,
           "samples": 1
         },
         "weather_app_gzip": {
-          "median": 4735,
-          "min": 4735,
+          "median": 4627,
+          "min": 4627,
           "samples": 1
         },
         "weather_app_brotli": {
-          "median": 4166,
-          "min": 4166,
+          "median": 4069,
+          "min": 4069,
           "samples": 1
         },
         "weather_fw_raw": {
-          "median": 14254,
-          "min": 14254,
+          "median": 14045,
+          "min": 14045,
           "samples": 1
         },
         "weather_fw_gzip": {
-          "median": 5906,
-          "min": 5906,
+          "median": 5774,
+          "min": 5774,
           "samples": 1
         },
         "weather_fw_brotli": {
-          "median": 5362,
-          "min": 5362,
+          "median": 5246,
+          "min": 5246,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 27277,
+          "min": 27277,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 10262,
+          "min": 10262,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 9420,
+          "min": 9420,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-8y8cHKd9.js",
+            "file": "assets/framework-3MM1OuwR.js",
             "bucket": "fw",
-            "bytes": 19940,
+            "bytes": 19667,
             "set": "js"
           },
           {
-            "file": "assets/index-Bh9B4QdP.js",
+            "file": "assets/index-C1iWc0Iw.js",
             "bucket": "app",
-            "bytes": 5307,
+            "bytes": 5270,
             "set": "js"
           },
           {
-            "file": "assets/framework-6Th9yTRM.js",
+            "file": "assets/framework-Dc-Tdya-.js",
             "bucket": "fw",
-            "bytes": 14088,
+            "bytes": 13880,
             "set": "todo_"
           },
           {
-            "file": "assets/index-C1Fxpl_H.js",
+            "file": "assets/index-1ASnzBDs.js",
             "bucket": "app",
-            "bytes": 2156,
+            "bytes": 2137,
             "set": "todo_"
           },
           {
-            "file": "assets/framework-B3ECTeye.js",
+            "file": "assets/framework-DxGZXF0f.js",
             "bucket": "fw",
-            "bytes": 13846,
+            "bytes": 13638,
             "set": "chat_"
           },
           {
-            "file": "assets/index-CxC_IVIn.js",
+            "file": "assets/index-BjH7ENM3.js",
             "bucket": "app",
-            "bytes": 3898,
+            "bytes": 3847,
             "set": "chat_"
           },
           {
-            "file": "assets/framework-NT-rgqvq.js",
+            "file": "assets/framework-bSDrBDck.js",
             "bucket": "fw",
-            "bytes": 14254,
+            "bytes": 14045,
             "set": "weather_"
           },
           {
-            "file": "assets/index-DfXn37gY.js",
+            "file": "assets/index-C4GsAFa2.js",
             "bucket": "app",
-            "bytes": 15168,
+            "bytes": 15063,
             "set": "weather_"
           }
-        ]
+        ],
+        "voidRoots": {},
+        "ceiling": ["preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"]
       }
     },
     {
       "name": "ripple",
       "ops": {
         "js_raw": {
-          "median": 34913,
-          "min": 34913,
+          "median": 40046,
+          "min": 40046,
           "samples": 1
         },
         "js_gzip": {
-          "median": 13347,
-          "min": 13347,
+          "median": 14697,
+          "min": 14697,
           "samples": 1
         },
         "js_brotli": {
-          "median": 11938,
-          "min": 11938,
+          "median": 13141,
+          "min": 13141,
           "samples": 1
         },
         "app_raw": {
-          "median": 7209,
-          "min": 7209,
+          "median": 8202,
+          "min": 8202,
           "samples": 1
         },
         "app_gzip": {
-          "median": 2313,
-          "min": 2313,
+          "median": 2438,
+          "min": 2438,
           "samples": 1
         },
         "app_brotli": {
-          "median": 1995,
-          "min": 1995,
+          "median": 2063,
+          "min": 2063,
           "samples": 1
         },
         "fw_raw": {
-          "median": 27704,
-          "min": 27704,
+          "median": 31844,
+          "min": 31844,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 11034,
-          "min": 11034,
+          "median": 12259,
+          "min": 12259,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 9943,
-          "min": 9943,
+          "median": 11078,
+          "min": 11078,
           "samples": 1
         },
         "todo_js_raw": {
-          "median": 33902,
-          "min": 33902,
+          "median": 41027,
+          "min": 41027,
           "samples": 1
         },
         "todo_js_gzip": {
-          "median": 13646,
-          "min": 13646,
+          "median": 15723,
+          "min": 15723,
           "samples": 1
         },
         "todo_js_brotli": {
-          "median": 12202,
-          "min": 12202,
+          "median": 14089,
+          "min": 14089,
           "samples": 1
         },
         "todo_app_raw": {
-          "median": 3715,
-          "min": 3715,
+          "median": 5220,
+          "min": 5220,
           "samples": 1
         },
         "todo_app_gzip": {
-          "median": 1645,
-          "min": 1645,
+          "median": 2046,
+          "min": 2046,
           "samples": 1
         },
         "todo_app_brotli": {
-          "median": 1429,
-          "min": 1429,
+          "median": 1710,
+          "min": 1710,
           "samples": 1
         },
         "todo_fw_raw": {
-          "median": 30187,
-          "min": 30187,
+          "median": 35807,
+          "min": 35807,
           "samples": 1
         },
         "todo_fw_gzip": {
-          "median": 12001,
-          "min": 12001,
+          "median": 13677,
+          "min": 13677,
           "samples": 1
         },
         "todo_fw_brotli": {
-          "median": 10773,
-          "min": 10773,
+          "median": 12379,
+          "min": 12379,
           "samples": 1
         },
         "chat_js_raw": {
-          "median": 33444,
-          "min": 33444,
+          "median": 39341,
+          "min": 39341,
           "samples": 1
         },
         "chat_js_gzip": {
-          "median": 13691,
-          "min": 13691,
+          "median": 15436,
+          "min": 15436,
           "samples": 1
         },
         "chat_js_brotli": {
-          "median": 12357,
-          "min": 12357,
+          "median": 13880,
+          "min": 13880,
           "samples": 1
         },
         "chat_app_raw": {
-          "median": 4896,
-          "min": 4896,
+          "median": 5495,
+          "min": 5495,
           "samples": 1
         },
         "chat_app_gzip": {
-          "median": 2335,
-          "min": 2335,
+          "median": 2493,
+          "min": 2493,
           "samples": 1
         },
         "chat_app_brotli": {
-          "median": 2107,
-          "min": 2107,
+          "median": 2208,
+          "min": 2208,
           "samples": 1
         },
         "chat_fw_raw": {
-          "median": 28548,
-          "min": 28548,
+          "median": 33846,
+          "min": 33846,
           "samples": 1
         },
         "chat_fw_gzip": {
-          "median": 11356,
-          "min": 11356,
+          "median": 12943,
+          "min": 12943,
           "samples": 1
         },
         "chat_fw_brotli": {
-          "median": 10250,
-          "min": 10250,
+          "median": 11672,
+          "min": 11672,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 76553,
+          "min": 76553,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 26919,
+          "min": 26919,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 23953,
+          "min": 23953,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-DLNWmnLG.js",
+            "file": "assets/framework-j6wkBPbm.js",
             "bucket": "fw",
-            "bytes": 27704,
+            "bytes": 31844,
             "set": "js"
           },
           {
-            "file": "assets/index-z7Bfd1mr.js",
+            "file": "assets/index-BW4DS0gl.js",
             "bucket": "app",
-            "bytes": 7209,
+            "bytes": 8202,
             "set": "js"
           },
           {
-            "file": "assets/framework-0vfGG25f.js",
+            "file": "assets/framework-MCUvFw9g.js",
             "bucket": "fw",
-            "bytes": 30187,
+            "bytes": 35807,
             "set": "todo_"
           },
           {
-            "file": "assets/index-DyQ-TLZ4.js",
+            "file": "assets/index-C4YwPuxT.js",
             "bucket": "app",
-            "bytes": 3715,
+            "bytes": 5220,
             "set": "todo_"
           },
           {
-            "file": "assets/framework-Cra_ldrd.js",
+            "file": "assets/framework--CzKB1Sq.js",
             "bucket": "fw",
-            "bytes": 28548,
+            "bytes": 33846,
             "set": "chat_"
           },
           {
-            "file": "assets/index-DAPskfkD.js",
+            "file": "assets/index-Dj6CnKZb.js",
             "bucket": "app",
-            "bytes": 4896,
+            "bytes": 5495,
             "set": "chat_"
           }
-        ]
+        ],
+        "voidRoots": {},
+        "ceiling": ["ripple", "ripple/internal/client"]
       }
     },
     {
       "name": "solid",
       "ops": {
         "js_raw": {
-          "median": 36865,
-          "min": 36865,
+          "median": 42459,
+          "min": 42459,
           "samples": 1
         },
         "js_gzip": {
-          "median": 13958,
-          "min": 13958,
+          "median": 15933,
+          "min": 15933,
           "samples": 1
         },
         "js_brotli": {
-          "median": 12610,
-          "min": 12610,
+          "median": 14461,
+          "min": 14461,
           "samples": 1
         },
         "app_raw": {
-          "median": 6375,
-          "min": 6375,
+          "median": 6335,
+          "min": 6335,
           "samples": 1
         },
         "app_gzip": {
-          "median": 1990,
-          "min": 1990,
+          "median": 1945,
+          "min": 1945,
           "samples": 1
         },
         "app_brotli": {
-          "median": 1762,
-          "min": 1762,
+          "median": 1728,
+          "min": 1728,
           "samples": 1
         },
         "fw_raw": {
-          "median": 30490,
-          "min": 30490,
+          "median": 36124,
+          "min": 36124,
           "samples": 1
         },
         "fw_gzip": {
-          "median": 11968,
-          "min": 11968,
+          "median": 13988,
+          "min": 13988,
           "samples": 1
         },
         "fw_brotli": {
-          "median": 10848,
-          "min": 10848,
+          "median": 12733,
+          "min": 12733,
           "samples": 1
         },
         "todo_js_raw": {
-          "median": 33835,
-          "min": 33835,
+          "median": 39467,
+          "min": 39467,
           "samples": 1
         },
         "todo_js_gzip": {
-          "median": 13416,
-          "min": 13416,
+          "median": 15396,
+          "min": 15396,
           "samples": 1
         },
         "todo_js_brotli": {
-          "median": 12106,
-          "min": 12106,
+          "median": 13941,
+          "min": 13941,
           "samples": 1
         },
         "todo_app_raw": {
-          "median": 2969,
-          "min": 2969,
+          "median": 2973,
+          "min": 2973,
           "samples": 1
         },
         "todo_app_gzip": {
-          "median": 1292,
-          "min": 1292,
+          "median": 1246,
+          "min": 1246,
           "samples": 1
         },
         "todo_app_brotli": {
-          "median": 1115,
-          "min": 1115,
+          "median": 1078,
+          "min": 1078,
           "samples": 1
         },
         "todo_fw_raw": {
-          "median": 30866,
-          "min": 30866,
+          "median": 36494,
+          "min": 36494,
           "samples": 1
         },
         "todo_fw_gzip": {
-          "median": 12124,
-          "min": 12124,
+          "median": 14150,
+          "min": 14150,
           "samples": 1
         },
         "todo_fw_brotli": {
-          "median": 10991,
-          "min": 10991,
-          "samples": 1
-        },
-        "chat_js_raw": {
-          "median": 35344,
-          "min": 35344,
-          "samples": 1
-        },
-        "chat_js_gzip": {
-          "median": 14262,
-          "min": 14262,
-          "samples": 1
-        },
-        "chat_js_brotli": {
           "median": 12863,
           "min": 12863,
           "samples": 1
         },
+        "chat_js_raw": {
+          "median": 39810,
+          "min": 39810,
+          "samples": 1
+        },
+        "chat_js_gzip": {
+          "median": 15875,
+          "min": 15875,
+          "samples": 1
+        },
+        "chat_js_brotli": {
+          "median": 14395,
+          "min": 14395,
+          "samples": 1
+        },
         "chat_app_raw": {
-          "median": 4375,
-          "min": 4375,
+          "median": 4299,
+          "min": 4299,
           "samples": 1
         },
         "chat_app_gzip": {
-          "median": 2103,
-          "min": 2103,
+          "median": 2066,
+          "min": 2066,
+          "samples": 1
+        },
+        "chat_app_brotli": {
+          "median": 1837,
+          "min": 1837,
+          "samples": 1
+        },
+        "chat_fw_raw": {
+          "median": 35511,
+          "min": 35511,
+          "samples": 1
+        },
+        "chat_fw_gzip": {
+          "median": 13809,
+          "min": 13809,
+          "samples": 1
+        },
+        "chat_fw_brotli": {
+          "median": 12558,
+          "min": 12558,
+          "samples": 1
+        },
+        "weather_js_raw": {
+          "median": 52474,
+          "min": 52474,
+          "samples": 1
+        },
+        "weather_js_gzip": {
+          "median": 19220,
+          "min": 19220,
+          "samples": 1
+        },
+        "weather_js_brotli": {
+          "median": 17287,
+          "min": 17287,
+          "samples": 1
+        },
+        "weather_app_raw": {
+          "median": 16734,
+          "min": 16734,
+          "samples": 1
+        },
+        "weather_app_gzip": {
+          "median": 5325,
+          "min": 5325,
+          "samples": 1
+        },
+        "weather_app_brotli": {
+          "median": 4634,
+          "min": 4634,
+          "samples": 1
+        },
+        "weather_fw_raw": {
+          "median": 35740,
+          "min": 35740,
+          "samples": 1
+        },
+        "weather_fw_gzip": {
+          "median": 13895,
+          "min": 13895,
+          "samples": 1
+        },
+        "weather_fw_brotli": {
+          "median": 12653,
+          "min": 12653,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 147274,
+          "min": 147274,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 51367,
+          "min": 51367,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 45809,
+          "min": 45809,
+          "samples": 1
+        }
+      },
+      "meta": {
+        "files": [
+          {
+            "file": "assets/framework-CwLaK5XH.js",
+            "bucket": "fw",
+            "bytes": 36124,
+            "set": "js"
+          },
+          {
+            "file": "assets/index-BZB59Nkw.js",
+            "bucket": "app",
+            "bytes": 6335,
+            "set": "js"
+          },
+          {
+            "file": "assets/framework-y5QkLbuf.js",
+            "bucket": "fw",
+            "bytes": 36494,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/index-B4__JytH.js",
+            "bucket": "app",
+            "bytes": 2973,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/framework-BzgGUopU.js",
+            "bucket": "fw",
+            "bytes": 35511,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/index-oe9qpmAf.js",
+            "bucket": "app",
+            "bytes": 4299,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/framework-CEUuAxxe.js",
+            "bucket": "fw",
+            "bytes": 35740,
+            "set": "weather_"
+          },
+          {
+            "file": "assets/index-UVTKHkfD.js",
+            "bucket": "app",
+            "bytes": 16734,
+            "set": "weather_"
+          }
+        ],
+        "voidRoots": {},
+        "ceiling": ["@solidjs/web", "solid-js"]
+      }
+    },
+    {
+      "name": "svelte",
+      "ops": {
+        "js_raw": {
+          "median": 38925,
+          "min": 38925,
+          "samples": 1
+        },
+        "js_gzip": {
+          "median": 15463,
+          "min": 15463,
+          "samples": 1
+        },
+        "js_brotli": {
+          "median": 13991,
+          "min": 13991,
+          "samples": 1
+        },
+        "app_raw": {
+          "median": 5035,
+          "min": 5035,
+          "samples": 1
+        },
+        "app_gzip": {
+          "median": 2248,
+          "min": 2248,
+          "samples": 1
+        },
+        "app_brotli": {
+          "median": 1943,
+          "min": 1943,
+          "samples": 1
+        },
+        "fw_raw": {
+          "median": 33890,
+          "min": 33890,
+          "samples": 1
+        },
+        "fw_gzip": {
+          "median": 13215,
+          "min": 13215,
+          "samples": 1
+        },
+        "fw_brotli": {
+          "median": 12048,
+          "min": 12048,
+          "samples": 1
+        },
+        "todo_js_raw": {
+          "median": 40088,
+          "min": 40088,
+          "samples": 1
+        },
+        "todo_js_gzip": {
+          "median": 15620,
+          "min": 15620,
+          "samples": 1
+        },
+        "todo_js_brotli": {
+          "median": 14166,
+          "min": 14166,
+          "samples": 1
+        },
+        "todo_app_raw": {
+          "median": 3236,
+          "min": 3236,
+          "samples": 1
+        },
+        "todo_app_gzip": {
+          "median": 1442,
+          "min": 1442,
+          "samples": 1
+        },
+        "todo_app_brotli": {
+          "median": 1225,
+          "min": 1225,
+          "samples": 1
+        },
+        "todo_fw_raw": {
+          "median": 36852,
+          "min": 36852,
+          "samples": 1
+        },
+        "todo_fw_gzip": {
+          "median": 14178,
+          "min": 14178,
+          "samples": 1
+        },
+        "todo_fw_brotli": {
+          "median": 12941,
+          "min": 12941,
+          "samples": 1
+        },
+        "chat_js_raw": {
+          "median": 41034,
+          "min": 41034,
+          "samples": 1
+        },
+        "chat_js_gzip": {
+          "median": 16277,
+          "min": 16277,
+          "samples": 1
+        },
+        "chat_js_brotli": {
+          "median": 14768,
+          "min": 14768,
+          "samples": 1
+        },
+        "chat_app_raw": {
+          "median": 4584,
+          "min": 4584,
+          "samples": 1
+        },
+        "chat_app_gzip": {
+          "median": 2244,
+          "min": 2244,
+          "samples": 1
+        },
+        "chat_app_brotli": {
+          "median": 1978,
+          "min": 1978,
+          "samples": 1
+        },
+        "chat_fw_raw": {
+          "median": 36450,
+          "min": 36450,
+          "samples": 1
+        },
+        "chat_fw_gzip": {
+          "median": 14033,
+          "min": 14033,
+          "samples": 1
+        },
+        "chat_fw_brotli": {
+          "median": 12790,
+          "min": 12790,
+          "samples": 1
+        },
+        "weather_js_raw": {
+          "median": 57455,
+          "min": 57455,
+          "samples": 1
+        },
+        "weather_js_gzip": {
+          "median": 21280,
+          "min": 21280,
+          "samples": 1
+        },
+        "weather_js_brotli": {
+          "median": 19011,
+          "min": 19011,
+          "samples": 1
+        },
+        "weather_app_raw": {
+          "median": 17002,
+          "min": 17002,
+          "samples": 1
+        },
+        "weather_app_gzip": {
+          "median": 5764,
+          "min": 5764,
+          "samples": 1
+        },
+        "weather_app_brotli": {
+          "median": 4909,
+          "min": 4909,
+          "samples": 1
+        },
+        "weather_fw_raw": {
+          "median": 40453,
+          "min": 40453,
+          "samples": 1
+        },
+        "weather_fw_gzip": {
+          "median": 15516,
+          "min": 15516,
+          "samples": 1
+        },
+        "weather_fw_brotli": {
+          "median": 14102,
+          "min": 14102,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 89183,
+          "min": 89183,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 32715,
+          "min": 32715,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 29539,
+          "min": 29539,
+          "samples": 1
+        }
+      },
+      "meta": {
+        "files": [
+          {
+            "file": "assets/framework-CtsMWOm-.js",
+            "bucket": "fw",
+            "bytes": 33890,
+            "set": "js"
+          },
+          {
+            "file": "assets/index-cn4fSZJT.js",
+            "bucket": "app",
+            "bytes": 5035,
+            "set": "js"
+          },
+          {
+            "file": "assets/framework-DZFnPw7a.js",
+            "bucket": "fw",
+            "bytes": 36852,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/index-DVCj7CGx.js",
+            "bucket": "app",
+            "bytes": 3236,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/framework-D8K4DP_b.js",
+            "bucket": "fw",
+            "bytes": 36450,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/index-DRB_-Rcq.js",
+            "bucket": "app",
+            "bytes": 4584,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/framework-B1yDl4Qp.js",
+            "bucket": "fw",
+            "bytes": 40453,
+            "set": "weather_"
+          },
+          {
+            "file": "assets/index-CCWtuo5F.js",
+            "bucket": "app",
+            "bytes": 17002,
+            "set": "weather_"
+          }
+        ],
+        "voidRoots": {},
+        "ceiling": [
+          "svelte",
+          "svelte/internal/client",
+          "svelte/internal/disclose-version",
+          "svelte/internal/flags/legacy"
+        ]
+      }
+    },
+    {
+      "name": "inferno",
+      "ops": {
+        "js_raw": {
+          "median": 27506,
+          "min": 27506,
+          "samples": 1
+        },
+        "js_gzip": {
+          "median": 10336,
+          "min": 10336,
+          "samples": 1
+        },
+        "js_brotli": {
+          "median": 9402,
+          "min": 9402,
+          "samples": 1
+        },
+        "app_raw": {
+          "median": 5249,
+          "min": 5249,
+          "samples": 1
+        },
+        "app_gzip": {
+          "median": 2021,
+          "min": 2021,
+          "samples": 1
+        },
+        "app_brotli": {
+          "median": 1802,
+          "min": 1802,
+          "samples": 1
+        },
+        "fw_raw": {
+          "median": 22257,
+          "min": 22257,
+          "samples": 1
+        },
+        "fw_gzip": {
+          "median": 8315,
+          "min": 8315,
+          "samples": 1
+        },
+        "fw_brotli": {
+          "median": 7600,
+          "min": 7600,
+          "samples": 1
+        },
+        "todo_js_raw": {
+          "median": 24985,
+          "min": 24985,
+          "samples": 1
+        },
+        "todo_js_gzip": {
+          "median": 9389,
+          "min": 9389,
+          "samples": 1
+        },
+        "todo_js_brotli": {
+          "median": 8513,
+          "min": 8513,
+          "samples": 1
+        },
+        "todo_app_raw": {
+          "median": 2720,
+          "min": 2720,
+          "samples": 1
+        },
+        "todo_app_gzip": {
+          "median": 1070,
+          "min": 1070,
+          "samples": 1
+        },
+        "todo_app_brotli": {
+          "median": 931,
+          "min": 931,
+          "samples": 1
+        },
+        "todo_fw_raw": {
+          "median": 22265,
+          "min": 22265,
+          "samples": 1
+        },
+        "todo_fw_gzip": {
+          "median": 8319,
+          "min": 8319,
+          "samples": 1
+        },
+        "todo_fw_brotli": {
+          "median": 7582,
+          "min": 7582,
+          "samples": 1
+        },
+        "chat_js_raw": {
+          "median": 26360,
+          "min": 26360,
+          "samples": 1
+        },
+        "chat_js_gzip": {
+          "median": 10221,
+          "min": 10221,
+          "samples": 1
+        },
+        "chat_js_brotli": {
+          "median": 9296,
+          "min": 9296,
+          "samples": 1
+        },
+        "chat_app_raw": {
+          "median": 4095,
+          "min": 4095,
+          "samples": 1
+        },
+        "chat_app_gzip": {
+          "median": 1902,
+          "min": 1902,
+          "samples": 1
+        },
+        "chat_app_brotli": {
+          "median": 1703,
+          "min": 1703,
+          "samples": 1
+        },
+        "chat_fw_raw": {
+          "median": 22265,
+          "min": 22265,
+          "samples": 1
+        },
+        "chat_fw_gzip": {
+          "median": 8319,
+          "min": 8319,
+          "samples": 1
+        },
+        "chat_fw_brotli": {
+          "median": 7593,
+          "min": 7593,
+          "samples": 1
+        },
+        "weather_js_raw": {
+          "median": 35851,
+          "min": 35851,
+          "samples": 1
+        },
+        "weather_js_gzip": {
+          "median": 12718,
+          "min": 12718,
+          "samples": 1
+        },
+        "weather_js_brotli": {
+          "median": 11437,
+          "min": 11437,
+          "samples": 1
+        },
+        "weather_app_raw": {
+          "median": 13579,
+          "min": 13579,
+          "samples": 1
+        },
+        "weather_app_gzip": {
+          "median": 4396,
+          "min": 4396,
+          "samples": 1
+        },
+        "weather_app_brotli": {
+          "median": 3842,
+          "min": 3842,
+          "samples": 1
+        },
+        "weather_fw_raw": {
+          "median": 22272,
+          "min": 22272,
+          "samples": 1
+        },
+        "weather_fw_gzip": {
+          "median": 8322,
+          "min": 8322,
+          "samples": 1
+        },
+        "weather_fw_brotli": {
+          "median": 7595,
+          "min": 7595,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 22974,
+          "min": 22974,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 8555,
+          "min": 8555,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 7815,
+          "min": 7815,
+          "samples": 1
+        }
+      },
+      "meta": {
+        "files": [
+          {
+            "file": "assets/framework-DK51HOV1.js",
+            "bucket": "fw",
+            "bytes": 22257,
+            "set": "js"
+          },
+          {
+            "file": "assets/index-CbYgsK5J.js",
+            "bucket": "app",
+            "bytes": 5249,
+            "set": "js"
+          },
+          {
+            "file": "assets/framework-AgK7I6qe.js",
+            "bucket": "fw",
+            "bytes": 22265,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/index-kjro1VG8.js",
+            "bucket": "app",
+            "bytes": 2720,
+            "set": "todo_"
+          },
+          {
+            "file": "assets/framework-JzxHwuAN.js",
+            "bucket": "fw",
+            "bytes": 22265,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/index-BecqsNPE.js",
+            "bucket": "app",
+            "bytes": 4095,
+            "set": "chat_"
+          },
+          {
+            "file": "assets/framework-DiLEsy_G.js",
+            "bucket": "fw",
+            "bytes": 22272,
+            "set": "weather_"
+          },
+          {
+            "file": "assets/index-Bveml9F9.js",
+            "bucket": "app",
+            "bytes": 13579,
+            "set": "weather_"
+          }
+        ],
+        "voidRoots": {},
+        "ceiling": ["inferno"]
+      }
+    },
+    {
+      "name": "vue-vapor",
+      "ops": {
+        "todo_js_raw": {
+          "median": 58093,
+          "min": 58093,
+          "samples": 1
+        },
+        "todo_js_gzip": {
+          "median": 21902,
+          "min": 21902,
+          "samples": 1
+        },
+        "todo_js_brotli": {
+          "median": 20017,
+          "min": 20017,
+          "samples": 1
+        },
+        "todo_app_raw": {
+          "median": 2873,
+          "min": 2873,
+          "samples": 1
+        },
+        "todo_app_gzip": {
+          "median": 1247,
+          "min": 1247,
+          "samples": 1
+        },
+        "todo_app_brotli": {
+          "median": 1098,
+          "min": 1098,
+          "samples": 1
+        },
+        "todo_fw_raw": {
+          "median": 55220,
+          "min": 55220,
+          "samples": 1
+        },
+        "todo_fw_gzip": {
+          "median": 20655,
+          "min": 20655,
+          "samples": 1
+        },
+        "todo_fw_brotli": {
+          "median": 18919,
+          "min": 18919,
+          "samples": 1
+        },
+        "chat_js_raw": {
+          "median": 61634,
+          "min": 61634,
+          "samples": 1
+        },
+        "chat_js_gzip": {
+          "median": 23462,
+          "min": 23462,
+          "samples": 1
+        },
+        "chat_js_brotli": {
+          "median": 21382,
+          "min": 21382,
+          "samples": 1
+        },
+        "chat_app_raw": {
+          "median": 4384,
+          "min": 4384,
+          "samples": 1
+        },
+        "chat_app_gzip": {
+          "median": 2092,
+          "min": 2092,
           "samples": 1
         },
         "chat_app_brotli": {
@@ -1089,778 +2393,148 @@
           "samples": 1
         },
         "chat_fw_raw": {
-          "median": 30969,
-          "min": 30969,
+          "median": 57250,
+          "min": 57250,
           "samples": 1
         },
         "chat_fw_gzip": {
-          "median": 12159,
-          "min": 12159,
+          "median": 21370,
+          "min": 21370,
           "samples": 1
         },
         "chat_fw_brotli": {
-          "median": 10994,
-          "min": 10994,
+          "median": 19513,
+          "min": 19513,
           "samples": 1
         },
-        "weather_js_raw": {
-          "median": 47932,
-          "min": 47932,
+        "full_fw_raw": {
+          "median": 250099,
+          "min": 250099,
           "samples": 1
         },
-        "weather_js_gzip": {
-          "median": 17599,
-          "min": 17599,
+        "full_fw_gzip": {
+          "median": 91109,
+          "min": 91109,
           "samples": 1
         },
-        "weather_js_brotli": {
-          "median": 15757,
-          "min": 15757,
-          "samples": 1
-        },
-        "weather_app_raw": {
-          "median": 16759,
-          "min": 16759,
-          "samples": 1
-        },
-        "weather_app_gzip": {
-          "median": 5347,
-          "min": 5347,
-          "samples": 1
-        },
-        "weather_app_brotli": {
-          "median": 4654,
-          "min": 4654,
-          "samples": 1
-        },
-        "weather_fw_raw": {
-          "median": 31173,
-          "min": 31173,
-          "samples": 1
-        },
-        "weather_fw_gzip": {
-          "median": 12252,
-          "min": 12252,
-          "samples": 1
-        },
-        "weather_fw_brotli": {
-          "median": 11103,
-          "min": 11103,
+        "full_fw_brotli": {
+          "median": 79468,
+          "min": 79468,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework--vlozR0U.js",
+            "file": "assets/framework-B_KH44S6.js",
             "bucket": "fw",
-            "bytes": 30490,
-            "set": "js"
-          },
-          {
-            "file": "assets/index-Cef8Xvmw.js",
-            "bucket": "app",
-            "bytes": 6375,
-            "set": "js"
-          },
-          {
-            "file": "assets/framework-Od7Tej2x.js",
-            "bucket": "fw",
-            "bytes": 30866,
+            "bytes": 55220,
             "set": "todo_"
           },
           {
-            "file": "assets/index-BA6RATVq.js",
+            "file": "assets/index-BTp77LPU.js",
             "bucket": "app",
-            "bytes": 2969,
+            "bytes": 2873,
             "set": "todo_"
           },
           {
-            "file": "assets/framework-Dqk12CHH.js",
+            "file": "assets/framework-F1Vo63yT.js",
             "bucket": "fw",
-            "bytes": 30969,
+            "bytes": 57250,
             "set": "chat_"
           },
           {
-            "file": "assets/index-DodWvGHV.js",
+            "file": "assets/index-Ch5pDi2y.js",
             "bucket": "app",
-            "bytes": 4375,
-            "set": "chat_"
-          },
-          {
-            "file": "assets/framework-B8M5-EB2.js",
-            "bucket": "fw",
-            "bytes": 31173,
-            "set": "weather_"
-          },
-          {
-            "file": "assets/index-BpglEJPH.js",
-            "bucket": "app",
-            "bytes": 16759,
-            "set": "weather_"
-          }
-        ]
-      }
-    },
-    {
-      "name": "svelte",
-      "ops": {
-        "js_raw": {
-          "median": 46458,
-          "min": 46458,
-          "samples": 1
-        },
-        "js_gzip": {
-          "median": 18325,
-          "min": 18325,
-          "samples": 1
-        },
-        "js_brotli": {
-          "median": 16611,
-          "min": 16611,
-          "samples": 1
-        },
-        "app_raw": {
-          "median": 5149,
-          "min": 5149,
-          "samples": 1
-        },
-        "app_gzip": {
-          "median": 2300,
-          "min": 2300,
-          "samples": 1
-        },
-        "app_brotli": {
-          "median": 1987,
-          "min": 1987,
-          "samples": 1
-        },
-        "fw_raw": {
-          "median": 41309,
-          "min": 41309,
-          "samples": 1
-        },
-        "fw_gzip": {
-          "median": 16025,
-          "min": 16025,
-          "samples": 1
-        },
-        "fw_brotli": {
-          "median": 14624,
-          "min": 14624,
-          "samples": 1
-        },
-        "todo_js_raw": {
-          "median": 47580,
-          "min": 47580,
-          "samples": 1
-        },
-        "todo_js_gzip": {
-          "median": 18530,
-          "min": 18530,
-          "samples": 1
-        },
-        "todo_js_brotli": {
-          "median": 16790,
-          "min": 16790,
-          "samples": 1
-        },
-        "todo_app_raw": {
-          "median": 3330,
-          "min": 3330,
-          "samples": 1
-        },
-        "todo_app_gzip": {
-          "median": 1511,
-          "min": 1511,
-          "samples": 1
-        },
-        "todo_app_brotli": {
-          "median": 1289,
-          "min": 1289,
-          "samples": 1
-        },
-        "todo_fw_raw": {
-          "median": 44250,
-          "min": 44250,
-          "samples": 1
-        },
-        "todo_fw_gzip": {
-          "median": 17019,
-          "min": 17019,
-          "samples": 1
-        },
-        "todo_fw_brotli": {
-          "median": 15501,
-          "min": 15501,
-          "samples": 1
-        },
-        "chat_js_raw": {
-          "median": 48610,
-          "min": 48610,
-          "samples": 1
-        },
-        "chat_js_gzip": {
-          "median": 19164,
-          "min": 19164,
-          "samples": 1
-        },
-        "chat_js_brotli": {
-          "median": 17386,
-          "min": 17386,
-          "samples": 1
-        },
-        "chat_app_raw": {
-          "median": 4717,
-          "min": 4717,
-          "samples": 1
-        },
-        "chat_app_gzip": {
-          "median": 2279,
-          "min": 2279,
-          "samples": 1
-        },
-        "chat_app_brotli": {
-          "median": 2039,
-          "min": 2039,
-          "samples": 1
-        },
-        "chat_fw_raw": {
-          "median": 43893,
-          "min": 43893,
-          "samples": 1
-        },
-        "chat_fw_gzip": {
-          "median": 16885,
-          "min": 16885,
-          "samples": 1
-        },
-        "chat_fw_brotli": {
-          "median": 15347,
-          "min": 15347,
-          "samples": 1
-        },
-        "weather_js_raw": {
-          "median": 65329,
-          "min": 65329,
-          "samples": 1
-        },
-        "weather_js_gzip": {
-          "median": 24317,
-          "min": 24317,
-          "samples": 1
-        },
-        "weather_js_brotli": {
-          "median": 21822,
-          "min": 21822,
-          "samples": 1
-        },
-        "weather_app_raw": {
-          "median": 17436,
-          "min": 17436,
-          "samples": 1
-        },
-        "weather_app_gzip": {
-          "median": 5962,
-          "min": 5962,
-          "samples": 1
-        },
-        "weather_app_brotli": {
-          "median": 5103,
-          "min": 5103,
-          "samples": 1
-        },
-        "weather_fw_raw": {
-          "median": 47893,
-          "min": 47893,
-          "samples": 1
-        },
-        "weather_fw_gzip": {
-          "median": 18355,
-          "min": 18355,
-          "samples": 1
-        },
-        "weather_fw_brotli": {
-          "median": 16719,
-          "min": 16719,
-          "samples": 1
-        }
-      },
-      "meta": {
-        "files": [
-          {
-            "file": "assets/framework-BtOCJlfe.js",
-            "bucket": "fw",
-            "bytes": 41309,
-            "set": "js"
-          },
-          {
-            "file": "assets/index-BoFvV9oI.js",
-            "bucket": "app",
-            "bytes": 5149,
-            "set": "js"
-          },
-          {
-            "file": "assets/framework-qEMhQt1V.js",
-            "bucket": "fw",
-            "bytes": 44250,
-            "set": "todo_"
-          },
-          {
-            "file": "assets/index-DN5JBB7l.js",
-            "bucket": "app",
-            "bytes": 3330,
-            "set": "todo_"
-          },
-          {
-            "file": "assets/framework-BYOVyHSr.js",
-            "bucket": "fw",
-            "bytes": 43893,
-            "set": "chat_"
-          },
-          {
-            "file": "assets/index-Dr7Pz4DB.js",
-            "bucket": "app",
-            "bytes": 4717,
-            "set": "chat_"
-          },
-          {
-            "file": "assets/framework-D3CcP3Js.js",
-            "bucket": "fw",
-            "bytes": 47893,
-            "set": "weather_"
-          },
-          {
-            "file": "assets/index-DVx2EFwC.js",
-            "bucket": "app",
-            "bytes": 17436,
-            "set": "weather_"
-          }
-        ]
-      }
-    },
-    {
-      "name": "vue-vapor",
-      "ops": {
-        "todo_js_raw": {
-          "median": 63831,
-          "min": 63831,
-          "samples": 1
-        },
-        "todo_js_gzip": {
-          "median": 24408,
-          "min": 24408,
-          "samples": 1
-        },
-        "todo_js_brotli": {
-          "median": 22089,
-          "min": 22089,
-          "samples": 1
-        },
-        "todo_app_raw": {
-          "median": 3088,
-          "min": 3088,
-          "samples": 1
-        },
-        "todo_app_gzip": {
-          "median": 1355,
-          "min": 1355,
-          "samples": 1
-        },
-        "todo_app_brotli": {
-          "median": 1197,
-          "min": 1197,
-          "samples": 1
-        },
-        "todo_fw_raw": {
-          "median": 60743,
-          "min": 60743,
-          "samples": 1
-        },
-        "todo_fw_gzip": {
-          "median": 23053,
-          "min": 23053,
-          "samples": 1
-        },
-        "todo_fw_brotli": {
-          "median": 20892,
-          "min": 20892,
-          "samples": 1
-        },
-        "chat_js_raw": {
-          "median": 67320,
-          "min": 67320,
-          "samples": 1
-        },
-        "chat_js_gzip": {
-          "median": 25988,
-          "min": 25988,
-          "samples": 1
-        },
-        "chat_js_brotli": {
-          "median": 23565,
-          "min": 23565,
-          "samples": 1
-        },
-        "chat_app_raw": {
-          "median": 4573,
-          "min": 4573,
-          "samples": 1
-        },
-        "chat_app_gzip": {
-          "median": 2156,
-          "min": 2156,
-          "samples": 1
-        },
-        "chat_app_brotli": {
-          "median": 1946,
-          "min": 1946,
-          "samples": 1
-        },
-        "chat_fw_raw": {
-          "median": 62747,
-          "min": 62747,
-          "samples": 1
-        },
-        "chat_fw_gzip": {
-          "median": 23832,
-          "min": 23832,
-          "samples": 1
-        },
-        "chat_fw_brotli": {
-          "median": 21619,
-          "min": 21619,
-          "samples": 1
-        }
-      },
-      "meta": {
-        "files": [
-          {
-            "file": "assets/framework-CZXQ5NyK.js",
-            "bucket": "fw",
-            "bytes": 60743,
-            "set": "todo_"
-          },
-          {
-            "file": "assets/index-Cdhex-1s.js",
-            "bucket": "app",
-            "bytes": 3088,
-            "set": "todo_"
-          },
-          {
-            "file": "assets/framework-CaWGQj-x.js",
-            "bucket": "fw",
-            "bytes": 62747,
-            "set": "chat_"
-          },
-          {
-            "file": "assets/index-rmNU1nPk.js",
-            "bucket": "app",
-            "bytes": 4573,
+            "bytes": 4384,
             "set": "chat_"
           }
-        ]
+        ],
+        "voidRoots": {},
+        "ceiling": ["@vue/runtime-dom", "@vue/runtime-vapor"]
       }
     },
     {
       "name": "vue",
       "ops": {
         "weather_js_raw": {
-          "median": 83910,
-          "min": 83910,
+          "median": 82973,
+          "min": 82973,
           "samples": 1
         },
         "weather_js_gzip": {
-          "median": 32107,
-          "min": 32107,
+          "median": 31172,
+          "min": 31172,
           "samples": 1
         },
         "weather_js_brotli": {
-          "median": 28810,
-          "min": 28810,
+          "median": 28104,
+          "min": 28104,
           "samples": 1
         },
         "weather_app_raw": {
-          "median": 15964,
-          "min": 15964,
+          "median": 15701,
+          "min": 15701,
           "samples": 1
         },
         "weather_app_gzip": {
-          "median": 5356,
-          "min": 5356,
+          "median": 5229,
+          "min": 5229,
           "samples": 1
         },
         "weather_app_brotli": {
-          "median": 4638,
-          "min": 4638,
+          "median": 4544,
+          "min": 4544,
           "samples": 1
         },
         "weather_fw_raw": {
-          "median": 67946,
-          "min": 67946,
+          "median": 67272,
+          "min": 67272,
           "samples": 1
         },
         "weather_fw_gzip": {
-          "median": 26751,
-          "min": 26751,
+          "median": 25943,
+          "min": 25943,
           "samples": 1
         },
         "weather_fw_brotli": {
-          "median": 24172,
-          "min": 24172,
+          "median": 23560,
+          "min": 23560,
+          "samples": 1
+        },
+        "full_fw_raw": {
+          "median": 250110,
+          "min": 250110,
+          "samples": 1
+        },
+        "full_fw_gzip": {
+          "median": 91043,
+          "min": 91043,
+          "samples": 1
+        },
+        "full_fw_brotli": {
+          "median": 79397,
+          "min": 79397,
           "samples": 1
         }
       },
       "meta": {
         "files": [
           {
-            "file": "assets/framework-DpPQO0F9.js",
+            "file": "assets/framework-BaGdjnen.js",
             "bucket": "fw",
-            "bytes": 67946,
+            "bytes": 67272,
             "set": "weather_"
           },
           {
-            "file": "assets/index-B3H8K-vV.js",
+            "file": "assets/index-DRnzwC4J.js",
             "bucket": "app",
-            "bytes": 15964,
+            "bytes": 15701,
             "set": "weather_"
           }
-        ]
-      }
-    },
-    {
-      "name": "octane-tsrx-budget",
-      "ops": {
-        "app_raw": {
-          "median": 7072,
-          "min": 7072,
-          "samples": 1
-        },
-        "app_gzip": {
-          "median": 2432,
-          "min": 2432,
-          "samples": 1
-        },
-        "app_brotli": {
-          "median": 2144,
-          "min": 2144,
-          "samples": 1
-        },
-        "fw_raw": {
-          "median": 52640,
-          "min": 52640,
-          "samples": 1
-        },
-        "fw_gzip": {
-          "median": 18272,
-          "min": 18272,
-          "samples": 1
-        },
-        "fw_brotli": {
-          "median": 16416,
-          "min": 16416,
-          "samples": 1
-        },
-        "js_raw": {
-          "median": 59648,
-          "min": 59648,
-          "samples": 1
-        },
-        "js_gzip": {
-          "median": 20672,
-          "min": 20672,
-          "samples": 1
-        },
-        "js_brotli": {
-          "median": 18496,
-          "min": 18496,
-          "samples": 1
-        },
-        "todo_app_raw": {
-          "median": 4352,
-          "min": 4352,
-          "samples": 1
-        },
-        "todo_app_gzip": {
-          "median": 2112,
-          "min": 2112,
-          "samples": 1
-        },
-        "todo_app_brotli": {
-          "median": 1824,
-          "min": 1824,
-          "samples": 1
-        },
-        "todo_fw_raw": {
-          "median": 57536,
-          "min": 57536,
-          "samples": 1
-        },
-        "todo_fw_gzip": {
-          "median": 19680,
-          "min": 19680,
-          "samples": 1
-        },
-        "todo_fw_brotli": {
-          "median": 17664,
-          "min": 17664,
-          "samples": 1
-        },
-        "todo_js_raw": {
-          "median": 62208,
-          "min": 62208,
-          "samples": 1
-        },
-        "todo_js_gzip": {
-          "median": 21888,
-          "min": 21888,
-          "samples": 1
-        },
-        "todo_js_brotli": {
-          "median": 19552,
-          "min": 19552,
-          "samples": 1
-        },
-        "chat_app_raw": {
-          "median": 5888,
-          "min": 5888,
-          "samples": 1
-        },
-        "chat_app_gzip": {
-          "median": 2752,
-          "min": 2752,
-          "samples": 1
-        },
-        "chat_app_brotli": {
-          "median": 2432,
-          "min": 2432,
-          "samples": 1
-        },
-        "chat_fw_raw": {
-          "median": 56416,
-          "min": 56416,
-          "samples": 1
-        },
-        "chat_fw_gzip": {
-          "median": 19296,
-          "min": 19296,
-          "samples": 1
-        },
-        "chat_fw_brotli": {
-          "median": 17344,
-          "min": 17344,
-          "samples": 1
-        },
-        "chat_js_raw": {
-          "median": 62272,
-          "min": 62272,
-          "samples": 1
-        },
-        "chat_js_gzip": {
-          "median": 22016,
-          "min": 22016,
-          "samples": 1
-        },
-        "chat_js_brotli": {
-          "median": 19744,
-          "min": 19744,
-          "samples": 1
-        },
-        "weather_app_raw": {
-          "median": 22624,
-          "min": 22624,
-          "samples": 1
-        },
-        "weather_app_gzip": {
-          "median": 7904,
-          "min": 7904,
-          "samples": 1
-        },
-        "weather_app_brotli": {
-          "median": 6752,
-          "min": 6752,
-          "samples": 1
-        },
-        "weather_fw_raw": {
-          "median": 71200,
-          "min": 71200,
-          "samples": 1
-        },
-        "weather_fw_gzip": {
-          "median": 23936,
-          "min": 23936,
-          "samples": 1
-        },
-        "weather_fw_brotli": {
-          "median": 21472,
-          "min": 21472,
-          "samples": 1
-        },
-        "weather_js_raw": {
-          "median": 93728,
-          "min": 93728,
-          "samples": 1
-        },
-        "weather_js_gzip": {
-          "median": 31776,
-          "min": 31776,
-          "samples": 1
-        },
-        "weather_js_brotli": {
-          "median": 28160,
-          "min": 28160,
-          "samples": 1
-        }
-      }
-    },
-    {
-      "name": "octane-jsx-budget",
-      "ops": {
-        "app_raw": {
-          "median": 8672,
-          "min": 8672,
-          "samples": 1
-        },
-        "app_gzip": {
-          "median": 2976,
-          "min": 2976,
-          "samples": 1
-        },
-        "app_brotli": {
-          "median": 2624,
-          "min": 2624,
-          "samples": 1
-        },
-        "fw_raw": {
-          "median": 101536,
-          "min": 101536,
-          "samples": 1
-        },
-        "fw_gzip": {
-          "median": 33344,
-          "min": 33344,
-          "samples": 1
-        },
-        "fw_brotli": {
-          "median": 29504,
-          "min": 29504,
-          "samples": 1
-        },
-        "js_raw": {
-          "median": 110112,
-          "min": 110112,
-          "samples": 1
-        },
-        "js_gzip": {
-          "median": 36224,
-          "min": 36224,
-          "samples": 1
-        },
-        "js_brotli": {
-          "median": 32000,
-          "min": 32000,
-          "samples": 1
-        }
+        ],
+        "voidRoots": {},
+        "ceiling": ["vue"]
       }
     }
   ],

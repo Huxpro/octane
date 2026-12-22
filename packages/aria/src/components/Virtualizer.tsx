@@ -13,20 +13,26 @@
  */
 
 import {
-	CollectionBranchProps,
-	CollectionRenderer,
+	type CollectionBranchProps,
+	type CollectionRenderer,
 	CollectionRendererContext,
-	CollectionRootProps,
+	type CollectionRootProps,
 	renderAfterDropIndicators,
 } from './Collection';
-import { DropTargetDelegate, ItemDropTarget, Node } from '@react-types/shared';
+import type { DropTargetDelegate, ItemDropTarget, Node } from '@react-types/shared';
 import {
 	Layout,
 	ReusableView,
 	useVirtualizerState,
-	VirtualizerState,
+	type VirtualizerState,
 } from '../upstream-exports/react-stately/useVirtualizerState';
-import React, { createContext, JSX, ReactNode, useContext, useMemo } from '../compat/react';
+import React, {
+	createContext,
+	type JSX,
+	type ReactNode,
+	useContext,
+	useMemo,
+} from '../compat/react';
 import { useScrollView } from '../upstream-exports/react-aria/private/virtualizer/ScrollView';
 import { VirtualizerItem } from '../upstream-exports/react-aria/private/virtualizer/VirtualizerItem';
 
@@ -50,15 +56,17 @@ export interface VirtualizerProps<O> {
 	layout: LayoutClass<O> | ILayout<O>;
 	/** Options for the layout. */
 	layoutOptions?: O;
+	shouldObserveItemSize?: boolean;
 }
 
-interface LayoutContextValue {
+interface VirtualizerOptionsContextValue {
 	layout: ILayout<any>;
 	layoutOptions?: any;
+	shouldObserveItemSize?: boolean;
 }
 
 const VirtualizerContext = createContext<VirtualizerState<any, any> | null>(null);
-const LayoutContext = createContext<LayoutContextValue | null>(null);
+const VirtualizerOptionsContext = createContext<VirtualizerOptionsContextValue | null>(null);
 
 /**
  * A Virtualizer renders a scrollable collection of data using customizable layouts.
@@ -66,7 +74,7 @@ const LayoutContext = createContext<LayoutContextValue | null>(null);
  * them as the user scrolls.
  */
 export function Virtualizer<O>(props: VirtualizerProps<O>): JSX.Element {
-	let { children, layout: layoutProp, layoutOptions } = props;
+	let { children, layout: layoutProp, layoutOptions, shouldObserveItemSize } = props;
 	let layout = useMemo(
 		() => (typeof layoutProp === 'function' ? new layoutProp() : layoutProp),
 		[layoutProp],
@@ -85,9 +93,11 @@ export function Virtualizer<O>(props: VirtualizerProps<O>): JSX.Element {
 	);
 
 	return (
-		<CollectionRendererContext.Provider value={renderer}>
-			<LayoutContext.Provider value={{ layout, layoutOptions }}>{children}</LayoutContext.Provider>
-		</CollectionRendererContext.Provider>
+		<CollectionRendererContext value={renderer}>
+			<VirtualizerOptionsContext value={{ layout, layoutOptions, shouldObserveItemSize }}>
+				{children}
+			</VirtualizerOptionsContext>
+		</CollectionRendererContext>
 	);
 }
 
@@ -97,13 +107,13 @@ function CollectionRoot({
 	scrollRef,
 	renderDropIndicator,
 }: CollectionRootProps) {
-	let { layout, layoutOptions } = useContext(LayoutContext)!;
+	let { layout, layoutOptions, shouldObserveItemSize } = useContext(VirtualizerOptionsContext)!;
 	let layoutOptions2 = layout.useLayoutOptions?.();
 	let state = useVirtualizerState({
 		allowsWindowScrolling: true,
 		layout,
 		collection,
-		renderView: (type, item) => {
+		renderView: (_type, item) => {
 			return item?.render?.(item);
 		},
 		onVisibleRectChange(rect) {
@@ -114,12 +124,13 @@ function CollectionRoot({
 			}
 		},
 		persistedKeys,
-		layoutOptions: useMemo(() => {
-			if (layoutOptions && layoutOptions2) {
-				return { ...layoutOptions, ...layoutOptions2 };
-			}
-			return layoutOptions || layoutOptions2;
-		}, [layoutOptions, layoutOptions2]),
+		layoutOptions: useMemo(
+			() =>
+				layoutOptions && layoutOptions2
+					? { ...layoutOptions, ...layoutOptions2 }
+					: layoutOptions || layoutOptions2,
+			[layoutOptions, layoutOptions2],
+		),
 	});
 
 	let { contentProps } = useScrollView(
@@ -136,9 +147,9 @@ function CollectionRoot({
 
 	return (
 		<div {...contentProps}>
-			<VirtualizerContext.Provider value={state}>
-				{renderChildren(null, state.visibleViews, renderDropIndicator)}
-			</VirtualizerContext.Provider>
+			<VirtualizerContext value={state}>
+				{renderChildren(null, state.visibleViews, renderDropIndicator, shouldObserveItemSize)}
+			</VirtualizerContext>
 		</div>
 	);
 }
@@ -146,21 +157,31 @@ function CollectionRoot({
 function CollectionBranch({ parent, renderDropIndicator }: CollectionBranchProps) {
 	let virtualizer = useContext(VirtualizerContext);
 	let parentView = virtualizer!.virtualizer.getVisibleView(parent.key)!;
-	return renderChildren(parentView, Array.from(parentView.children), renderDropIndicator);
+	let { shouldObserveItemSize } = useContext(VirtualizerOptionsContext)!;
+	return renderChildren(
+		parentView,
+		Array.from(parentView.children),
+		renderDropIndicator,
+		shouldObserveItemSize,
+	);
 }
 
 function renderChildren(
 	parent: View | null,
 	children: View[],
 	renderDropIndicator?: (target: ItemDropTarget) => ReactNode,
+	shouldObserveItemSize?: boolean,
 ) {
-	return children.map((view) => renderWrapper(parent, view, renderDropIndicator));
+	return children.map((view) =>
+		renderWrapper(parent, view, renderDropIndicator, shouldObserveItemSize),
+	);
 }
 
 function renderWrapper(
 	parent: View | null,
 	reusableView: View,
 	renderDropIndicator?: (target: ItemDropTarget) => ReactNode,
+	shouldObserveItemSize?: boolean,
 ): ReactNode {
 	let rendered = (
 		<VirtualizerItem
@@ -168,6 +189,7 @@ function renderWrapper(
 			layoutInfo={reusableView.layoutInfo!}
 			virtualizer={reusableView.virtualizer}
 			parent={parent?.layoutInfo}
+			shouldObserveItemSize={shouldObserveItemSize}
 		>
 			{reusableView.rendered}
 		</VirtualizerItem>

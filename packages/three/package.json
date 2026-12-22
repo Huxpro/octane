@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/three",
-  "version": "0.1.40",
+  "version": "0.1.88",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -12,7 +12,22 @@
       "manual": [
         "src"
       ]
-    }
+    },
+    "strong": [
+      "src/core/attach.ts",
+      "src/core/catalogue.ts",
+      "src/core/constructors.ts",
+      "src/core/driver.ts",
+      "src/core/events.ts",
+      "src/core/hooks.ts",
+      "src/core/loop.ts",
+      "src/core/props.ts",
+      "src/core/root.ts",
+      "src/core/store.ts",
+      "src/web/Canvas.tsrx",
+      "src/web/events.ts",
+      "src/web/measure.ts"
+    ]
   },
   "description": "React Three Fiber-compatible web bindings for Octane's universal renderer.",
   "author": {
@@ -55,7 +70,7 @@
   },
   "peerDependencies": {
     "@types/three": ">=0.156.0",
-    "octane": "workspace:*",
+    "octane": "workspace:^",
     "three": ">=0.156.0"
   },
   "peerDependenciesMeta": {

@@ -1,7 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Give compiler-lowered Lynx Block components independent semantic hook scopes

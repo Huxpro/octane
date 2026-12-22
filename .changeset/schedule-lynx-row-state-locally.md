@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Schedule state and reducer updates from keyed Lynx Block rows against their

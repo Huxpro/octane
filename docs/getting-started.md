@@ -17,6 +17,12 @@ cd my-app
 npm run dev
 ```
 
+The Node compiler requires `@tsrx/oxc@0.24.0` as an optional peer. Install it
+in projects that compile Octane components, including projects using Vite,
+Rspack, or Rsbuild. The Octane CLI normally installs it when creating a project;
+follow any manual install instructions it prints. Runtime-only consumers do not
+need it.
+
 `pnpm create octane my-app`, `yarn create octane my-app`, and
 `npx create-octane my-app` all reach the same place. It asks what you are
 building, or you can answer up front:
@@ -24,13 +30,16 @@ building, or you can answer up front:
 ```bash
 npm create octane my-app -- --template spa        # client-only app
 npm create octane my-app -- --template fullstack  # routing, SSR, and a server route
+npm create octane my-app -- --template data       # fullstack, plus octane/data
 ```
 
 npm needs that `--` to forward the flag; pnpm and yarn forward it already, so
 drop it there. `spa` is a client-only app: the compiler plugin, an `index.html`,
 and an entry that mounts one component. `fullstack` adds `octane.config.ts`, a
 second page, streaming SSR, hydration, a `GET /api/health` server route, and a
-production build. Both open on a page that links back into the documentation.
+production build. `data` is `fullstack` with `octane/data`: a reading list
+loaded and saved through a data worker the build makes from one data client
+module. All three open on a page that links back into the documentation.
 
 `--no-install` skips the install and prints the dependency list instead. The
 scaffolder is `octane create`; see the
@@ -40,7 +49,7 @@ The rest of this page is for adding Octane to a project you already have.
 Install the runtime and a build-tool integration:
 
 ```bash
-pnpm add octane @octanejs/vite-plugin
+pnpm add octane @octanejs/vite-plugin @tsrx/oxc@0.24.0
 ```
 
 The CLI can wire that up instead, including the TypeScript settings `.tsrx`
@@ -139,6 +148,40 @@ and devtools runtime. For an intentional profiling build, compile with
 Vite, Rspack, and Rsbuild integrations configure this reserved define
 automatically; do not override it when using those integrations.
 
+A custom pipeline must also resolve `octane` and its subpaths to one installed
+copy. A workspace or linked package can get its own copy, even of the same
+version: pnpm installs a package once per set of peer dependencies, so a library
+that develops against another `typescript` version gets a second `octane`. Hooks
+from the copy that is not rendering then fail, and in development the error says
+a hook was called outside a component render. The Vite, Rspack, and Rsbuild
+integrations already resolve one copy. With esbuild, resolve every `octane`
+import from the application's directory, here the build script's own:
+
+```js
+import { build } from 'esbuild';
+
+const singleOctane = {
+	name: 'single-octane',
+	setup(builder) {
+		builder.onResolve({ filter: /^octane(\/|$)/ }, (args) =>
+			args.pluginData === 'single-octane'
+				? undefined
+				: builder.resolve(args.path, {
+						kind: args.kind,
+						resolveDir: import.meta.dirname,
+						pluginData: 'single-octane',
+					}),
+		);
+	},
+};
+
+await build({
+	entryPoints: ['./src/main.ts'],
+	bundle: true,
+	plugins: [singleOctane],
+});
+```
+
 ## Mount
 
 ```ts
@@ -150,7 +193,10 @@ const root = createRoot(document.getElementById('root')!);
 root.render(App, { title: 'Hello world!' });
 ```
 
-`root.render(<App />)` works too. The first `render()` mounts synchronously.
+Keep the call above in a plain `.ts` entry. If your entry uses JSX, name it
+`main.tsx` (or `main.tsrx`), update the HTML module script or bundler entry to
+match, and use `root.render(<App title="Hello world!" />)`. The first `render()`
+mounts synchronously.
 
 ## Server render and hydrate
 
@@ -162,8 +208,10 @@ buffered (`renderToString`) or streaming (`renderToPipeableStream` /
 
 Buffered renders hand back `{ html, css }`. Hoisted `<title>`, `<meta>`, and
 `<link>` fold into `html` (as in React 19), and `css` is the deduped scoped
-`<style>` tags, which the client's `injectStyle` matches during hydration so
-styles cross the boundary exactly once.
+`<style>` tags — one per style scope the render executed, so a component with
+nested or control-flow scopes contributes several — which the client's
+`injectStyle` matches by hash during hydration so styles cross the boundary
+exactly once.
 
 ```ts
 // entry-server.ts

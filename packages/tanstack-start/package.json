@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-start",
-  "version": "0.1.36",
+  "version": "0.2.41",
   "description": "TanStack Start for Octane, including file-route generation, server functions, SSR streaming, hydration, and Vite or Rsbuild integration.",
   "license": "MIT",
   "type": "module",
@@ -12,7 +12,11 @@
       "manual": [
         "src"
       ]
-    }
+    },
+    "strong": [
+      "src/compiled",
+      "src/runtime/client/hydrateStart.js"
+    ]
   },
   "author": {
     "name": "Dominic Gannaway",
@@ -107,10 +111,13 @@
       "import": "./src/server-entry.js",
       "default": "./src/server-entry.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./compiled/client": "./src/compiled/client.ts",
+    "./compiled/server": "./src/compiled/server.ts"
   },
   "sideEffects": [
-    "./src/default-entry/client.js"
+    "./src/default-entry/client.js",
+    "./src/compiled/default-client.js"
   ],
   "scripts": {
     "test": "cd ../.. && vitest run --project tanstack-start --project tanstack-start-rsbuild"
@@ -124,8 +131,8 @@
     "@octanejs/tanstack-router": "workspace:*",
     "@tanstack/router-core": "catalog:default",
     "@tanstack/router-utils": "1.162.2",
-    "@tanstack/start-client-core": "1.170.14",
-    "@tanstack/start-server-core": "1.169.17",
+    "@tanstack/start-client-core": "1.170.34",
+    "@tanstack/start-server-core": "1.169.39",
     "@tanstack/virtual-file-routes": "1.162.0",
     "chokidar": "^5.0.0",
     "exsolve": "^1.0.7",
@@ -147,7 +154,7 @@
   },
   "peerDependencies": {
     "@rsbuild/core": "^2.0.0",
-    "octane": "workspace:*",
+    "octane": "workspace:^0.42.0",
     "vite": ">=7.0.0"
   },
   "peerDependenciesMeta": {

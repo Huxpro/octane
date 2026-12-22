@@ -17,7 +17,7 @@ const LIGHTWEIGHT_PATHS = [
 	/^\.vscode\//,
 	/^\.github\//,
 	/^packages\/octane-mcp-server\/skills\/[^/]+\.md$/,
-	/^scripts\/(?:classify-ci-change(?:\.test)?|ci-workflow\.test|file-selection|format-files(?:\.test)?|typecheck-files(?:\.test)?)\.mjs$/,
+	/^scripts\/(?:classify-ci-change(?:\.test)?|ci-workflow\.test|file-selection|format-files(?:\.test)?|perf-review-scan(?:\.test)?|typecheck-files(?:\.test)?)\.mjs$/,
 	/^website\/public\/llms\.txt$/,
 	/^(?:AGENTS|CLAUDE|GEMINI)\.md$/,
 	/^(?:CODE_OF_CONDUCT|CONTRIBUTING|LICENSE|README|SECURITY)(?:\.md)?$/,
@@ -119,7 +119,12 @@ function argument(name) {
 }
 
 function readJsonAtRevision(revision, file) {
-	return JSON.parse(execFileSync('git', ['show', `${revision}:${file}`], { encoding: 'utf8' }));
+	return JSON.parse(
+		execFileSync('git', ['show', `${revision}:${file}`], {
+			encoding: 'utf8',
+			maxBuffer: 256 * 1024 * 1024,
+		}),
+	);
 }
 
 function classifyRevisions(base, head) {
@@ -142,7 +147,8 @@ function classifyRevisions(base, head) {
 				'-z',
 				`${base}..${head}`,
 			],
-			{ encoding: 'utf8' },
+			// An upstream sync touches thousands of paths; the 1 MiB default overflows.
+			{ encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
 		),
 	);
 	const packageChanged = files.includes('package.json');

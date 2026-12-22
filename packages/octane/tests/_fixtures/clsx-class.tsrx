@@ -30,22 +30,32 @@ export function SpreadClass(props) @{
 	<div {...props}>{'x'}</div>
 }
 
+export function SpreadClassInSvg(props) @{
+	<svg {...props}></svg>
+}
+
 // A later spread owns the final class value when it supplies either `class` or
 // `className`. The class value itself still uses octane's clsx-style composition.
 export function ExplicitThenSpreadClass(props) @{
-	<a href={props.href} class="story-title" {...props.attrs}>{'x'}</a>
+	<a href={props.href} class="story-title" {...props.attrs}>
+		{'x'}
+	</a>
 }
 
 // A later explicit class owns the final value when an earlier spread supplies class.
 // Hydration must not replay the spread's intermediate class onto the adopted node.
 export function SpreadThenExplicitClass(props) @{
-	<div {...props.attrs} class={props.cls}>{'x'}</div>
+	<div {...props.attrs} class={props.cls}>
+		{'x'}
+	</div>
 }
 
 // Class ownership follows authored order across any number of spreads. Non-class
 // attributes retain their authored serialization positions.
 export function MultipleClassSpreads(props) @{
-	<div class={props.base} {...props.first} data-own="own" {...props.second}>{'x'}</div>
+	<div class={props.base} {...props.first} data-own="own" {...props.second}>
+		{'x'}
+	</div>
 }
 
 // SVGElement.className is a read-only SVGAnimatedString, so the compiler routes this
@@ -57,32 +67,34 @@ export function SvgClass(props) @{
 // Toggling a class across renders (update path — a fresh array each render).
 export function Toggling() @{
 	const [on, setOn] = useState(false);
-	<button id="btn" onClick={() => setOn(!on)} class={['btn', on && 'on']}>{'x'}</button>
+	<button id="btn" onClick={() => setOn(!on)} class={['btn', on && 'on']}>
+		{'x'}
+	</button>
 }
 
 // Scoped component (has a <style> block) with an array class — exercises the pre-pass
 // that normalizes the value BEFORE the scope hash is appended, so the composed classes
 // and the hash both land in the final `class`.
 export function ScopedArray(props) @{
-	<div class={['a', props.on && 'b']}>
-		{'x'}
+	<>
 		<style>
 			.a {
 				color: rgb(1, 2, 3);
 			}
 		</style>
-	</div>
+		<div class={['a', props.on && 'b']}>{'x'}</div>
+	</>
 }
 
 // Scoped component with a nullish class — must render just the hash, never the literal
 // string "undefined" (the pre-normalization fixes the old `${undefined} <hash>` bug).
 export function ScopedNullish(props) @{
-	<div class={props.cls}>
-		{'x'}
+	<>
 		<style>
 			.z {
 				color: rgb(4, 5, 6);
 			}
 		</style>
-	</div>
+		<div class={props.cls}>{'x'}</div>
+	</>
 }

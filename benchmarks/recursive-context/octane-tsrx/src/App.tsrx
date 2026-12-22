@@ -40,12 +40,12 @@ function Mid(props) @{
 	_setLocal = setLocal;
 	_setVisible = setVisible;
 	@if (visible) {
-		<LocalCtx.Provider value={local}>
+		<LocalCtx value={local}>
 			<div class="mid">
 				<Node depth={props.depth - 1} path={props.path + 'L'} />
 				<Node depth={props.depth - 1} path={props.path + 'R'} />
 			</div>
-		</LocalCtx.Provider>
+		</LocalCtx>
 	}
 }
 
@@ -67,13 +67,13 @@ function Node(props) @{
 function Leaf(props) @{
 	const root = use(RootCtx);
 	const local = use(LocalCtx);
-	<span class="leaf">{props.path + '|' + root + ':' + local as string}</span>
+	<span class="leaf">{(props.path + '|' + root + ':' + local) as string}</span>
 }
 
 export default function App(props) @{
 	const [root, setRoot] = useState(0);
 	_setRoot = setRoot;
-	<RootCtx.Provider value={root}>
+	<RootCtx value={root}>
 		<Node depth={props.depth} path="" />
-	</RootCtx.Provider>
+	</RootCtx>
 }

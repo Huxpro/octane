@@ -28,7 +28,7 @@ import { RadioGroup as RadioGroupPrimitive } from '@octanejs/base-ui/radio-group
 import { Radio as RadioPrimitive } from '@octanejs/base-ui/radio';
 import { CircleIcon } from '@octanejs/lucide';
 
-import { cn } from '../../../lib/utils';
+import { cn } from 'cn';
 
 type Props = { className?: string } & Record<string, unknown>;
 
@@ -54,9 +54,7 @@ export function RadioGroupItem({ className, ...props }: ItemProps) @{
 			data-slot="radio-group-indicator"
 			className="flex size-full items-center justify-center"
 		>
-			<CircleIcon
-				className="absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 fill-primary"
-			/>
+			<CircleIcon className="absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 fill-primary" />
 		</RadioPrimitive.Indicator>
 	</RadioPrimitive.Root>
 }

@@ -1,7 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Match the DOM runtime's `useActionState` contract on Universal hosts and Lynx

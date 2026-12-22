@@ -1,8 +1,11 @@
+'use strong';
+
 import {
 	OctaneDevtoolsEventClient,
 	type NodeDetail,
 	type ProfileEventWire,
 	type ProfileSnapshot,
+	type ProfileTimingWire,
 	type TransitionSnapshot,
 	type WireTreeNode,
 } from './client';
@@ -25,6 +28,7 @@ function getHook(): RuntimeHook | undefined {
 interface ProfilerGlobal {
 	summary(): Array<Record<string, unknown>>;
 	getEvents(): Array<Record<string, unknown>>;
+	timings?(): Array<Record<string, unknown>>;
 }
 
 function getProfiler(): ProfilerGlobal | undefined {
@@ -37,12 +41,13 @@ function getProfiler(): ProfilerGlobal | undefined {
 // own re-renders from perpetually changing the profile snapshot — which, with
 // the dedupe below, lets the live view settle when the app is idle.
 const DEVTOOLS_OWN_COMPONENTS = new Set([
+	'OctaneDevtoolsPanel',
 	'OctanePanel',
 	'ComponentsTab',
 	'ProfilerTab',
 	'TransitionsTab',
 	'PerfModelTab',
-	'TreeRow',
+	'NativeReadRows',
 	'DevtoolsPortal',
 	'TanStackDevtools',
 ]);
@@ -87,7 +92,20 @@ function toSnapshot(profiler: ProfilerGlobal): ProfileSnapshot {
 				? (e.causes as Array<{ type?: unknown }>).map((c) => String(c.type ?? '')).filter(Boolean)
 				: [],
 		}));
-	return { summaries, recentEvents };
+	const timings = (typeof profiler.timings === 'function' ? profiler.timings() : [])
+		.filter((t) => !DEVTOOLS_OWN_COMPONENTS.has(String(t.component)))
+		.map((t) => ({
+			kind: String(t.kind) as ProfileTimingWire['kind'],
+			name: String(t.name),
+			component: typeof t.component === 'string' ? t.component : null,
+			source: String(t.source ?? ''),
+			calls: Number(t.calls) || 0,
+			totalTime: Number(t.totalTime) || 0,
+			maxTime: Number(t.maxTime) || 0,
+			slowCalls: Number(t.slowCalls) || 0,
+			longTasks: Number(t.longTasks) || 0,
+		}));
+	return { summaries, recentEvents, timings };
 }
 
 /**
@@ -114,6 +132,24 @@ export function startBridge(
 	let lastTree = '';
 	let lastProfile = '';
 	let lastTransition = '';
+	let selectedId: number | null = null;
+	let lastInspect = '';
+
+	const emitInspect = (force = false) => {
+		if (selectedId === null) return;
+		const detail = hook.inspect(selectedId);
+		if (detail === null) {
+			client.emit('inspect-clear', { id: selectedId });
+			selectedId = null;
+			lastInspect = '';
+			return;
+		}
+		const serialized = JSON.stringify(detail);
+		if (force || serialized !== lastInspect) {
+			lastInspect = serialized;
+			client.emit('inspect', detail);
+		}
+	};
 
 	const emitNow = () => {
 		if (trailing !== null) {
@@ -144,6 +180,9 @@ export function startBridge(
 				client.emit('transition', transition);
 			}
 		}
+		// Detail remains lazy: refresh only the selected Scope, even when its
+		// native revisions change without changing the component tree shape.
+		emitInspect();
 	};
 
 	const schedule = () => {
@@ -156,8 +195,8 @@ export function startBridge(
 	const offFlush = hook.subscribe(schedule);
 
 	const offRequest = client.on('inspect-request', (e) => {
-		const detail = hook.inspect(e.payload.id);
-		if (detail) client.emit('inspect', detail);
+		selectedId = e.payload.id;
+		emitInspect(true);
 	});
 
 	// The panel asks for a fresh snapshot when it mounts; force a full re-emit
@@ -167,6 +206,7 @@ export function startBridge(
 		lastTree = '';
 		lastProfile = '';
 		lastTransition = '';
+		lastInspect = '';
 		emitNow();
 	});
 

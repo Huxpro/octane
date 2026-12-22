@@ -23,7 +23,8 @@ function replaceWithMismatchedMarkup(container: HTMLElement): void {
 	const wrong = document.createElement('aside');
 	wrong.id = 'wrong-server-tree';
 	wrong.textContent = 'wrong';
-	container.replaceChildren(wrong);
+	// The server's protocol version stays: only the tree it rendered differs.
+	container.replaceChildren(document.createComment('3'), wrong);
 }
 
 function appendTrailingServerNode(container: HTMLElement): void {
@@ -161,17 +162,31 @@ matrix.itRenders('diagnoses a mismatched renderable root through lazy', {
 	},
 });
 
-// Per ReactDOMHydrationDiff-test.js:944, "server renders an extra element in the end".
-matrix.itRenders('removes a trailing server sibling after adopting a matching host root', {
-	component: 'AttributeValues',
-	modes: ['hydrate-mismatch'],
-	mismatch: { mutateServerDom: appendTrailingServerNode },
-	captureBeforeHydrate: (container) => container.querySelector('#attribute-values'),
-	assertCommon({ root, before }) {
-		expect(root.querySelector('#attribute-values')).toBe(before);
-		expect(root.querySelector('#extra-server-root')).toBeNull();
+/** Captures the adopted root's first element and the third-party root sibling. */
+function captureRootAndExtra(selector: string) {
+	return (container: HTMLElement) => ({
+		first: container.querySelector(selector),
+		extra: container.querySelector('#extra-server-root'),
+	});
+}
+
+// Per ReactDOMHydrationDiff-test.js:944, "server renders an extra element in the end",
+// with the extra node directly in the root container: React 19 skips unmatched
+// siblings there and leaves them in place, as third-party nodes
+// (react-dom-client.development.js:22343), and reports nothing.
+matrix.itRenders(
+	'leaves a trailing server sibling in the root container after adopting a matching host root',
+	{
+		component: 'AttributeValues',
+		modes: ['hydrate-mismatch'],
+		mismatch: { mutateServerDom: appendTrailingServerNode, diagnostics: 'none' },
+		captureBeforeHydrate: captureRootAndExtra('#attribute-values'),
+		assertCommon({ root, before }) {
+			expect(root.querySelector('#attribute-values')).toBe(before!.first);
+			expect(root.querySelector('#extra-server-root')).toBe(before!.extra);
+		},
 	},
-});
+);
 
 // Per ReactDOMHydrationDiff-test.js:944, "server renders an extra element in the end".
 matrix.itRenders('preserves a rebuilt host root while removing all stale server siblings', {
@@ -185,34 +200,46 @@ matrix.itRenders('preserves a rebuilt host root while removing all stale server 
 	},
 });
 
-// Per ReactDOMHydrationDiff-test.js:1476, "server renders an extra Fragment node".
-matrix.itRenders('removes a trailing server sibling after adopting a matching fragment', {
-	component: 'NestedFragment',
-	modes: ['hydrate-mismatch'],
-	mismatch: { mutateServerDom: appendTrailingServerNode },
-	captureBeforeHydrate: (container) => container.querySelector('#fragment-first'),
-	assertCommon({ root, before }) {
-		expect(root.querySelector('#fragment-first')).toBe(before);
-		expect(root.querySelector('#extra-server-root')).toBeNull();
+// Per ReactDOMHydrationDiff-test.js:1476, "server renders an extra Fragment node",
+// with the extra node directly in the root container, which React 19 leaves
+// in place (react-dom-client.development.js:22343).
+matrix.itRenders(
+	'leaves a trailing server sibling in the root container after adopting a matching fragment',
+	{
+		component: 'NestedFragment',
+		modes: ['hydrate-mismatch'],
+		mismatch: { mutateServerDom: appendTrailingServerNode, diagnostics: 'none' },
+		captureBeforeHydrate: captureRootAndExtra('#fragment-first'),
+		assertCommon({ root, before }) {
+			expect(root.querySelector('#fragment-first')).toBe(before!.first);
+			expect(root.querySelector('#extra-server-root')).toBe(before!.extra);
+		},
 	},
-});
+);
 
-// Per ReactDOMHydrationDiff-test.js:944, "server renders an extra element in the end".
-matrix.itRenders('preserves an updatable primitive root while removing a trailing server sibling', {
-	component: 'PrimitiveRoot',
-	props: () => ({ mode: 'text', text: 'primitive text' }),
-	modes: ['hydrate-mismatch'],
-	mismatch: { mutateServerDom: appendTrailingServerNode },
-	assertCommon({ root, octaneRoot }) {
-		expect(root.textContent).toBe('primitive text');
-		expect(root.querySelector('#extra-server-root')).toBeNull();
+// Per ReactDOMHydrationDiff-test.js:944, "server renders an extra element in the end",
+// with the extra node directly in the root container, which React 19 leaves
+// in place (react-dom-client.development.js:22343).
+matrix.itRenders(
+	'keeps an updatable primitive root beside a trailing server sibling in the root container',
+	{
+		component: 'PrimitiveRoot',
+		props: () => ({ mode: 'text', text: 'primitive text' }),
+		modes: ['hydrate-mismatch'],
+		mismatch: { mutateServerDom: appendTrailingServerNode, diagnostics: 'none' },
+		captureBeforeHydrate: (container) => container.querySelector('#extra-server-root'),
+		assertCommon({ root, before, octaneRoot }) {
+			expect(root.textContent).toBe('primitive textextra');
+			expect(root.querySelector('#extra-server-root')).toBe(before);
 
-		flushSync(() => octaneRoot!.render(client.PrimitiveRoot, { mode: 'empty' }));
-		expect(root.textContent).toBe('');
-		flushSync(() => octaneRoot!.render(client.PrimitiveRoot, { mode: 'element' }));
-		expect(root.querySelector('#primitive-root-element')?.textContent).toBe('element');
+			flushSync(() => octaneRoot!.render(client.PrimitiveRoot, { mode: 'empty' }));
+			expect(root.textContent).toBe('extra');
+			flushSync(() => octaneRoot!.render(client.PrimitiveRoot, { mode: 'element' }));
+			expect(root.querySelector('#primitive-root-element')?.textContent).toBe('element');
+			expect(root.querySelector('#extra-server-root')).toBe(before);
+		},
 	},
-});
+);
 
 // Per ReactDOMServerIntegrationBasic-test.js:75, "a bigint".
 matrix.itRenders('renders a bigint', {
@@ -438,9 +465,16 @@ matrix.itRenders('preserves memo, callback, and ref hook cells across render ret
 		expect(root.querySelector('#render-phase-memo-callback-ref')?.textContent).toBe(
 			'HELLO, WORLD./HELLO, WORLD.',
 		);
+		// Each render pass computes each value once: the server render, then the
+		// hydration. A mismatch adds the root's client render after the
+		// hydration attempt that found it.
 		const onePass = ['hello', 'hello, world.'];
 		expect(state.computations).toEqual(
-			mode === 'hydrate-match' || mode === 'hydrate-mismatch' ? [...onePass, ...onePass] : onePass,
+			mode === 'hydrate-match'
+				? [...onePass, ...onePass]
+				: mode === 'hydrate-mismatch'
+					? [...onePass, ...onePass, ...onePass]
+					: onePass,
 		);
 	},
 });
@@ -488,12 +522,11 @@ matrix.itRenders('unwinds deeply nested context providers to each enclosing valu
 });
 
 // Per ReactDOMServerIntegrationNewContext-test.js:297, "should treat Context as Context.Provider".
-matrix.itRenders('supports the React 19 context provider shorthand', {
+// OCTANE DIVERGENCE: Context itself is the only supported provider spelling.
+matrix.itRenders('provides values through the context itself', {
 	component: 'ContextProviderShorthand',
 	mismatch: structuralMismatch,
 	assertCommon({ root }) {
-		expect(client.contextProviderIdentity).toBe(true);
-		expect(server.contextProviderIdentity).toBe(true);
 		expect(root.querySelector('#context-provider-shorthand')?.textContent).toBe('dark');
 	},
 });
@@ -738,6 +771,110 @@ matrix.itRenders('uses flattened option text when value is omitted', {
 		expect(select.options[0].value).toBe('A B');
 	},
 });
+
+for (const testCase of [
+	{
+		name: 'uncontrolled default',
+		a: 'A',
+		b: 'B',
+		text: 'AB',
+		selectProps: { defaultValue: 'AB' },
+		optionValue: undefined,
+		selected: ['AB'],
+	},
+	{
+		name: 'controlled escaped text',
+		a: '<!--A-->&',
+		b: 'B<',
+		text: '<!--A-->&B<',
+		selectProps: { value: '<!--A-->&B<', readOnly: true },
+		optionValue: undefined,
+		selected: ['<!--A-->&B<'],
+	},
+	{
+		name: 'multiple default',
+		a: 'A',
+		b: 'B',
+		text: 'AB',
+		selectProps: { multiple: true, defaultValue: ['AB', 'other'] },
+		optionValue: undefined,
+		selected: ['AB', 'other'],
+	},
+	{
+		name: 'numeric children',
+		a: 0,
+		b: 7,
+		text: '07',
+		selectProps: { defaultValue: '07' },
+		optionValue: undefined,
+		selected: ['07'],
+	},
+	{
+		name: 'nested text children',
+		a: ['A', [null, false, '&']],
+		b: 'B',
+		text: 'A&B',
+		selectProps: { defaultValue: 'A&B' },
+		optionValue: undefined,
+		selected: ['A&B'],
+	},
+	{
+		name: 'explicit value overrides text',
+		a: 'A',
+		b: 'B',
+		text: 'AB',
+		selectProps: { defaultValue: 'AB' },
+		optionValue: 'chosen',
+		selected: ['fallback'],
+	},
+	{
+		name: 'explicit value matches',
+		a: 'A',
+		b: 'B',
+		text: 'AB',
+		selectProps: { value: 'chosen', readOnly: true },
+		optionValue: 'chosen',
+		selected: ['chosen'],
+	},
+]) {
+	const props = () => ({
+		a: testCase.a,
+		b: testCase.b,
+		optionValue: testCase.optionValue,
+		selectProps: { ...testCase.selectProps },
+	});
+	matrix.itRenders<
+		undefined,
+		ReturnType<typeof props>,
+		ReturnType<typeof props>,
+		[Element | null, Element | null]
+	>(`selects dynamic option text (${testCase.name})`, {
+		component: 'SelectDynamicOptionText',
+		props,
+		mismatch: structuralMismatch,
+		assertCommon({ root }) {
+			const select = expectSelectedOptions(
+				root,
+				'#matrix-select-dynamic-option',
+				testCase.selected,
+			);
+			expect(select.options[1].textContent).toBe(testCase.text);
+			expect(select.options[1].value).toBe(testCase.optionValue ?? testCase.text);
+		},
+		captureBeforeHydrate: (container) => [
+			container.querySelector('#matrix-select-dynamic-option'),
+			container.querySelector('#matrix-select-dynamic-option option:nth-child(2)'),
+		],
+		assertByMode: {
+			'hydrate-match'({ root, before }) {
+				expect(root.querySelector('#matrix-select-dynamic-option')).toBe(before![0]);
+				expect(root.querySelector('#matrix-select-dynamic-option option:nth-child(2)')).toBe(
+					before![1],
+				);
+			},
+		},
+	});
+}
 
 // Per ReactDOMServerIntegrationSelect-test.js:247/:261.
 matrix.itRenders('coerces a boolean select value to its matching option string', {

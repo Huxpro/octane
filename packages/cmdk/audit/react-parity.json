@@ -11,16 +11,9 @@
     "integrity": "sha256:1a9be8e8b0807338445b4225c295cfcd768bb0a414e3fa317e7407ca39133c53",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/cmdk/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/cmdk/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/cmdk/tests/differential"],
       "include": ["parity\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -128,12 +121,12 @@
         {
           "path": "packages/cmdk/tests/_fixtures/cmdk-diff.tsrx",
           "role": "support",
-          "sha256": "e68291ba7c2d701b390584384ff32942c1e4bafa3fbcefc71a7a6722f0b5b3a9"
+          "sha256": "9408de5c721fd971d6481257e606ac5e022513a76f923f8cdd6c982528bf7536"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         },
         {
           "path": "packages/cmdk/audit/test-classifications.json",
@@ -148,12 +141,12 @@
         {
           "path": "packages/cmdk/src/components/command.tsrx",
           "role": "support",
-          "sha256": "7e77000d7d8a854a6bcb594d60435f25c3c20bdf34966e4c89c2fe0896b31c2b"
+          "sha256": "ea0625d6a073389215390156402b4a49d387936626135ee15b75a13ebae88de0"
         },
         {
           "path": "packages/cmdk/src/components/item.tsrx",
           "role": "support",
-          "sha256": "5c6cfca163b6541982eb2b38406becf4a68f923ebcb551fed33990fd3005c9fa"
+          "sha256": "b99c79a60a1f5a1c79bc18f97a2e37feea21c20730cc00c2c7844ee49ebc6548"
         },
         {
           "path": "packages/cmdk/src/components/dialog.tsrx",
@@ -163,12 +156,12 @@
         {
           "path": "packages/cmdk/src/cmdk.tsrx",
           "role": "support",
-          "sha256": "f35554387d79b75d3cdfdcbb3d42155ef307d2661b6533ec7200588a449fe068"
+          "sha256": "1ba9b954071def1cff74d5e0e3d3f242e16a691e55fea9958ad74882384a2173"
         },
         {
           "path": "packages/cmdk/src/hooks.tsrx",
           "role": "support",
-          "sha256": "c57f03964c409294fc18d2e027544526016eb58198a30963f9fcfc1d897d4e75"
+          "sha256": "6aff4e68d57833971baa1f4b12d5dc4adf30939c0d891972384ec0b2d5240514"
         },
         {
           "path": "packages/cmdk/audit/upstream.lock.json",

@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import ts from 'typescript';
+import { is, NodeFlags, parseSourceFile, ScriptKind } from '../octane-tsc/native-syntax.mjs';
+import { createSingleFileChecker } from './native-typescript-lib.mjs';
+import { staticArrayInventory } from './static-array-inventory.mjs';
 
 export const INVENTORY_SCHEMA_VERSION = 1;
 
@@ -332,6 +334,8 @@ function staticValue(tokens, start, end, pairs) {
 		if (token.value === 'null') return null;
 		if (token.value === 'undefined') return undefined;
 	}
+	if (end - start === 2 && tokens[start].value === '-' && tokens[start + 1].type === 'number')
+		return -staticValue(tokens, start + 1, end, pairs);
 	if (tokens[start]?.value === '[' && pairs.get(start) === end - 1) {
 		return splitElements(tokens, start + 1, end - 1).map(([itemStart, itemEnd]) =>
 			staticValue(tokens, itemStart, itemEnd, pairs),
@@ -358,15 +362,23 @@ function formatEachValue(value, specifier) {
 	return String(value);
 }
 
+const hasUnknownValue = (value) =>
+	value === UNKNOWN_STATIC_VALUE || (Array.isArray(value) && value.some(hasUnknownValue));
+
+// Null when the title formats a value the scanner could not read.
 function substituteEachTitle(pattern, row, rowIndex) {
 	const values = Array.isArray(row) ? [...row] : [row];
 	let valueIndex = 0;
-	return pattern.replace(/%%|%([sdifjop#])/g, (match, specifier) => {
+	let known = true;
+	const title = pattern.replace(/%%|%([sdifjop#])/g, (match, specifier) => {
 		if (match === '%%') return '%';
 		if (specifier === '#') return String(rowIndex);
 		if (valueIndex >= values.length) return match;
-		return formatEachValue(values[valueIndex++], specifier);
+		const value = values[valueIndex++];
+		known &&= !hasUnknownValue(value);
+		return known ? formatEachValue(value, specifier) : match;
 	});
+	return known ? title : null;
 }
 
 function taggedTemplateRows(token) {
@@ -393,7 +405,7 @@ function pragmaGate(source, comments, callStart) {
 	return expressions.length ? { kind: 'pragma', expressions } : null;
 }
 
-function describeEachContexts(source, tokens, pairs) {
+function describeEachContexts(source, tokens, pairs, staticCounts) {
 	const contexts = [];
 	for (let index = 0; index + 4 < tokens.length; index++) {
 		if (
@@ -410,7 +422,10 @@ function describeEachContexts(source, tokens, pairs) {
 			tableEnd = pairs.get(cursor);
 			if (tableEnd === undefined) continue;
 			const tableArgs = splitArguments(tokens, cursor, tableEnd);
-			if (tableArgs.length === 1) rowCount = staticArrayRows(tokens, ...tableArgs[0], pairs);
+			if (tableArgs.length === 1)
+				rowCount =
+					staticCounts.get(tokens[index + 2].start) ??
+					staticArrayRows(tokens, ...tableArgs[0], pairs);
 			cursor = tableEnd + 1;
 		} else if (tokens[cursor]?.type === 'template') {
 			rowCount = taggedTemplateRows(tokens[cursor]);
@@ -443,33 +458,67 @@ function describeEachContexts(source, tokens, pairs) {
 	return contexts;
 }
 
-function loopContexts(source, tokens, pairs) {
+const CONTROL_STATEMENTS = new Set(['for', 'while', 'if']);
+
+// The last token of the statement at `index`: a block, a control statement and
+// its body, or a simple statement ending at `;`, the enclosing block's close, or
+// a line break between a complete expression and the next statement.
+function statementEnd(source, tokens, pairs, index) {
+	if (tokens[index]?.value === '{') return pairs.get(index) ?? tokens.length - 1;
+	const header = index + (tokens[index + 1]?.value === 'await' ? 2 : 1);
+	if (CONTROL_STATEMENTS.has(tokens[index]?.value) && pairs.get(header) > header) {
+		const end = statementEnd(source, tokens, pairs, pairs.get(header) + 1);
+		return tokens[index].value === 'if' && tokens[end + 1]?.value === 'else'
+			? statementEnd(source, tokens, pairs, end + 2)
+			: end;
+	}
+	for (let cursor = index; cursor < tokens.length; cursor++) {
+		const pair = pairs.get(cursor) ?? cursor;
+		if (pair < cursor) return cursor - 1;
+		cursor = pair;
+		const token = tokens[cursor];
+		const next = tokens[cursor + 1];
+		if (
+			token.value === ';' ||
+			(next?.type === 'identifier' &&
+				(token.type !== 'punctuator' || [')', ']', '}'].includes(token.value)) &&
+				source.slice(token.end, next.start).includes('\n'))
+		)
+			return cursor;
+	}
+	return tokens.length - 1;
+}
+
+function loopContexts(source, tokens, pairs, staticCounts) {
 	const contexts = [];
-	const addBody = (kind, labelStart, searchStart, searchEnd) => {
-		for (let index = searchStart; index < searchEnd; index++) {
-			if (tokens[index]?.value !== '{') continue;
-			const close = pairs.get(index);
-			if (close === undefined || close > searchEnd) continue;
-			contexts.push({
-				kind,
-				start: tokens[index].end,
-				end: tokens[close].start,
-				source: source
-					.slice(tokens[labelStart].start, tokens[index].end)
-					.replace(/\s+/g, ' ')
-					.trim(),
-			});
-			break;
-		}
+
+	// A loop body starts at `bodyStart`: a block, or a single brace-less statement.
+	const addBody = (kind, labelStart, bodyStart, rowCount) => {
+		if (bodyStart >= tokens.length) return;
+		const braced = tokens[bodyStart].value === '{';
+		const end = statementEnd(source, tokens, pairs, bodyStart);
+		contexts.push({
+			kind,
+			rowCount,
+			// Registrations are inside when they start after `start` and before `end`.
+			start: braced ? tokens[bodyStart].end : tokens[bodyStart - 1].start,
+			end: braced ? tokens[end].start : tokens[end].end,
+			source: source
+				.slice(tokens[labelStart].start, tokens[braced ? bodyStart : bodyStart - 1].end)
+				.replace(/\s+/g, ' ')
+				.trim(),
+		});
 	};
 	for (let index = 0; index < tokens.length; index++) {
+		const forHeader = index + (tokens[index + 1]?.value === 'await' ? 2 : 1);
 		if (
 			tokens[index].value === 'for' &&
 			tokens[index - 1]?.value !== '.' &&
-			tokens[index + 1]?.value === '('
+			tokens[forHeader]?.value === '('
 		) {
-			const headerEnd = pairs.get(index + 1);
-			if (headerEnd !== undefined) addBody('for', index, headerEnd + 1, tokens.length);
+			const headerEnd = pairs.get(forHeader);
+			if (headerEnd !== undefined)
+				addBody('for', index, headerEnd + 1, staticCounts.get(tokens[index].start) ?? null);
 		}
 		if (
 			tokens[index].value === 'forEach' &&
@@ -478,26 +527,45 @@ function loopContexts(source, tokens, pairs) {
 		) {
 			const invocationEnd = pairs.get(index + 1);
 			if (invocationEnd === undefined) continue;
-			const arrow = tokens.findIndex(
-				(token, tokenIndex) =>
-					tokenIndex > index + 1 && tokenIndex < invocationEnd && token.value === '=>',
-			);
-			addBody('forEach', index, arrow === -1 ? index + 2 : arrow + 1, invocationEnd);
+			// The callback's body follows its own `=>`, or is a `function`'s block.
+			let body = index + 2;
+			while (body < invocationEnd && !['=>', '{'].includes(tokens[body].value))
+				body = Math.max(body, pairs.get(body) ?? body) + 1;
+			if (body >= invocationEnd) continue;
+			const rowCount = staticCounts.get(tokens[index].start) ?? null;
+			addBody('forEach', index, tokens[body].value === '=>' ? body + 1 : body, rowCount);
 		}
 	}
 	return contexts;
 }
 
-function eachInvocation(tokens, pairs, startIndex) {
+function eachInvocation(tokens, pairs, startIndex, staticCounts) {
 	let cursor = startIndex + 1;
 	const modifiers = [];
 	let each = null;
+	let eachOffset;
 	let conditional = null;
 	while (tokens[cursor]?.value === '.' && tokens[cursor + 1]?.type === 'identifier') {
 		const modifier = tokens[cursor + 1].value;
+		if (
+			[
+				'describe',
+				'beforeEach',
+				'afterEach',
+				'beforeAll',
+				'afterAll',
+				'step',
+				'use',
+				'extend',
+				'info',
+				'setTimeout',
+			].includes(modifier)
+		)
+			return { invocationOpen: null, modifiers, each: null, conditional: null };
 		cursor += 2;
 		if (modifier === 'each') {
 			each = true;
+			eachOffset = tokens[cursor - 1].start;
 		} else {
 			modifiers.push(modifier);
 			if (CURRIED_CONDITIONAL_MODIFIERS.has(modifier)) {
@@ -517,6 +585,16 @@ function eachInvocation(tokens, pairs, startIndex) {
 			}
 		}
 	}
+	// Type arguments describe the matrix, not runtime arguments or registrars.
+	if (tokens[cursor]?.value === '<') {
+		let depth = 0;
+		do {
+			if (tokens[cursor]?.value === '<') depth++;
+			else if (tokens[cursor]?.value === '>') depth--;
+			cursor++;
+		} while (depth > 0 && cursor < tokens.length);
+		if (depth !== 0) return { invocationOpen: null, modifiers, each: null, conditional: null };
+	}
 	if (!each)
 		return {
 			invocationOpen: tokens[cursor]?.value === '(' ? cursor : null,
@@ -532,7 +610,7 @@ function eachInvocation(tokens, pairs, startIndex) {
 		if (tableClose === undefined) return { invocationOpen: null, modifiers, each: null };
 		const tableArgs = splitArguments(tokens, cursor, tableClose);
 		if (tableArgs.length === 1) {
-			rowCount = staticArrayRows(tokens, ...tableArgs[0], pairs);
+			rowCount = staticCounts.get(eachOffset) ?? staticArrayRows(tokens, ...tableArgs[0], pairs);
 			rows = staticArrayValues(tokens, ...tableArgs[0], pairs);
 		}
 		cursor = tableClose + 1;
@@ -549,35 +627,35 @@ function eachInvocation(tokens, pairs, startIndex) {
 }
 
 function nodeSubtestRegistrarOffsets(source, file) {
-	const scriptKind = /\.[jt]sx$/i.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-	const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind);
+	const scriptKind = /\.[jt]sx$/i.test(file) ? ScriptKind.TSX : ScriptKind.TS;
+	const sourceFile = parseSourceFile(file, source, scriptKind);
 	const offsets = new Set();
 	const callbackFor = (call) =>
 		[...call.arguments]
 			.reverse()
-			.find((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument));
+			.find((argument) => is.isArrowFunction(argument) || is.isFunctionExpression(argument));
 	const visit = (node, contextNames) => {
-		if (!ts.isCallExpression(node)) {
-			ts.forEachChild(node, (child) => visit(child, contextNames));
+		if (!is.isCallExpression(node)) {
+			node.forEachChild((child) => visit(child, contextNames));
 			return;
 		}
 		const expression = node.expression;
-		const direct = ts.isIdentifier(expression) && expression.text === 'test';
+		const direct = is.isIdentifier(expression) && expression.text === 'test';
 		const contextual =
-			ts.isPropertyAccessExpression(expression) &&
+			is.isPropertyAccessExpression(expression) &&
 			expression.name.text === 'test' &&
-			ts.isIdentifier(expression.expression) &&
+			is.isIdentifier(expression.expression) &&
 			contextNames.has(expression.expression.text);
 		if (contextual) offsets.add(expression.name.getStart(sourceFile));
 		const callback = direct || contextual ? callbackFor(node) : null;
-		ts.forEachChild(node, (child) => {
+		node.forEachChild((child) => {
 			if (child !== callback) {
 				visit(child, contextNames);
 				return;
 			}
 			const parameter = callback.parameters[0]?.name;
 			const nestedNames = new Set(contextNames);
-			if (parameter && ts.isIdentifier(parameter)) nestedNames.add(parameter.text);
+			if (parameter && is.isIdentifier(parameter)) nestedNames.add(parameter.text);
 			visit(child, nestedNames);
 		});
 	};
@@ -630,26 +708,123 @@ function extractCoffeeScriptTestCases(source, file) {
 	return cases;
 }
 
+function directRegistrarAliases(source) {
+	const file = parseSourceFile('aliases.tsx', source, ScriptKind.TSX);
+	const aliases = new Map();
+	const isRegistrar = (node) =>
+		(is.isIdentifier(node) && DIRECT_REGISTRARS.has(node.text)) ||
+		(is.isPropertyAccessExpression(node) &&
+			['skip', 'only', 'todo'].includes(node.name.text) &&
+			isRegistrar(node.expression)) ||
+		(is.isConditionalExpression(node) && isRegistrar(node.whenTrue) && isRegistrar(node.whenFalse));
+	const visit = (node) => {
+		if (
+			is.isVariableDeclaration(node) &&
+			is.isIdentifier(node.name) &&
+			node.initializer &&
+			isRegistrar(node.initializer)
+		) {
+			aliases.set(node.name.text, node.initializer.getText(file));
+		}
+		node.forEachChild(visit);
+	};
+	visit(file);
+	return aliases;
+}
+
+// Used only by reviewed, hash-pinned helper profiles. Each declared wrapper
+// registers one case per call; its internal registrar branches are not cases.
+function pinnedRegistrarWrappers(source, wrappers) {
+	const calls = new Map();
+	const bodies = [];
+	if (!wrappers.length) return { calls, bodies };
+	const program = createSingleFileChecker('/wrappers.tsx', source, {
+		noLib: true,
+		noResolve: true,
+	});
+	const { sourceFile: file, checker } = program;
+	try {
+		for (const wrapper of wrappers) {
+			const fail = () => {
+				throw new Error(`Cannot inventory pinned registrar wrapper ${wrapper.name}`);
+			};
+			const declarations = [];
+			const references = [];
+			const visit = (node) => {
+				if (
+					is.isVariableDeclaration(node) &&
+					is.isIdentifier(node.name) &&
+					node.name.text === wrapper.name
+				)
+					declarations.push(node);
+				if (is.isIdentifier(node) && node.text === wrapper.name) references.push(node);
+				node.forEachChild(visit);
+			};
+			visit(file);
+			const declaration = declarations[0];
+			const fn = declaration?.initializer;
+			if (
+				declarations.length !== 1 ||
+				!(declaration.parent.flags & NodeFlags.Const) ||
+				!fn ||
+				!(is.isArrowFunction(fn) || is.isFunctionExpression(fn)) ||
+				!Number.isInteger(wrapper.titleArgument) ||
+				wrapper.titleArgument < 0 ||
+				wrapper.titleArgument >= fn.parameters.length
+			)
+				fail();
+			const symbol = checker.getSymbolAtLocation(declaration.name);
+			for (const reference of references) {
+				if (reference === declaration.name) continue;
+				const call = reference.parent;
+				if (
+					checker.getSymbolAtLocation(reference) !== symbol ||
+					!is.isCallExpression(call) ||
+					call.expression !== reference ||
+					call.arguments.length !== fn.parameters.length ||
+					call.arguments.some(is.isSpreadElement) ||
+					(reference.pos >= fn.body.pos && reference.end <= fn.body.end)
+				)
+					fail();
+				calls.set(reference.getStart(file), wrapper.titleArgument);
+			}
+			bodies.push({ start: fn.body.getStart(file), end: fn.body.end });
+		}
+	} finally {
+		program.dispose();
+	}
+	return { calls, bodies };
+}
+
 export function extractTestCases(
 	source,
-	{ file = '<unknown>', helperExpansions = DEFAULT_HELPER_EXPANSIONS } = {},
+	{ file = '<unknown>', helperExpansions = DEFAULT_HELPER_EXPANSIONS, registrarWrappers = [] } = {},
 ) {
 	if (file.endsWith('.coffee')) return extractCoffeeScriptTestCases(source, file);
 	const { tokens, comments } = tokenizeJavaScript(source);
 	const pairs = buildPairMap(tokens);
-	const describeContexts = describeEachContexts(source, tokens, pairs);
-	const loops = loopContexts(source, tokens, pairs);
+	const staticCounts = staticArrayInventory(source, file);
+	const describeContexts = describeEachContexts(source, tokens, pairs, staticCounts);
+	const loops = loopContexts(source, tokens, pairs, staticCounts);
 	const nodeSubtestOffsets = nodeSubtestRegistrarOffsets(source, file);
+	const aliases = directRegistrarAliases(source);
+	const wrappers = pinnedRegistrarWrappers(source, registrarWrappers);
 	const cases = [];
 	const occurrences = new Map();
 	for (let index = 0; index < tokens.length; index++) {
 		const token = tokens[index];
 		const name = token.value;
+		if (wrappers.bodies.some((body) => token.start >= body.start && token.start < body.end))
+			continue;
 		const isNamespacedDirect =
 			(NAMESPACED_DIRECT_REGISTRARS.has(name) || nodeSubtestOffsets.has(token.start)) &&
 			tokens[index - 1]?.value === '.' &&
 			tokens[index - 2]?.type === 'identifier';
-		const isDirect = DIRECT_REGISTRARS.has(name) || isNamespacedDirect;
+		const isDirect =
+			DIRECT_REGISTRARS.has(name) ||
+			isNamespacedDirect ||
+			aliases.has(name) ||
+			wrappers.calls.has(token.start);
 		const isGated = GATED_REGISTRARS.has(name);
 		const helper = Object.hasOwn(helperExpansions, name) ? helperExpansions[name] : undefined;
 		if (!isDirect && !isGated && !helper) continue;
@@ -659,7 +834,7 @@ export function extractTestCases(
 		)
 			continue;
 		const parsed = isDirect
-			? eachInvocation(tokens, pairs, index)
+			? eachInvocation(tokens, pairs, index, staticCounts)
 			: {
 					invocationOpen: tokens[index + 1]?.value === '(' ? index + 1 : null,
 					modifiers: [],
@@ -670,7 +845,7 @@ export function extractTestCases(
 		const close = pairs.get(parsed.invocationOpen);
 		if (close === undefined) continue;
 		const args = splitArguments(tokens, parsed.invocationOpen, close);
-		const titleRange = args[isGated ? 1 : 0];
+		const titleRange = args[wrappers.calls.get(token.start) ?? (isGated ? 1 : 0)];
 		if (!titleRange) continue;
 		const declaredTitle = literalFromRange(tokens, titleRange);
 		const titleExpression =
@@ -694,7 +869,8 @@ export function extractTestCases(
 					: parsed.each.rowCount
 				: 1;
 		const factors = [
-			outerLoops.length ? null : primaryFactor,
+			primaryFactor,
+			...outerLoops.map((context) => context.rowCount),
 			...outerEach.map((context) => context.rowCount),
 		];
 		const estimatedRegistrations = factors.some((factor) => factor === null)
@@ -712,7 +888,9 @@ export function extractTestCases(
 			? { kind: 'runtime', expression: dynamicGate }
 			: conditionalGate
 				? { kind: 'runtime', expression: conditionalGate }
-				: pragmaGate(source, comments, token.start);
+				: aliases.has(name)
+					? { kind: 'runtime', expression: aliases.get(name) }
+					: pragmaGate(source, comments, token.start);
 		const snippetEnd = Math.min(tokens[close].end, token.start + 320);
 		const declarationId = makeCaseId(file, name, identity, occurrence);
 		const rowVariants = parsed.each?.rows?.map((row, rowIndex) => ({
@@ -735,7 +913,9 @@ export function extractTestCases(
 				kind: name,
 				title: rowVariant.title,
 				declaredTitle,
-				titleExpression,
+				// A title the scanner cannot read keeps its source, including an each pattern.
+				titleExpression:
+					rowVariant.title === null ? expressionSource(source, tokens, titleRange) : null,
 				line: location.line,
 				column: location.column,
 				modifiers: parsed.modifiers,
@@ -765,7 +945,7 @@ export function extractTestCases(
 				manualReviewReason:
 					rowVariant.title === null
 						? 'The upstream title is a dynamic expression.'
-						: outerLoops.length
+						: outerLoops.some((context) => context.rowCount === null)
 							? 'The test is registered inside a loop with an unknown expansion count.'
 							: estimatedRegistrations === null
 								? 'The upstream parameter matrix has a dynamic row count.'
@@ -856,29 +1036,36 @@ export function findPossibleUnexpandedRegistrars(source) {
 		...NAMESPACED_DIRECT_REGISTRARS,
 		...GATED_REGISTRARS,
 		...Object.keys(DEFAULT_HELPER_EXPANSIONS),
+		...directRegistrarAliases(source).keys(),
 	]);
 	const possible = new Map();
-	const sourceFile = ts.createSourceFile(
-		'possible-registrars.tsx',
-		source,
-		ts.ScriptTarget.Latest,
-		true,
-		ts.ScriptKind.TSX,
-	);
+	const sourceFile = parseSourceFile('possible-registrars.tsx', source, ScriptKind.TSX);
 	const visit = (node) => {
-		if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+		// Calls inside an existing test callback execute the test, rather than
+		// declaring cases (for example testSSR(file, source, assertions)).
+		if (
+			(is.isArrowFunction(node) || is.isFunctionExpression(node)) &&
+			is.isCallExpression(node.parent)
+		) {
+			let callee = node.parent.expression;
+			while (is.isCallExpression(callee) || is.isPropertyAccessExpression(callee)) {
+				callee = callee.expression;
+			}
+			if (is.isIdentifier(callee) && DIRECT_REGISTRARS.has(callee.text)) return;
+		}
+		if (is.isCallExpression(node) && is.isIdentifier(node.expression)) {
 			const name = node.expression.text;
 			if (/^(?:it|test)[A-Z][A-Za-z0-9_$]*$/.test(name) && !known.has(name)) {
 				const firstArgument = node.arguments[0];
 				const hasInlineCallback = node.arguments.some(
 					(argument, index) =>
-						index > 0 && (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)),
+						index > 0 && (is.isArrowFunction(argument) || is.isFunctionExpression(argument)),
 				);
 				const hasNamedCallback =
 					node.arguments.length > 1 &&
-					ts.isIdentifier(node.arguments.at(-1)) &&
+					is.isIdentifier(node.arguments.at(-1)) &&
 					firstArgument !== undefined &&
-					(ts.isStringLiteralLike(firstArgument) || ts.isCallExpression(firstArgument));
+					(is.isStringLiteralLikeNode(firstArgument) || is.isCallExpression(firstArgument));
 				if (hasInlineCallback || hasNamedCallback) {
 					const record = possible.get(name) ?? { name, occurrences: 0 };
 					record.occurrences++;
@@ -886,7 +1073,7 @@ export function findPossibleUnexpandedRegistrars(source) {
 				}
 			}
 		}
-		ts.forEachChild(node, visit);
+		node.forEachChild(visit);
 	};
 	visit(sourceFile);
 	return [...possible.values()].sort((a, b) => a.name.localeCompare(b.name));

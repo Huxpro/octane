@@ -14,7 +14,11 @@ import {
 	subSlot,
 	useSuspensePromise,
 } from './internal';
-import type { QueriesOptions, QueriesResults } from './queries-types';
+import type {
+	QueriesOptions,
+	QueriesResults,
+	GetUseQueryOptionsForUseQueries,
+} from './queries-types';
 
 // Signature matches @tanstack/react-query's useQueries.ts — per-entry tuple
 // inference via QueriesOptions/QueriesResults, with `combine` re-typing the
@@ -22,7 +26,9 @@ import type { QueriesOptions, QueriesResults } from './queries-types';
 // compiler-injected trailing slot symbol.
 export function useQueries<T extends Array<any>, TCombinedResult = QueriesResults<T>>(
 	options: {
-		queries: readonly [...QueriesOptions<T>];
+		queries:
+			| readonly [...QueriesOptions<T>]
+			| readonly [...{ [K in keyof T]: GetUseQueryOptionsForUseQueries<T[K]> }];
 		combine?: (result: QueriesResults<T>) => TCombinedResult;
 		subscribed?: boolean;
 	},
@@ -35,16 +41,21 @@ export function useQueries(options: any, ...rest: any[]): any {
 	const isRestoring = useIsRestoring();
 	const errorResetBoundary = useQueryErrorResetBoundary();
 	const { queries, ...restOptions } = options;
+	const subscribed = options.subscribed !== false;
 	const qs = (tag: string) => subSlot(slot, 'qs:' + tag);
 
 	const defaultedQueries = useMemo(
 		() =>
 			queries.map((opts: any) => {
 				const defaulted = client.defaultQueryOptions(opts);
-				defaulted._optimisticResults = isRestoring ? 'isRestoring' : 'optimistic';
+				defaulted._optimisticResults = isRestoring
+					? 'isRestoring'
+					: subscribed
+						? 'optimistic'
+						: undefined;
 				return defaulted;
 			}),
-		[queries, client, isRestoring],
+		[queries, client, isRestoring, subscribed],
 		qs('memo'),
 	);
 	defaultedQueries.forEach((queryOptions: any) => {
@@ -73,7 +84,7 @@ export function useQueries(options: any, ...rest: any[]): any {
 		restOptions.combine,
 	);
 
-	const shouldSubscribe = !isRestoring && restOptions.subscribed !== false;
+	const shouldSubscribe = !isRestoring && subscribed;
 	useSyncExternalStore(
 		useCallback(
 			(onStoreChange: () => void) =>
@@ -96,16 +107,21 @@ export function useQueries(options: any, ...rest: any[]): any {
 
 	// If any query should suspend, await their optimistic fetches as one retained
 	// suspense promise. Retaining it gives a sequential useQueries call the same
-	// stable replay position as useBaseQuery above.
+	// stable replay position as useBaseQuery. The key covers every suspense
+	// query, not only the pending ones, so it survives the group settling.
 	const suspenseIndexes: number[] = [];
+	const suspenseHashes: string[] = [];
 	for (let index = 0; index < optimisticResult.length; index++) {
-		if (shouldSuspend(defaultedQueries[index], optimisticResult[index])) {
+		const query = defaultedQueries[index];
+		if (!query.suspense) continue;
+		suspenseHashes.push(query.queryHash);
+		if (shouldSuspend(query, optimisticResult[index])) {
 			suspenseIndexes.push(index);
 		}
 	}
 	useSuspensePromise(
 		suspenseIndexes.length > 0,
-		JSON.stringify(suspenseIndexes.map((index) => defaultedQueries[index].queryHash)),
+		JSON.stringify(suspenseHashes),
 		() =>
 			Promise.all(
 				suspenseIndexes.map((index) => {
@@ -131,7 +147,7 @@ export function useQueries(options: any, ...rest: any[]): any {
 			})
 		);
 	});
-	if (firstError?.error) {
+	if (firstError) {
 		throw firstError.error;
 	}
 

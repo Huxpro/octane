@@ -7,18 +7,17 @@
 import { hasKeys } from '@tanstack/router-core';
 import type { AnyRouter } from '@tanstack/router-core';
 import type { OctaneNode } from 'octane';
-import { routerContext } from './context.ts';
+import { routerContext as RouterContext } from './context';
 import { Matches } from './Matches.tsrx';
 import { SafeFragment } from './SafeFragment.tsrx';
 
 // Upstream's `RouterProps` is `Omit<RouterOptions<…>, 'context'> & { router }` —
 // extra props reconfigure the instance via `router.update()`. The octane binding
 // keeps the router-typed member strict and the option passthrough permissive.
-export type RouterProps =
-	{
-		router: AnyRouter;
-		context?: Record<string, any>;
-	} & Record<string, any>;
+export type RouterProps = {
+	router: AnyRouter;
+	context?: Record<string, any>;
+} & Record<string, any>;
 
 export function RouterContextProvider(props: RouterProps & { children?: OctaneNode }) @{
 	const { router, children, ...rest } = props;
@@ -35,7 +34,7 @@ export function RouterContextProvider(props: RouterProps & { children?: OctaneNo
 	const Wrap = router.options.Wrap ?? SafeFragment;
 
 	<Wrap>
-		<routerContext.Provider value={router}>{children}</routerContext.Provider>
+		<RouterContext value={router}>{children}</RouterContext>
 	</Wrap>
 }
 

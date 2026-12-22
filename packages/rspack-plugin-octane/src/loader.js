@@ -1,9 +1,15 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import remapping from '@jridgewell/remapping';
-import { canonicalModuleId, cleanModuleId, createOctaneCompiler } from 'octane/compiler/bundler';
-import { require as requireTypeScript } from 'tsx/cjs/api';
+import {
+	canonicalModuleId,
+	cleanModuleId,
+	createOctaneCompiler,
+	moduleBlockRequest,
+} from 'octane/compiler/bundler';
+import { resolveRendererForFile } from 'octane/compiler/renderers';
 import {
 	clearCssModuleBuildInfo,
 	CSS_MODULE_CONTEXT_KEY,
@@ -23,6 +29,14 @@ import {
 	crossCheckProgramAddresses,
 	PROGRAM_ADDRESSES_BUILD_INFO_KEY,
 } from './program-addresses.js';
+import { loadDescriptorChildrenImports } from './descriptor-children.js';
+import { textTypeFactsForLoader } from './text-types.js';
+import { WORKER_HOSTS, workerBlockKey, workerUrlModule } from './worker-host.js';
+import {
+	clearVoidComponentBuildInfo,
+	finishVoidComponents,
+	prepareVoidComponents,
+} from './void-component-data.js';
 
 function realRoot(path) {
 	try {
@@ -58,6 +72,17 @@ function setProgramAddresses(module, value) {
 
 const LOADED_MAIN_THREAD_PROGRAM_BACKENDS = new Map();
 
+/**
+ * tsx (and the esbuild it starts) loads on the first backend request, not with
+ * the loader: a build that names no main-thread program backend never needs it,
+ * and esbuild refuses to initialize under a non-Node `TextEncoder` (jsdom).
+ */
+let requireTypeScript;
+function requireTypeScriptModule(request, parentURL) {
+	requireTypeScript ??= createRequire(import.meta.url)('tsx/cjs/api').require;
+	return requireTypeScript(request, parentURL);
+}
+
 /** Load and verify a serializable renderer-backend reference in this loader process. */
 function loadMainThreadProgramBackend(value, root) {
 	if (value === undefined || !('request' in value)) return value;
@@ -67,7 +92,7 @@ function loadMainThreadProgramBackend(value, root) {
 	if (cached !== undefined) return cached;
 	let loaded;
 	try {
-		loaded = requireTypeScript(value.request, parentURL);
+		loaded = requireTypeScriptModule(value.request, parentURL);
 	} catch (error) {
 		throw new Error(
 			`@octanejs/rspack-plugin: could not load main-thread program backend ` +
@@ -164,6 +189,7 @@ export default function octaneLoader(source, inputSourceMap) {
 	this.cacheable?.(true);
 	clearBuildInfo(this._module);
 	clearCssModuleBuildInfo(this._module);
+	clearVoidComponentBuildInfo(this._module);
 
 	try {
 		const options = normalizeLoaderOptions(this.getOptions?.() ?? {});
@@ -200,6 +226,12 @@ export default function octaneLoader(source, inputSourceMap) {
 			root,
 			profile,
 			...(options.strong === undefined ? null : { strong: options.strong }),
+			...(options.strongDependencies === undefined
+				? null
+				: { strongDependencies: options.strongDependencies }),
+			...(options.knownAttributeSpreads === undefined
+				? null
+				: { knownAttributeSpreads: options.knownAttributeSpreads }),
 			...(options.exclude === undefined ? null : { exclude: options.exclude }),
 			...(compilerOptions.renderers === undefined
 				? null
@@ -223,15 +255,83 @@ export default function octaneLoader(source, inputSourceMap) {
 		});
 		const id = realModuleId(this.resource ?? this.resourcePath);
 		const authoredSource = String(source);
+		const blockRequest = moduleBlockRequest(id);
+		if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') {
+			const key = workerBlockKey(root, cleanModuleId(id));
+			this.callback(
+				null,
+				workerUrlModule(
+					key,
+					environment === 'client' && this.hot === true,
+					options.crossOriginWorkerHost,
+					WORKER_HOSTS[blockRequest],
+					options.sharedWorkerHost === 'dataWorker',
+				),
+			);
+			return;
+		}
+		// `x.tsrx?server` and the worker's requests hold only a block, so none of
+		// the component preparation below applies.
+		const blockOnly = blockRequest !== null;
+		const textTypeCandidate =
+			!blockOnly &&
+			options.textTypes !== undefined &&
+			this.mode === 'production' &&
+			!dev &&
+			this.hot !== true;
+		let textTypeFilename;
+		if (textTypeCandidate) {
+			const file = cleanModuleId(id);
+			if (
+				/(?:\.tsrx|\.tsx)$/i.test(file) &&
+				existsSync(file) &&
+				compiler._isProjectOwnedSource(file)
+			) {
+				const canonical = compiler._canonicalModuleId(file);
+				const pragmaOwned =
+					file.endsWith('.tsx') && compiler._pragmaClaimsOwnership(authoredSource);
+				if (compiler._passesOwnershipGate(file, canonical, pragmaOwned)) {
+					const renderer = resolveRendererForFile(compiler.renderers, canonical);
+					if (
+						renderer.target === 'dom' &&
+						!(environment === 'server' && renderer.server === 'client-only')
+					) {
+						textTypeFilename = canonical;
+					}
+				}
+			}
+		}
+		if (textTypeFilename !== undefined) {
+			// An imported type can change while this module's source stays the same.
+			// Rspack's persistent module cache has no dependency edges to every TS
+			// Program input. Production watches stay syntax-only but must not persist
+			// their generic output for a later one-shot typed build either.
+			this.cacheable?.(false);
+		}
+		// A worker's child compiler holds no project and is never in watch mode
+		// itself, so both come from the page's compiler, its root.
+		const textTypeCompiler = this._compiler?.root;
+		const textTypes =
+			textTypeFilename !== undefined &&
+			textTypeCompiler?.watchMode !== true &&
+			textTypeCompiler?.options?.watch !== true;
 		const cssModuleConstants =
-			this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
+			!blockOnly && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
 				? prepareCssModuleConstants(this, compiler, authoredSource, id, {
 						environment,
 						hmr,
 						dev,
 					})
 				: null;
-		const finish = (clientOnlyImports, callback) => {
+		const voidComponents = blockOnly
+			? null
+			: prepareVoidComponents(this, authoredSource, id, {
+					environment,
+					hmr,
+					dev,
+					profile,
+				});
+		const finish = (clientOnlyImports, componentContracts, textTypeFacts, callback) => {
 			try {
 				const result = compiler.transform(authoredSource, id, {
 					environment,
@@ -239,9 +339,13 @@ export default function octaneLoader(source, inputSourceMap) {
 					dev,
 					profile,
 					...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
+					...componentContracts,
+					...(textTypeFacts === undefined ? null : { textTypeFacts }),
 					...cssModuleConstants?.transformOptions,
+					...voidComponents?.transformOptions,
 				});
 
+				finishVoidComponents(this, voidComponents, result);
 				if (result === null) {
 					callback(null, source, this.sourceMap === false ? undefined : inputSourceMap);
 					return;
@@ -259,11 +363,16 @@ export default function octaneLoader(source, inputSourceMap) {
 				}
 				setBuildInfo(this._module, {
 					canonicalId: canonicalModuleId(id, root),
+					resourceQuery: id.slice(cleanModuleId(id).length),
 					transformKind: result.kind,
+					...(result.streamedSignals === true ? { streamedSignals: true } : null),
 					serverRpc:
-						result.kind === 'compile' &&
-						(result.code.includes('_$__serverRpc(') ||
+						(result.kind === 'compile' || result.kind === 'server-stubs') &&
+						(result.code.includes('_$__serverRpc') ||
 							result.code.includes('export const _$_server_$_')),
+					...(Array.isArray(result.independentWidgets) && result.independentWidgets.length > 0
+						? { independentWidgets: result.independentWidgets }
+						: null),
 					...(result.universalRuntime === undefined
 						? null
 						: { universalRuntime: result.universalRuntime }),
@@ -299,22 +408,48 @@ export default function octaneLoader(source, inputSourceMap) {
 			environment === 'server' && typeof compiler.clientReferenceForFile === 'function'
 				? compiler.clientReferenceForFile(id)
 				: null;
-		if (
+		const needsServerImports =
+			!blockOnly &&
 			environment === 'server' &&
 			currentReference === null &&
-			typeof this.getResolve === 'function'
-		) {
-			const requests = compiler.findServerImportRequests(authoredSource, id);
-			if (requests.length > 0) {
-				const asyncCallback = this.async?.() ?? callback;
-				resolveClientOnlyImports(this, compiler, authoredSource, id).then(
-					(imports) => finish(imports, asyncCallback),
-					(error) => asyncCallback(error instanceof Error ? error : new Error(String(error))),
-				);
-				return;
-			}
+			typeof this.getResolve === 'function';
+		const requests = needsServerImports
+			? compiler.findServerImportRequests(authoredSource, id)
+			: [];
+		const mayUseDescriptorImports =
+			!blockOnly &&
+			typeof this.getResolve === 'function' &&
+			(environment !== 'server' || currentReference === null) &&
+			/\.(?:tsrx|tsx)$/.test(cleanModuleId(id)) &&
+			/<\s*[A-Z_$]/.test(authoredSource) &&
+			authoredSource.includes('import');
+		if (requests.length > 0 || mayUseDescriptorImports || textTypes) {
+			const asyncCallback = this.async?.() ?? callback;
+			Promise.all([
+				requests.length > 0 ? resolveClientOnlyImports(this, compiler, authoredSource, id) : [],
+				mayUseDescriptorImports ? loadDescriptorChildrenImports(this, authoredSource, id) : null,
+				textTypes
+					? textTypeFactsForLoader(
+							textTypeCompiler,
+							options.textTypes.tsconfig,
+							compilerOptions.renderers,
+							cleanModuleId(id),
+							authoredSource,
+						).then((facts) => ({
+							...facts,
+							// The neutral compiler uses a project-relative module identity;
+							// the checker necessarily reads the real filesystem filename.
+							filename: textTypeFilename,
+						}))
+					: undefined,
+			]).then(
+				([imports, componentContracts, textTypeFacts]) =>
+					finish(imports, componentContracts, textTypeFacts, asyncCallback),
+				(error) => asyncCallback(error instanceof Error ? error : new Error(String(error))),
+			);
+			return;
 		}
-		finish([], callback);
+		finish([], null, undefined, callback);
 	} catch (error) {
 		this.callback(error instanceof Error ? error : new Error(String(error)));
 	}

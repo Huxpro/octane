@@ -1,4 +1,5 @@
 /** @jsxImportSource octane */
+import type { ScrollAnchorInfo } from './ScrollAnchor';
 // Ported from adobe/react-spectrum@1c84a49a1faf50b571c84e00bcf9c60b22ddd03e (packages/react-stately/src/virtualizer/Layout.ts).
 /*
  * Copyright 2020 Adobe. All rights reserved.
@@ -12,8 +13,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { InvalidationContext } from './types';
-import { ItemDropTarget, Key, LayoutDelegate, Node } from '@react-types/shared';
+import type { InvalidationContext } from './types';
+import type { ItemDropTarget, Key, LayoutDelegate, Node } from '@react-types/shared';
 import { LayoutInfo } from './LayoutInfo';
 import { Rect } from './Rect';
 import { Size } from './Size';
@@ -33,6 +34,7 @@ import { Virtualizer } from './Virtualizer';
 export abstract class Layout<T extends object = Node<any>, O = any> implements LayoutDelegate {
 	/** The Virtualizer the layout is currently attached to. */
 	virtualizer: Virtualizer<T, any> | null = null;
+	UNSTABLE_getScrollAnchorInfo?(options?: O): ScrollAnchorInfo | null;
 
 	/**
 	 * Returns an array of `LayoutInfo` objects which are inside the given rectangle.
@@ -81,7 +83,7 @@ export abstract class Layout<T extends object = Node<any>, O = any> implements L
 	 * Called by the virtualizer before `getVisibleLayoutInfos`
 	 * or `getLayoutInfo` are called.
 	 */
-	update(invalidationContext: InvalidationContext<O>): void {} // eslint-disable-line @typescript-eslint/no-unused-vars
+	update(_invalidationContext: InvalidationContext<O>): void {} // eslint-disable-line @typescript-eslint/no-unused-vars
 
 	/**
 	 * Updates the size of the given item.

@@ -6,6 +6,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { bridgeReportFromSource } from '@octanejs/mcp-server/bridge';
+import { explainStrong, STRONG_EXPLAIN_TOOL } from '@octanejs/mcp-server/strong';
 import { DOC_SLUGS, docBySlug } from '../content/docs.ts';
 import { search } from '../content/search.ts';
 import {
@@ -40,7 +41,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'Search the Octane docs',
 			description:
-				'Section-level full-text search over the official Octane documentation (the same index behind octanejs.dev search), including the SSR deep dive and the full React-divergence reference. Returns deep links with the matching lines; follow up with octane_docs_read for a full document.',
+				"Search the official Octane documentation and package ecosystem using the same index as octanejs.dev. Document hits include deep links and matching lines and can be passed to octane_docs_read by slug. Package hits are outbound URLs to the package owner's official documentation.",
 			inputSchema: {
 				query: z.string().min(2).max(200),
 				limit: z.number().int().min(1).max(20).default(6),
@@ -48,18 +49,32 @@ export function registerRemoteTools(server: McpServer): void {
 			annotations: READ_ONLY,
 		},
 		async ({ query, limit }) => {
-			const results = search(query, limit).map((group) => ({
-				slug: group.slug,
-				id: group.id,
-				title: group.title,
-				docTitle: group.docTitle,
-				url: sectionUrl(group.slug, group.id),
-				score: group.score,
-				lines: group.lines.map((line) => ({
-					code: line.code,
-					text: line.parts.map((part) => part.text).join(''),
-				})),
-			}));
+			const results = search(query, limit).map((result) => {
+				if (result.kind === 'package') {
+					return {
+						kind: 'package' as const,
+						title: result.title,
+						matchedName: result.matchedName,
+						purpose: result.purpose,
+						owner: result.owner,
+						url: result.url,
+						score: result.score,
+					};
+				}
+				return {
+					kind: 'doc' as const,
+					slug: result.slug,
+					id: result.id,
+					title: result.title,
+					docTitle: result.docTitle,
+					url: sectionUrl(result.slug, result.id),
+					score: result.score,
+					lines: result.lines.map((line) => ({
+						code: line.code,
+						text: line.parts.map((part) => part.text).join(''),
+					})),
+				};
+			});
 			return json({ query, results });
 		},
 	);
@@ -85,7 +100,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'Compile Octane source',
 			description:
-				"Compile/validate source with the real Octane compiler. Paste .tsrx (directive blocks, @{ } bodies) or standard .tsx/.jsx; a successful result includes runnable compiled JS plus nonfatal warnings with codes and authored ranges. Fatal parse/compile failures return an error with line/column and a code frame. Use mode 'server' for SSR output.",
+				'Compile/validate source with the real Octane compiler. Paste .tsrx (directive blocks, @{ } bodies) or standard .tsx/.jsx; a successful result includes runnable compiled JS plus nonfatal warnings with codes and authored ranges. Fatal parse/compile failures return an error with line/column and a code frame. Use mode \'server\' for SSR output. Set strong (or start the module with "use strong") to check Strong mode, which compiles .tsrx (plus plain .ts/.js in project builds; a .tsx/.jsx module reports OCTANE_STRONG_TSX_MODULE): a failed Strong compile also returns every finding in `diagnostics`, each with its code, location, docs url, and suggestions, some carrying source edits (offsets into the pasted source). Explain a code with octane_strong_explain.',
 			inputSchema: {
 				source: z.string().min(1).max(200_000),
 				filename: z
@@ -95,6 +110,12 @@ export function registerRemoteTools(server: McpServer): void {
 					.describe('The extension selects the dialect: .tsrx enables directive blocks/@{ }.'),
 				mode: z.enum(['client', 'server']).default('client'),
 				dev: z.boolean().default(false),
+				strong: z
+					.boolean()
+					.optional()
+					.describe(
+						'Compile in Strong mode, as `compiler: { strong: true }` would, and report every Strong finding rather than only the first.',
+					),
 				autoMemo: z.boolean().optional(),
 				parallelUse: z.boolean().optional(),
 			},
@@ -104,11 +125,28 @@ export function registerRemoteTools(server: McpServer): void {
 	);
 
 	server.registerTool(
+		STRONG_EXPLAIN_TOOL.name,
+		{
+			title: STRONG_EXPLAIN_TOOL.title,
+			description: STRONG_EXPLAIN_TOOL.description,
+			inputSchema: {
+				code: z.string().max(500).optional().describe(STRONG_EXPLAIN_TOOL.codeDescription),
+				recipe: z.string().max(200).optional().describe(STRONG_EXPLAIN_TOOL.recipeDescription),
+			},
+			annotations: READ_ONLY,
+		},
+		async (input) => {
+			const { ok, text: body } = explainStrong(input);
+			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
 		'octane_bindings',
 		{
 			title: 'List official Octane bindings',
 			description:
-				'Return the official @octanejs/* bindings: the React-package → binding map and the categorized catalog. These are native Octane ports — the performance option next to running the React original via @octanejs/react-compat. Check here before porting by hand; use octane_bindings_status for per-package parity detail.',
+				'Return the official @octanejs/* bindings: the React-package → binding map and the categorized catalog. These are native Octane ports — the performance option next to running the React original via ReactCompat from octane/react. Check here before porting by hand; use octane_bindings_status for per-package parity detail.',
 			inputSchema: {},
 			annotations: READ_ONLY,
 		},
@@ -169,7 +207,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'Octane skill',
 			description:
-				'Return an Octane agent skill by name: bridging React packages, migrating React components to .tsrx, intentional React divergences, and SSR setup.',
+				'Return an Octane agent skill by name: building Octane software, bridging React packages, migrating React components to .tsrx, migrating modules to Strong mode, intentional React divergences, and SSR setup.',
 			inputSchema: {
 				name: z.enum(SKILL_NAMES),
 			},

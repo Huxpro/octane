@@ -6,659 +6,717 @@
       "name": "news-50/octane-tsrx",
       "ops": {
         "render": {
-          "score": 0.04182284236249875,
-          "median": 0.040084,
-          "min": 0.038875,
-          "mean": 0.041737528330005734,
-          "p95": 0.047791,
-          "sd": 0.010379237209214725,
-          "rme": 0.10898827633240554,
-          "scoreRme": 0.17552963205216143,
-          "warmupRatio": 0.991093052170585,
+          "score": 0.028392640725000196,
+          "median": 0.02643,
+          "min": 0.023333,
+          "mean": 0.028674946630000087,
+          "p95": 0.039154,
+          "sd": 0.01209264311012875,
+          "rme": 0.18482456426775526,
+          "scoreRme": 0.2848888387156306,
+          "warmupRatio": 1.0186181502143383,
           "samples": 200000,
-          "p99": 0.060917,
-          "opsPerSec": 23910.378719182154
+          "p99": 0.054663,
+          "opsPerSec": 35220.39424531172
         }
       },
       "meta": {
-        "bodyBytes": 42398,
+        "bodyBytes": 42406,
         "hydrationMarkerPairs": 2,
         "memRenders": 5000,
-        "rssGrowthBytes": -2981888,
-        "heapUsedGrowthBytes": -16470680
+        "rssGrowthBytes": -2621440,
+        "heapUsedGrowthBytes": -17058904
       }
     },
     {
       "name": "news-50/react",
       "ops": {
         "render": {
-          "score": 0.09951410428057021,
-          "median": 0.097208,
-          "min": 0.09425,
-          "mean": 0.10071994919729314,
-          "p95": 0.109167,
-          "sd": 0.018562554099273397,
-          "rme": 0.11467358108421795,
-          "scoreRme": 0.15170875936411618,
-          "warmupRatio": 1.024286469539647,
-          "samples": 99227,
-          "p99": 0.157291,
-          "opsPerSec": 10048.826819368223
+          "score": 0.09663058801694195,
+          "median": 0.08494,
+          "min": 0.067838,
+          "mean": 0.09505671801949268,
+          "p95": 0.14363,
+          "sd": 0.04380963807181944,
+          "rme": 0.27868651552078705,
+          "scoreRme": 0.4426736033101975,
+          "warmupRatio": 0.9816596369530042,
+          "samples": 105064,
+          "p99": 0.196029,
+          "opsPerSec": 10348.690000982639
         }
       },
       "meta": {
         "bodyBytes": 42364,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": -2293760,
-        "heapUsedGrowthBytes": 15739192
+        "rssGrowthBytes": -131072,
+        "heapUsedGrowthBytes": 16586976
       }
     },
     {
       "name": "news-50/preact",
       "ops": {
         "render": {
-          "score": 0.0946615024604916,
-          "median": 0.090875,
-          "min": 0.084041,
-          "mean": 0.09458410225326372,
-          "p95": 0.101833,
-          "sd": 0.04433795061172824,
-          "rme": 0.2826439812389449,
-          "scoreRme": 0.4436749356440099,
-          "warmupRatio": 0.9972323176096135,
-          "samples": 105669,
-          "p99": 0.1325,
-          "opsPerSec": 10563.956561088444
+          "score": 0.08733817262799956,
+          "median": 0.073869,
+          "min": 0.061566,
+          "mean": 0.08704601872760494,
+          "p95": 0.133522,
+          "sd": 0.13563227878376755,
+          "rme": 0.9017666881563434,
+          "scoreRme": 1.381792634215461,
+          "warmupRatio": 1.001492176160037,
+          "samples": 114697,
+          "p99": 0.202111,
+          "opsPerSec": 11449.747228618018
         }
       },
       "meta": {
         "bodyBytes": 42364,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": -4259840,
-        "heapUsedGrowthBytes": 28390952
+        "rssGrowthBytes": -6893568,
+        "heapUsedGrowthBytes": -8906472
       }
     },
     {
       "name": "news-50/solid",
       "ops": {
         "render": {
-          "score": 0.06508669890070755,
-          "median": 0.061458,
-          "min": 0.056459,
-          "mean": 0.06471113978383096,
-          "p95": 0.069125,
-          "sd": 0.1337192756666499,
-          "rme": 1.03067912978561,
-          "scoreRme": 1.5483418950740409,
-          "warmupRatio": 0.9932015563591543,
-          "samples": 154417,
-          "p99": 0.078708,
-          "opsPerSec": 15364.122269060555
+          "score": 0.05156071742383198,
+          "median": 0.044795,
+          "min": 0.03723,
+          "mean": 0.051473885059902615,
+          "p95": 0.061776,
+          "sd": 0.08087912156238591,
+          "rme": 0.6995406822092739,
+          "scoreRme": 1.1289589760101328,
+          "warmupRatio": 1.0191309609234638,
+          "samples": 193814,
+          "p99": 0.092254,
+          "opsPerSec": 19394.60988837576
         }
       },
       "meta": {
         "bodyBytes": 42820,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": 229376,
-        "heapUsedGrowthBytes": 13770216
+        "rssGrowthBytes": -4538368,
+        "heapUsedGrowthBytes": -5596312
       }
     },
     {
       "name": "news-50/svelte",
       "ops": {
         "render": {
-          "score": 0.04188162457500689,
-          "median": 0.031958,
-          "min": 0.029667,
-          "mean": 0.043469249704998845,
-          "p95": 0.036917,
-          "sd": 0.8071344230413668,
-          "rme": 8.137758531218266,
-          "scoreRme": 10.24717275773335,
-          "warmupRatio": 1.0650590399762856,
+          "score": 0.028805452812499938,
+          "median": 0.02632,
+          "min": 0.02155,
+          "mean": 0.028435519230000338,
+          "p95": 0.0373,
+          "sd": 0.01750959088518134,
+          "rme": 0.26987080810851233,
+          "scoreRme": 0.443687245509216,
+          "warmupRatio": 0.9755927248539888,
           "samples": 200000,
-          "p99": 0.045667,
-          "opsPerSec": 23876.81973054971
+          "p99": 0.047299,
+          "opsPerSec": 34715.64937753926
         }
       },
       "meta": {
         "bodyBytes": 42656,
         "hydrationMarkerPairs": 2,
         "memRenders": 5000,
-        "rssGrowthBytes": -327680,
-        "heapUsedGrowthBytes": 433442648
+        "rssGrowthBytes": -262144,
+        "heapUsedGrowthBytes": 52360016
       }
     },
     {
       "name": "news-50/ripple",
       "ops": {
         "render": {
-          "score": 0.05687596488024141,
-          "median": 0.052875,
-          "min": 0.049417,
-          "mean": 0.05614424605952929,
-          "p95": 0.059958,
-          "sd": 0.03725191998803135,
-          "rme": 0.30827411516021247,
-          "scoreRme": 0.5204192948010601,
-          "warmupRatio": 0.9747619361040368,
-          "samples": 177961,
-          "p99": 0.0715,
-          "opsPerSec": 17582.11930304145
+          "score": 0.04449736268750018,
+          "median": 0.040426,
+          "min": 0.033232,
+          "mean": 0.04364851596000015,
+          "p95": 0.056156,
+          "sd": 0.024625905000632168,
+          "rme": 0.24726565130663855,
+          "scoreRme": 0.41795522285254405,
+          "warmupRatio": 0.9614907351468408,
+          "samples": 200000,
+          "p99": 0.070442,
+          "opsPerSec": 22473.241999146874
         }
       },
       "meta": {
         "bodyBytes": 47196,
         "hydrationMarkerPairs": 302,
         "memRenders": 5000,
-        "rssGrowthBytes": -5029888,
-        "heapUsedGrowthBytes": -50489664
+        "rssGrowthBytes": -2359296,
+        "heapUsedGrowthBytes": 33036944
       }
     },
     {
       "name": "news-50/vue-vapor",
       "ops": {
         "render": {
-          "score": 0.03660942373750297,
-          "median": 0.033625,
-          "min": 0.030916,
-          "mean": 0.03640200838999195,
-          "p95": 0.036708,
-          "sd": 0.05229340066010536,
-          "rme": 0.6295969466845164,
-          "scoreRme": 1.0617646505413196,
-          "warmupRatio": 0.9893150684286988,
+          "score": 0.03335046310000066,
+          "median": 0.028183,
+          "min": 0.023654,
+          "mean": 0.033878531599999984,
+          "p95": 0.042861,
+          "sd": 0.09322628569697587,
+          "rme": 1.206021018136981,
+          "scoreRme": 1.8627490167888086,
+          "warmupRatio": 1.065263362115052,
           "samples": 200000,
-          "p99": 0.0445,
-          "opsPerSec": 27315.371232560334
+          "p99": 0.053631,
+          "opsPerSec": 29984.591128510605
         }
       },
       "meta": {
         "bodyBytes": 42380,
         "hydrationMarkerPairs": 1,
         "memRenders": 5000,
-        "rssGrowthBytes": -4947968,
-        "heapUsedGrowthBytes": 8424056
+        "rssGrowthBytes": 13148160,
+        "heapUsedGrowthBytes": 10726416
+      }
+    },
+    {
+      "name": "news-50/inferno",
+      "ops": {
+        "render": {
+          "score": 0.0595292379118908,
+          "median": 0.053972,
+          "min": 0.047559,
+          "mean": 0.05958255580296021,
+          "p95": 0.07448,
+          "sd": 0.047287100479338186,
+          "rme": 0.38005713338713104,
+          "scoreRme": 0.5895363564688089,
+          "warmupRatio": 1.025786124996583,
+          "samples": 167518,
+          "p99": 0.103736,
+          "opsPerSec": 16798.468031458753
+        }
+      },
+      "meta": {
+        "bodyBytes": 42364,
+        "hydrationMarkerPairs": 0,
+        "memRenders": 5000,
+        "rssGrowthBytes": -3932160,
+        "heapUsedGrowthBytes": -35450096
       }
     },
     {
       "name": "news-500/octane-tsrx",
       "ops": {
         "render": {
-          "score": 0.472217797504456,
-          "median": 0.442084,
-          "min": 0.41075,
-          "mean": 0.4753094401768317,
-          "p95": 0.471625,
-          "sd": 0.2728283201883093,
-          "rme": 0.7756703252346983,
-          "scoreRme": 1.2264146166804564,
-          "warmupRatio": 1.0115560906648635,
-          "samples": 21037,
-          "p99": 2.797333,
-          "opsPerSec": 2117.666901342412
+          "score": 0.4222465099505108,
+          "median": 0.370889,
+          "min": 0.307218,
+          "mean": 0.4210415733299646,
+          "p95": 0.508157,
+          "sd": 0.3264833725642542,
+          "rme": 0.9863555877182782,
+          "scoreRme": 1.57406550279737,
+          "warmupRatio": 0.9740092429016994,
+          "samples": 23742,
+          "p99": 2.955589,
+          "opsPerSec": 2368.284820441037
         }
       },
       "meta": {
-        "bodyBytes": 418692,
+        "bodyBytes": 418700,
         "hydrationMarkerPairs": 2,
         "memRenders": 5000,
-        "rssGrowthBytes": -34897920,
-        "heapUsedGrowthBytes": -63061208
+        "rssGrowthBytes": -32571392,
+        "heapUsedGrowthBytes": -67164192
       }
     },
     {
       "name": "news-500/react",
       "ops": {
         "render": {
-          "score": 1.1709136328743035,
-          "median": 1.079292,
-          "min": 1.005708,
-          "mean": 1.1721684763802631,
-          "p95": 1.287917,
-          "sd": 0.4541582334445703,
-          "rme": 0.822192015198712,
-          "scoreRme": 1.2996174649022627,
-          "warmupRatio": 1.0080842413707563,
-          "samples": 8531,
-          "p99": 3.613625,
-          "opsPerSec": 854.0339542765824
+          "score": 1.1395886752881634,
+          "median": 0.992811,
+          "min": 0.852176,
+          "mean": 1.1249163488921317,
+          "p95": 1.725462,
+          "sd": 0.5086056008387995,
+          "rme": 0.939813493128527,
+          "scoreRme": 1.3768115437377877,
+          "warmupRatio": 0.9774224758767882,
+          "samples": 8891,
+          "p99": 3.404887,
+          "opsPerSec": 877.5095977038678
         }
       },
       "meta": {
         "bodyBytes": 418658,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": -299139072,
-        "heapUsedGrowthBytes": -1612823816
+        "rssGrowthBytes": -87007232,
+        "heapUsedGrowthBytes": -84302104
       }
     },
     {
       "name": "news-500/preact",
       "ops": {
         "render": {
-          "score": 1.0368377625880534,
-          "median": 0.958083,
-          "min": 0.910791,
-          "mean": 1.0437183190689858,
-          "p95": 1.013417,
-          "sd": 2.228007400248352,
-          "rme": 4.2744867393328425,
-          "scoreRme": 4.717085855963652,
-          "warmupRatio": 1.0062156067436343,
-          "samples": 9581,
-          "p99": 2.7665,
-          "opsPerSec": 964.4710446346953
+          "score": 0.9703158368706791,
+          "median": 0.858709,
+          "min": 0.718705,
+          "mean": 0.9871887467417068,
+          "p95": 1.592912,
+          "sd": 0.6131485995642685,
+          "rme": 1.2096501109925863,
+          "scoreRme": 1.9144758303156575,
+          "warmupRatio": 1.0303705436691453,
+          "samples": 10128,
+          "p99": 2.93984,
+          "opsPerSec": 1030.5922690338168
         }
       },
       "meta": {
         "bodyBytes": 418658,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": -17006592,
-        "heapUsedGrowthBytes": -91383776
+        "rssGrowthBytes": 5918720,
+        "heapUsedGrowthBytes": -32682072
       }
     },
     {
       "name": "news-500/solid",
       "ops": {
         "render": {
-          "score": 0.7522743221856732,
-          "median": 0.680083,
-          "min": 0.610916,
-          "mean": 0.7310419367597611,
-          "p95": 0.819083,
-          "sd": 0.32686675000384496,
-          "rme": 0.7493301812035255,
-          "scoreRme": 1.1906861683040524,
-          "warmupRatio": 0.9322265161243212,
-          "samples": 13678,
-          "p99": 3.259042,
-          "opsPerSec": 1329.3023176632953
+          "score": 0.5407209323370686,
+          "median": 0.510012,
+          "min": 0.443496,
+          "mean": 0.5533362937399698,
+          "p95": 0.620169,
+          "sd": 0.2698512574625045,
+          "rme": 0.711128916080423,
+          "scoreRme": 1.1566982818913578,
+          "warmupRatio": 1.0376295436300182,
+          "samples": 18067,
+          "p99": 2.617262,
+          "opsPerSec": 1849.3828150463223
         }
       },
       "meta": {
         "bodyBytes": 423614,
         "hydrationMarkerPairs": 0,
         "memRenders": 5000,
-        "rssGrowthBytes": -38240256,
-        "heapUsedGrowthBytes": 36361960
+        "rssGrowthBytes": 54870016,
+        "heapUsedGrowthBytes": 46103176
       }
     },
     {
       "name": "news-500/svelte",
       "ops": {
         "render": {
-          "score": 0.46252999378179643,
-          "median": 0.363166,
-          "min": 0.339542,
-          "mean": 0.45218763788892924,
-          "p95": 0.399875,
-          "sd": 3.3794877846700233,
-          "rme": 9.850862434762327,
-          "scoreRme": 16.342791369320373,
-          "warmupRatio": 0.9515596388212941,
-          "samples": 22112,
-          "p99": 1.072042,
-          "opsPerSec": 2162.0219519682887
+          "score": 0.41102483233775455,
+          "median": 0.358325,
+          "min": 0.305646,
+          "mean": 0.4047514566661267,
+          "p95": 0.502898,
+          "sd": 0.2899109814422312,
+          "rme": 0.8934169402511414,
+          "scoreRme": 1.4010251882380707,
+          "warmupRatio": 0.9788244262609626,
+          "samples": 24692,
+          "p99": 2.709145,
+          "opsPerSec": 2432.943027583945
         }
       },
       "meta": {
         "bodyBytes": 421200,
         "hydrationMarkerPairs": 2,
         "memRenders": 5000,
-        "rssGrowthBytes": 586383360,
-        "heapUsedGrowthBytes": 579879840
+        "rssGrowthBytes": -46206976,
+        "heapUsedGrowthBytes": -79780840
       }
     },
     {
       "name": "news-500/ripple",
       "ops": {
         "render": {
-          "score": 0.6860852356130843,
-          "median": 0.642167,
-          "min": 0.59575,
-          "mean": 0.6996644750542305,
-          "p95": 0.743417,
-          "sd": 0.309233799959765,
-          "rme": 0.7246393194555051,
-          "scoreRme": 1.1166678365067748,
-          "warmupRatio": 1.0208412061023562,
-          "samples": 14291,
-          "p99": 2.538375,
-          "opsPerSec": 1457.5448473343142
+          "score": 0.5414618336063339,
+          "median": 0.498891,
+          "min": 0.438877,
+          "mean": 0.5458487541637097,
+          "p95": 0.617253,
+          "sd": 0.2868313758532483,
+          "rme": 0.761080607824441,
+          "scoreRme": 1.205053411622628,
+          "warmupRatio": 1.0027513938791455,
+          "samples": 18313,
+          "p99": 2.749832,
+          "opsPerSec": 1846.8522395006755
         }
       },
       "meta": {
         "bodyBytes": 466690,
         "hydrationMarkerPairs": 3002,
         "memRenders": 5000,
-        "rssGrowthBytes": 16662528,
-        "heapUsedGrowthBytes": -20966144
+        "rssGrowthBytes": 33456128,
+        "heapUsedGrowthBytes": 45629320
       }
     },
     {
       "name": "news-500/vue-vapor",
       "ops": {
         "render": {
-          "score": 0.39971509694447305,
-          "median": 0.374583,
-          "min": 0.345042,
-          "mean": 0.4060179941119128,
-          "p95": 0.418167,
-          "sd": 0.24289515539124368,
-          "rme": 0.7471928463184484,
-          "scoreRme": 1.1514165526887519,
-          "warmupRatio": 1.0256066849075545,
-          "samples": 24626,
-          "p99": 2.407041,
-          "opsPerSec": 2501.7819132783875
+          "score": 0.39178235146771223,
+          "median": 0.347485,
+          "min": 0.307811,
+          "mean": 0.3910440160078287,
+          "p95": 0.4249,
+          "sd": 0.33640046565189624,
+          "rme": 1.0548520785302065,
+          "scoreRme": 1.5957216122300923,
+          "warmupRatio": 0.9961160209076819,
+          "samples": 25550,
+          "p99": 2.916046,
+          "opsPerSec": 2552.4375874864095
         }
       },
       "meta": {
         "bodyBytes": 418674,
         "hydrationMarkerPairs": 1,
         "memRenders": 5000,
-        "rssGrowthBytes": -33210368,
-        "heapUsedGrowthBytes": -44767160
+        "rssGrowthBytes": 45547520,
+        "heapUsedGrowthBytes": -33846160
+      }
+    },
+    {
+      "name": "news-500/inferno",
+      "ops": {
+        "render": {
+          "score": 0.725382770245843,
+          "median": 0.650285,
+          "min": 0.569062,
+          "mean": 0.7229796551200472,
+          "p95": 1.015623,
+          "sd": 0.35742959818856584,
+          "rme": 0.8240258246854328,
+          "scoreRme": 1.3199022678130696,
+          "warmupRatio": 1.004427527557984,
+          "samples": 13828,
+          "p99": 2.568778,
+          "opsPerSec": 1378.5825098397156
+        }
+      },
+      "meta": {
+        "bodyBytes": 418658,
+        "hydrationMarkerPairs": 0,
+        "memRenders": 5000,
+        "rssGrowthBytes": -26910720,
+        "heapUsedGrowthBytes": 8554144
       }
     },
     {
       "name": "parallel-k4",
       "ops": {
         "render": {
-          "score": 4.696350242957749,
-          "median": 4.761875,
-          "min": 3.337666,
-          "mean": 4.700120040413545,
-          "p95": 4.900083,
-          "sd": 0.27394316191389845,
-          "rme": 0.24764055794461093,
-          "scoreRme": 0.3779435108097603,
-          "warmupRatio": 1.0021692077097966,
-          "samples": 2128,
-          "p99": 5.024291,
-          "opsPerSec": 212.93130798741336
+          "score": 4.147877868475991,
+          "median": 4.153232,
+          "min": 3.093336,
+          "mean": 4.177645226817048,
+          "p95": 4.37511,
+          "sd": 0.15818865690621378,
+          "rme": 0.15168330431243138,
+          "scoreRme": 0.20380619650441412,
+          "warmupRatio": 1.0155612209153722,
+          "samples": 2394,
+          "p99": 4.506638,
+          "opsPerSec": 241.0871370152996
         }
       },
       "meta": {
-        "bodyBytes": 23326,
-        "hydrationMarkerPairs": 4,
+        "bodyBytes": 23311,
+        "hydrationMarkerPairs": 3,
         "memRenders": 5000,
-        "rssGrowthBytes": 245760,
-        "heapUsedGrowthBytes": 15739880
+        "rssGrowthBytes": 1835008,
+        "heapUsedGrowthBytes": -19781016
       }
     },
     {
       "name": "parallel-k8",
       "ops": {
         "render": {
-          "score": 4.681700420374706,
-          "median": 4.741083,
-          "min": 3.365209,
-          "mean": 4.683383370960184,
-          "p95": 4.877875,
-          "sd": 0.26098157533651767,
-          "rme": 0.2363781179074392,
-          "scoreRme": 0.3678768562507371,
-          "warmupRatio": 1.0008925273495208,
-          "samples": 2135,
-          "p99": 4.996791,
-          "opsPerSec": 213.59760561526141
+          "score": 4.140080069358185,
+          "median": 4.135849,
+          "min": 3.083017,
+          "mean": 4.143555443661975,
+          "p95": 4.222333,
+          "sd": 0.10370995675337498,
+          "rme": 0.09984693485692094,
+          "scoreRme": 0.1416369735666922,
+          "warmupRatio": 0.998542360734544,
+          "samples": 2414,
+          "p99": 4.416518,
+          "opsPerSec": 241.5412222099909
         }
       },
       "meta": {
-        "bodyBytes": 23334,
-        "hydrationMarkerPairs": 4,
+        "bodyBytes": 23319,
+        "hydrationMarkerPairs": 3,
         "memRenders": 5000,
-        "rssGrowthBytes": -1261568,
-        "heapUsedGrowthBytes": -32796936
+        "rssGrowthBytes": 4325376,
+        "heapUsedGrowthBytes": -12156928
       }
     },
     {
       "name": "parallel-nested-d4",
       "ops": {
         "render": {
-          "score": 4.645600631887454,
-          "median": 4.696208,
-          "min": 3.205542,
-          "mean": 4.691031004221389,
-          "p95": 4.84525,
-          "sd": 2.5380122915911203,
-          "rme": 2.2966133706310874,
-          "scoreRme": 0.45078263028494975,
-          "warmupRatio": 1.0255771206653856,
-          "samples": 2132,
-          "p99": 5.28925,
-          "opsPerSec": 215.25741862871055
+          "score": 4.106300553038106,
+          "median": 4.096897,
+          "min": 3.041198,
+          "mean": 4.1222225008244155,
+          "p95": 4.268079,
+          "sd": 0.11685760380934235,
+          "rme": 0.11280704431716193,
+          "scoreRme": 0.10626359668738618,
+          "warmupRatio": 1.0010685495937703,
+          "samples": 2426,
+          "p99": 4.380521,
+          "opsPerSec": 243.5282043006169
         }
       },
       "meta": {
-        "bodyBytes": 736,
-        "hydrationMarkerPairs": 13,
+        "bodyBytes": 673,
+        "hydrationMarkerPairs": 9,
         "memRenders": 5000,
-        "rssGrowthBytes": 3080192,
-        "heapUsedGrowthBytes": 2997888
+        "rssGrowthBytes": 4718592,
+        "heapUsedGrowthBytes": 13823368
       }
     },
     {
       "name": "parallel-nested-d8",
       "ops": {
         "render": {
-          "score": 4.697932796014068,
-          "median": 4.758625,
-          "min": 3.282541,
-          "mean": 4.693123701548572,
-          "p95": 4.887334,
-          "sd": 0.297602561106237,
-          "rme": 0.2692396450415757,
-          "scoreRme": 0.3914762493208367,
-          "warmupRatio": 0.996472562415785,
-          "samples": 2131,
-          "p99": 5.308541,
-          "opsPerSec": 212.85957961093948
+          "score": 4.146914911340204,
+          "median": 4.109,
+          "min": 3.0581,
+          "mean": 4.125407226897687,
+          "p95": 4.186585,
+          "sd": 0.643023733548268,
+          "rme": 0.6205116522381757,
+          "scoreRme": 1.5321334119209724,
+          "warmupRatio": 0.9916637576685428,
+          "samples": 2424,
+          "p99": 4.24236,
+          "opsPerSec": 241.14311997706724
         }
       },
       "meta": {
-        "bodyBytes": 1240,
-        "hydrationMarkerPairs": 25,
+        "bodyBytes": 1113,
+        "hydrationMarkerPairs": 17,
         "memRenders": 5000,
-        "rssGrowthBytes": 5013504,
-        "heapUsedGrowthBytes": -3559088
+        "rssGrowthBytes": 4063232,
+        "heapUsedGrowthBytes": 2106744
       }
     },
     {
       "name": "waterfall-d1",
       "ops": {
         "render": {
-          "score": 0.044394150599998995,
-          "median": 0.042291,
-          "min": 0.038166,
-          "mean": 0.04385990107000021,
-          "p95": 0.049084,
-          "sd": 0.01314672195666897,
-          "rme": 0.13136839798563962,
-          "scoreRme": 0.22105461357685555,
-          "warmupRatio": 0.9698358487120089,
-          "samples": 200000,
-          "p99": 0.07625,
-          "opsPerSec": 22525.49010364493
+          "score": 0.05657509509486619,
+          "median": 0.054793,
+          "min": 0.050034,
+          "mean": 0.05690396128340548,
+          "p95": 0.061446,
+          "sd": 0.017228351039256806,
+          "rme": 0.14170036371681957,
+          "scoreRme": 0.20041415623652364,
+          "warmupRatio": 1.0075355119426217,
+          "samples": 175377,
+          "p99": 0.095009,
+          "opsPerSec": 17675.62207934748
         }
       },
       "meta": {
-        "bodyBytes": 30854,
-        "hydrationMarkerPairs": 5,
+        "bodyBytes": 30839,
+        "hydrationMarkerPairs": 4,
         "suspensePasses": 2,
         "memRenders": 5000,
-        "rssGrowthBytes": -327680,
-        "heapUsedGrowthBytes": 44834920
+        "rssGrowthBytes": 2490368,
+        "heapUsedGrowthBytes": 38378160
       }
     },
     {
       "name": "waterfall-d2",
       "ops": {
         "render": {
-          "score": 0.050315042510277276,
-          "median": 0.04925,
-          "min": 0.044459,
-          "mean": 0.051343088196753296,
-          "p95": 0.057833,
-          "sd": 0.015154169933377641,
-          "rme": 0.13114022819704163,
-          "scoreRme": 0.16976714879894528,
-          "warmupRatio": 1.0497921159996104,
-          "samples": 194599,
-          "p99": 0.085167,
-          "opsPerSec": 19874.77203851595
+          "score": 0.06677709438007383,
+          "median": 0.065393,
+          "min": 0.060244,
+          "mean": 0.06794318858383283,
+          "p95": 0.074761,
+          "sd": 0.01912575914489834,
+          "rme": 0.14393639925311708,
+          "scoreRme": 0.2219829157253388,
+          "warmupRatio": 1.0365520975820226,
+          "samples": 146932,
+          "p99": 0.108274,
+          "opsPerSec": 14975.194852119806
         }
       },
       "meta": {
-        "bodyBytes": 31056,
-        "hydrationMarkerPairs": 10,
+        "bodyBytes": 31143,
+        "hydrationMarkerPairs": 7,
         "suspensePasses": 3,
         "memRenders": 5000,
-        "rssGrowthBytes": 0,
-        "heapUsedGrowthBytes": 31143984
+        "rssGrowthBytes": -1114112,
+        "heapUsedGrowthBytes": -37599488
       }
     },
     {
       "name": "waterfall-d4",
       "ops": {
         "render": {
-          "score": 0.07176762197233438,
-          "median": 0.070167,
-          "min": 0.064125,
-          "mean": 0.07285755002150492,
-          "p95": 0.079958,
-          "sd": 0.10014675943977047,
-          "rme": 0.7274233820440721,
-          "scoreRme": 0.16909757512748966,
-          "warmupRatio": 1.0349768504389703,
-          "samples": 137171,
-          "p99": 0.106834,
-          "opsPerSec": 13933.860040471856
+          "score": 0.08930573416908509,
+          "median": 0.085551,
+          "min": 0.080742,
+          "mean": 0.08847827026188869,
+          "p95": 0.095409,
+          "sd": 0.02112889984173912,
+          "rme": 0.13931671383732122,
+          "scoreRme": 0.2385273633282197,
+          "warmupRatio": 0.9908610471982282,
+          "samples": 112872,
+          "p99": 0.127591,
+          "opsPerSec": 11197.48926879288
         }
       },
       "meta": {
-        "bodyBytes": 31470,
-        "hydrationMarkerPairs": 20,
+        "bodyBytes": 31761,
+        "hydrationMarkerPairs": 13,
         "suspensePasses": 5,
         "memRenders": 5000,
-        "rssGrowthBytes": -4096000,
-        "heapUsedGrowthBytes": 6976824
+        "rssGrowthBytes": 1048576,
+        "heapUsedGrowthBytes": 9450848
       }
     },
     {
       "name": "waterfall-d4-x32",
       "ops": {
         "render": {
-          "score": 2.496671167587473,
-          "median": 2.311542,
-          "min": 2.1735,
-          "mean": 2.4565246723163825,
-          "p95": 3.142834,
-          "sd": 0.3302233340443746,
-          "rme": 0.41294493885222305,
-          "scoreRme": 0.7072685509012557,
-          "warmupRatio": 0.9712164875550998,
-          "samples": 4071,
-          "p99": 3.500625,
-          "opsPerSec": 400.5333233235907
+          "score": 3.091282734630354,
+          "median": 2.817998,
+          "min": 2.642276,
+          "mean": 3.1137079041095967,
+          "p95": 4.449861,
+          "sd": 0.6470333615958623,
+          "rme": 0.7186494669349485,
+          "scoreRme": 1.1206840134630727,
+          "warmupRatio": 1.0348094689949803,
+          "samples": 3212,
+          "p99": 5.396565,
+          "opsPerSec": 323.49030672523617
         }
       },
       "meta": {
-        "bodyBytes": 31470,
-        "hydrationMarkerPairs": 20,
+        "bodyBytes": 31761,
+        "hydrationMarkerPairs": 13,
         "concurrency": 32,
         "suspensePasses": 5,
-        "rendersPerSec": 12817.066346354903,
+        "rendersPerSec": 10351.689815207557,
         "memRenders": 5024,
-        "rssGrowthBytes": 0,
-        "heapUsedGrowthBytes": -55622112
+        "rssGrowthBytes": 1441792,
+        "heapUsedGrowthBytes": 9757376
       }
     },
     {
       "name": "deopt-page/octane-fast",
       "ops": {
         "render": {
-          "score": 1.600821375801284,
-          "median": 1.575166,
-          "min": 1.455375,
-          "mean": 1.602883789549609,
-          "p95": 1.960625,
-          "sd": 0.12073536789431097,
-          "rme": 0.18690936049437182,
-          "scoreRme": 0.30427987995328987,
-          "warmupRatio": 1.008220744743408,
-          "samples": 6239,
-          "p99": 2.113625,
-          "opsPerSec": 624.6793147045869
+          "score": 1.6873277994137323,
+          "median": 1.55559,
+          "min": 1.43376,
+          "mean": 1.6755046903485238,
+          "p95": 2.362961,
+          "sd": 0.33730174230333737,
+          "rme": 0.5107573214099751,
+          "scoreRme": 0.7936774261887256,
+          "warmupRatio": 0.9259815781412415,
+          "samples": 5968,
+          "p99": 3.081002,
+          "opsPerSec": 592.653069751742
         }
       },
       "meta": {
-        "bodyBytes": 134189,
-        "hydrationMarkerPairs": 901,
+        "bodyBytes": 138997,
+        "hydrationMarkerPairs": 1201,
         "memRenders": 5000,
-        "rssGrowthBytes": 47054848,
-        "heapUsedGrowthBytes": 88194304
+        "rssGrowthBytes": 26906624,
+        "heapUsedGrowthBytes": 13401600,
+        "htmlFactoryCalls": 601,
+        "htmlFactoryCallBudget": 601
       }
     },
     {
       "name": "deopt-page/octane-deopt",
       "ops": {
         "render": {
-          "score": 3.6098068176991123,
-          "median": 3.453333,
-          "min": 3.205917,
-          "mean": 3.5405303854867296,
-          "p95": 4.234334,
-          "sd": 0.2778696392368132,
-          "rme": 0.2894140538987854,
-          "scoreRme": 0.4969875934878067,
-          "warmupRatio": 0.9630644829074516,
-          "samples": 2825,
-          "p99": 4.465042,
-          "opsPerSec": 277.0231346167713
+          "score": 4.269803119999997,
+          "median": 4.133445,
+          "min": 3.745475,
+          "mean": 4.324779932525946,
+          "p95": 5.511431,
+          "sd": 0.5442981608991394,
+          "rme": 0.5130208432671263,
+          "scoreRme": 0.7898400353268744,
+          "warmupRatio": 1.0334744584258557,
+          "samples": 2312,
+          "p99": 6.369598,
+          "opsPerSec": 234.2028360314657
         }
       },
       "meta": {
-        "bodyBytes": 148003,
-        "hydrationMarkerPairs": 1802,
+        "bodyBytes": 133611,
+        "hydrationMarkerPairs": 902,
         "memRenders": 5000,
-        "rssGrowthBytes": 84721664,
-        "heapUsedGrowthBytes": 42258112
+        "rssGrowthBytes": 57544704,
+        "heapUsedGrowthBytes": 105367568,
+        "htmlFactoryCalls": 0,
+        "htmlFactoryCallBudget": 0
       }
     },
     {
       "name": "escape-heavy",
       "ops": {
         "render": {
-          "score": 3.407902292999132,
-          "median": 3.376334,
-          "min": 2.90825,
-          "mean": 3.4578164329183876,
-          "p95": 4.219542,
-          "sd": 0.4606568266521126,
-          "rme": 0.4855483746269533,
-          "scoreRme": 0.7423719020935441,
-          "warmupRatio": 1.033018045036879,
-          "samples": 2892,
-          "p99": 4.529875,
-          "opsPerSec": 293.4356428159059
+          "score": 4.037665424400418,
+          "median": 3.904885,
+          "min": 3.511093,
+          "mean": 4.172052064246985,
+          "p95": 5.814592,
+          "sd": 0.8653730465308287,
+          "rme": 0.8303777411970235,
+          "scoreRme": 0.8436681470975484,
+          "warmupRatio": 1.0777835695100269,
+          "samples": 2397,
+          "p99": 6.613947,
+          "opsPerSec": 247.66787113087685
         }
       },
       "meta": {
-        "bodyBytes": 996364,
+        "bodyBytes": 996372,
         "hydrationMarkerPairs": 1,
         "memRenders": 5000,
-        "rssGrowthBytes": 97959936,
-        "heapUsedGrowthBytes": 126594616,
+        "rssGrowthBytes": -106143744,
+        "heapUsedGrowthBytes": -119431352,
         "regexEscapePasses": 0,
         "arraySnapshotCopies": 1,
-        "arraySnapshotEntries": 10000
+        "arraySnapshotEntries": 10000,
+        "htmlFactoryCalls": 1,
+        "htmlFactoryCallBudget": 1
       }
     }
   ],

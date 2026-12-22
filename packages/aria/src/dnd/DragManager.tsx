@@ -15,7 +15,7 @@
 import { announce } from '../live-announcer/LiveAnnouncer';
 
 import { ariaHideOutside } from '../overlays/ariaHideOutside';
-import {
+import type {
 	DragEndEvent,
 	DragItem,
 	DropActivateEvent,
@@ -31,7 +31,7 @@ import { getActiveElement, getEventTarget, nodeContains } from '../utils/shadowd
 import { getDragModality, getTypes } from './utils';
 import { isVirtualClick, isVirtualPointerEvent } from '../utils/isVirtualEvent';
 import type { LocalizedStringFormatter } from '@internationalized/string';
-import { RefObject, useEffect, useState } from '../compat/react';
+import { type RefObject, useEffect, useState } from '../compat/react';
 
 let dropTargets = new Map<Element, DropTarget>();
 let dropItems = new Map<Element, DroppableItem>();
@@ -532,8 +532,12 @@ class DragSession {
 
 		let minDistance = Infinity;
 		let nearest = -1;
+		let ancestor = -1;
 		for (let i = 0; i < this.validDropTargets.length; i++) {
 			let dropTarget = this.validDropTargets[i];
+			if (ancestor < 0 && nodeContains(dropTarget.element, this.dragTarget.element)) {
+				ancestor = i;
+			}
 			let rect = dropTarget.element.getBoundingClientRect();
 			let dx = rect.left - dragTargetRect.left;
 			let dy = rect.top - dragTargetRect.top;
@@ -544,7 +548,7 @@ class DragSession {
 			}
 		}
 
-		return nearest;
+		return ancestor >= 0 ? ancestor : nearest;
 	}
 
 	setCurrentDropTarget(dropTarget: DropTarget | null, item?: DroppableItem): void {

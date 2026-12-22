@@ -29,7 +29,7 @@
  */
 
 /** @import { Route, RootBoundaryOptions } from '@octanejs/app-core' */
-/** @import { ClientAssetEntry } from '../../types/production.d.ts' */
+/** @import { ClientAssetEntry } from '@octanejs/app-core/production' */
 
 import { get_route_entry_export_name, get_route_entry_path } from '../routes.js';
 
@@ -38,14 +38,22 @@ import { get_route_entry_export_name, get_route_entry_path } from '../routes.js'
  * @property {Route[]} routes - Route definitions from octane.config.ts
  * @property {string} octaneConfigPath - Absolute path to octane.config.ts
  * @property {RootBoundaryOptions} [rootBoundary] - Importable app-wide boundary entries
+ * @property {string} [data] - The config's `data` module: project-root ID of its store opener
+ * @property {string} [dataRootModuleId] - App-core's `DataRoot` module ID
  * @property {string[]} [rpcModulePaths] - Project-root module IDs containing `module server`
  * @property {Record<string, ClientAssetEntry>} [clientAssetMap] - Route entry path → built client asset paths
  * @property {string} [clientAssetMapFile] - JSON asset map, resolved beside the built server entry at runtime
+ * @property {import('@octanejs/app-core/production').ClientBuildManifest} [clientBuild] - Completed client compilation identity
+ * @property {string} [clientBuildFile] - Required completed client metadata, resolved beside the server entry
+ * @property {Record<string, unknown>} [independentHydrationManifest] - Completed client-build independent Hydrate manifest
+ * @property {string} [independentHydrationManifestFile] - Optional JSON manifest resolved beside the built server entry
+ * @property {string | null} [islandsEntry] - Template URL of the renderer-free bootstrap for `hydrate: 'islands'` routes
  * @property {Record<string, string>} [moduleImports] - Stable module ID → bundler import specifier
  * @property {((id: string) => string)} [resolveImport] - Fallback module-specifier mapper
  * @property {string} [configImportPath] - Bundler import specifier for octane.config.ts
  * @property {'handler' | 'manifest' | 'webworker'} [mode] - Emit a bootable handler, template-free manifest, or Web Worker factory module
  * @property {string} [serverRuntimeModuleId] - Renderer server runtime module ID
+ * @property {string} [routerServerModuleId] - `octane/router/server`, imported when a RouterRoute exists
  * @property {string} [staticRuntimeModuleId] - Renderer static runtime module ID
  * @property {string} [productionModuleId] - App-core production runtime module ID
  * @property {string} [configModuleId] - App-core config runtime module ID
@@ -62,14 +70,22 @@ export function generateServerEntry(options) {
 		routes,
 		octaneConfigPath,
 		rootBoundary = {},
+		data,
+		dataRootModuleId = '@octanejs/app-core/data-root',
 		rpcModulePaths = [],
 		clientAssetMap = {},
 		clientAssetMapFile,
+		clientBuild,
+		clientBuildFile,
+		independentHydrationManifest,
+		independentHydrationManifestFile,
+		islandsEntry = null,
 		moduleImports = {},
 		resolveImport,
 		configImportPath,
 		mode = 'handler',
 		serverRuntimeModuleId = 'octane/server',
+		routerServerModuleId = 'octane/router/server',
 		staticRuntimeModuleId = 'octane/static',
 		productionModuleId = '@octanejs/app-core/production',
 		configModuleId = '@octanejs/app-core/config',
@@ -91,7 +107,16 @@ export function generateServerEntry(options) {
 	/** @type {Map<string, string>} */
 	const boundary_imports = new Map();
 
+	let has_router = false;
 	for (const route of routes) {
+		if (route.type === 'router') {
+			// createHandler reads the route tree from `components` by its module ID.
+			has_router = true;
+			if (!page_imports.has(route.routes)) {
+				page_imports.set(route.routes, `_page_${page_imports.size}`);
+			}
+			continue;
+		}
 		if (route.type !== 'render') continue;
 		const entryPath = get_route_entry_path(route.entry);
 		if (entryPath && !page_imports.has(entryPath)) {
@@ -140,6 +165,19 @@ export function generateServerEntry(options) {
 			);
 		}
 	}
+	if (data) {
+		import_lines.push(
+			`import * as _data from ${JSON.stringify(import_specifier(data))};`,
+			`import { DataRoot } from ${JSON.stringify(dataRootModuleId)};`,
+		);
+	}
+	if (has_router) {
+		import_lines.push(`import * as _routerServer from ${JSON.stringify(routerServerModuleId)};`);
+	}
+	const router_dep = has_router ? '\trouter: _routerServer,\n' : '';
+	const data_entry = data
+		? `{ path: ${JSON.stringify(data)}, open: _data.default, Root: DataRoot }`
+		: 'null';
 
 	// The manifest maps MODULE PATHS to module namespaces; createHandler picks
 	// the export per-route with the same `get_component_export` dev uses.
@@ -168,10 +206,29 @@ export function generateServerEntry(options) {
 			return `\t${JSON.stringify(modulePath)}: ${varName}._$_server_$_,`;
 		})
 		.join('\n');
+	const independentHydrationSource = independentHydrationManifestFile
+		? `(() => {
+	try {
+		return JSON.parse(readFileSync(join(__dirname, ${JSON.stringify(independentHydrationManifestFile)}), 'utf-8'));
+	} catch (error) {
+		if (error && typeof error === 'object' && error.code === 'ENOENT') return null;
+		throw error;
+	}
+})()`
+		: JSON.stringify(independentHydrationManifest ?? null, null, '\t');
+	const clientBuildSource = clientBuildFile
+		? `(() => {
+	const value = JSON.parse(readFileSync(join(__dirname, ${JSON.stringify(clientBuildFile)}), 'utf-8'));
+	if (value == null) throw new Error('[octane] Completed client build metadata is required.');
+	return value;
+})()`
+		: JSON.stringify(clientBuild ?? null, null, '\t');
 
 	if (mode === 'manifest' || mode === 'webworker') {
 		const isWebWorker = mode === 'webworker';
-		const readsAssetFile = !isWebWorker && Boolean(clientAssetMapFile);
+		const readsAssetFile =
+			!isWebWorker &&
+			Boolean(clientAssetMapFile || independentHydrationManifestFile || clientBuildFile);
 		const assetFileImports = readsAssetFile
 			? `import { readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nimport { dirname, join } from 'node:path';\n`
 			: '';
@@ -185,7 +242,9 @@ export function generateServerEntry(options) {
 			? `const __dirname = dirname(fileURLToPath(import.meta.url));\n`
 			: '';
 		const clientAssets = readsAssetFile
-			? `JSON.parse(readFileSync(join(__dirname, ${JSON.stringify(clientAssetMapFile)}), 'utf-8'))`
+			? clientAssetMapFile
+				? `JSON.parse(readFileSync(join(__dirname, ${JSON.stringify(clientAssetMapFile)}), 'utf-8'))`
+				: JSON.stringify(clientAssetMap, null, '\t')
 			: JSON.stringify(clientAssetMap, null, '\t');
 		const runtime = isWebWorker
 			? `const runtime = octaneConfig.adapter?.runtime;
@@ -203,9 +262,15 @@ if (!runtime) {
 };`;
 		const workerFactory = isWebWorker
 			? `
-export function createWebWorkerHandler({ htmlTemplate, clientAssets = manifest.clientAssets }) {
+export function createWebWorkerHandler({
+	htmlTemplate,
+	clientAssets = manifest.clientAssets,
+	clientBuild = manifest.clientBuild,
+	independentHydration = manifest.independentHydration,
+}) {
+	if (!clientBuild) throw new Error('[octane] Completed client build metadata is required.');
 	return createHandler(
-		{ ...manifest, clientAssets },
+		{ ...manifest, clientAssets, clientBuild, independentHydration },
 		{ ...rendererDeps, htmlTemplate },
 	);
 }
@@ -222,6 +287,10 @@ export function createWebWorkerHandler({ htmlTemplate, clientAssets = manifest.c
 ${assetFileImports}${platformImports}import {
 	renderToReadableStream,
 	executeServerFunction,
+	executeServerFunctionStream,
+	executeServerFunctionBatch,
+	installSignalOwnerEnvironment,
+	retireSignalOwnerIdentity,
 	Suspense,
 	ErrorBoundary,
 	createElement,
@@ -270,6 +339,8 @@ ${rpc_entries}
 };
 
 ${assetDirectory}const clientAssets = ${clientAssets};
+const clientBuild = ${isWebWorker && clientBuildFile ? 'null' : clientBuildSource};
+const independentHydration = ${isWebWorker && independentHydrationManifestFile ? 'null' : independentHydrationSource};
 
 export const manifest = {
 	routes: octaneConfig.router.routes,
@@ -282,19 +353,26 @@ export const manifest = {
 	rootBoundary,
 	rootBoundaryEntries,
 	preHydrate: octaneConfig.router.preHydrate ?? null,
+	data: ${data_entry},
 	rpcModules,
 	runtime,
 	clientAssets,
+	clientBuild,
+	independentHydration,
+	islandsEntry: ${JSON.stringify(islandsEntry)},
 };
 
 export const rendererDeps = {
 	renderToReadableStream,
 	prerender,
 	executeServerFunction,
+	streamServerFunction: executeServerFunctionStream,
+	batchServerFunctions: executeServerFunctionBatch,
+	signalOwners: { install: installSignalOwnerEnvironment, retire: retireSignalOwnerIdentity },
 	Suspense,
 	ErrorBoundary,
 	createElement,
-};
+${router_dep}};
 ${workerFactory}
 `;
 	}
@@ -312,6 +390,10 @@ import { dirname, join, resolve } from 'node:path';
 import {
 	renderToReadableStream,
 	executeServerFunction,
+	executeServerFunctionStream,
+	executeServerFunctionBatch,
+	installSignalOwnerEnvironment,
+	retireSignalOwnerIdentity,
 	Suspense,
 	ErrorBoundary,
 	createElement,
@@ -380,6 +462,8 @@ const clientAssets = ${
 			? `JSON.parse(readFileSync(join(__dirname, ${JSON.stringify(clientAssetMapFile)}), 'utf-8'))`
 			: JSON.stringify(clientAssetMap, null, '\t')
 	};
+const independentHydration = ${independentHydrationSource};
+const clientBuild = ${clientBuildSource};
 
 export const handler = createHandler(
 	{
@@ -393,20 +477,29 @@ export const handler = createHandler(
 		rootBoundary,
 		rootBoundaryEntries,
 		preHydrate: octaneConfig.router.preHydrate ?? null,
+		data: ${data_entry},
 		rpcModules,
 		runtime,
 		clientAssets,
+		clientBuild,
+		independentHydration,
+		islandsEntry: ${JSON.stringify(islandsEntry)},
 	},
 	{
 		renderToReadableStream,
 		prerender,
 		htmlTemplate,
 		executeServerFunction,
+		streamServerFunction: executeServerFunctionStream,
+		batchServerFunctions: executeServerFunctionBatch,
+		signalOwners: { install: installSignalOwnerEnvironment, retire: retireSignalOwnerIdentity },
 		Suspense,
 		ErrorBoundary,
 		createElement,
-	},
+${router_dep && '\t' + router_dep}	},
 );
+
+const nodeRequestOptions = { trustProxy: octaneConfig.server.trustProxy };
 
 /**
  * Node-style (req, res) wrapper — for serverless platforms whose functions
@@ -414,14 +507,14 @@ export const handler = createHandler(
  */
 export async function nodeHandler(req, res) {
 	try {
-		const response = await handler(nodeRequestToWebRequest(req));
+		const response = await handler(nodeRequestToWebRequest(req, res, nodeRequestOptions));
 		await sendWebResponse(res, response);
 	} catch (error) {
 		console.error('[octane] Request error:', error);
-		if (!res.headersSent) {
-			res.statusCode = 500;
-			res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-		}
+		// sendWebResponse already aborted a response whose headers were sent.
+		if (res.headersSent) return;
+		res.statusCode = 500;
+		res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 		res.end('Internal Server Error');
 	}
 }
@@ -442,7 +535,7 @@ if (isMainModule) {
 	const staticDir = join(__dirname, '../client');
 	const server = octaneConfig.adapter?.serve
 		? octaneConfig.adapter.serve(handler, { static: { dir: staticDir } })
-		: createNodeServer(handler, { staticDir });
+		: createNodeServer(handler, { staticDir, trustProxy: octaneConfig.server.trustProxy });
 	server.listen(port);
 	console.log('[octane] Production server listening on port ' + port);
 }

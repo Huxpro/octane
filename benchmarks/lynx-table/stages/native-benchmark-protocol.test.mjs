@@ -269,7 +269,7 @@ test('Native tap receipt encloses action, transport ACK, two frames, and semanti
 	const measurement = nestedBlock(app, 'function measureNative(');
 	const start = measurement.indexOf('const startMs = Date.now()');
 	const action = measurement.indexOf('action()');
-	const flush = measurement.indexOf('stormEvidence) => flush().then');
+	const flush = measurement.search(/stormEvidence\) =>\s*flush\(\)\.then/);
 	const firstFrame = measurement.indexOf('nextNativeFrame()');
 	const secondFrame = measurement.indexOf('nextNativeFrame()', firstFrame + 1);
 	const postState = measurement.indexOf('__LYNX_BENCH_SNAPSHOT__?.()', secondFrame);

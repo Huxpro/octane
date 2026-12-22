@@ -11,21 +11,14 @@
     "integrity": "sha256:947436d0e52a8f4fa348aaf5708eafc8ae8395b986229f0fce5c91c81011c805",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/redux/src"],
       "include": ["\\.(?:ts|tsrx)$"],
       "exclude": ["\\.d\\.ts$"]
     },
-    "tests": {
-      "roots": ["packages/redux/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "tests": { "roots": ["packages/redux/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -68,7 +61,7 @@
         {
           "path": "packages/redux/tests/_fixtures/counter.tsrx",
           "role": "support",
-          "sha256": "8883f8aa185c44bfda8fe874530c9842e32b7d2b44558fbd515d87c7ba5a1b17"
+          "sha256": "bcde3ade2e591955f0f5c940afbdb66930b9468ccf0b8f2f065c164d6300e9dd"
         },
         {
           "path": "packages/redux/tests/differential/_setup.ts",
@@ -78,12 +71,12 @@
         {
           "path": "packages/redux/audit/test-classifications.json",
           "role": "support",
-          "sha256": "15bd6113cbbefba4697ac78e1795710a2c247447901ec6192891f1318c4c7059"
+          "sha256": "e2bebd1372785db130af843f419e07776048c83a78687d466fddae6b65b9d2d6"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

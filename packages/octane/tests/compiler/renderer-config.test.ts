@@ -112,10 +112,12 @@ describe('renderer configuration', () => {
 				native: {
 					module: '@octanejs/native/renderer',
 					validation: {
+						allowedTags: ['text', 'raw-text', 'text', 'label'],
 						textHosts: ['raw-text', 'raw-text'],
 						textParents: ['text', 'label', 'text'],
 						forbiddenGlobals: ['window', 'document', 'window'],
 						forbiddenImports: ['react-dom', '@browser/runtime', 'react-dom'],
+						forbiddenModuleBlocks: ['worker', 'server', 'worker'],
 						hostProps: {
 							view: ['bind*', 'className', 'bind*'],
 							'*': ['id', 'data-*'],
@@ -127,10 +129,12 @@ describe('renderer configuration', () => {
 		});
 
 		expect(config.registry.native.validation).toEqual({
+			allowedTags: ['label', 'raw-text', 'text'],
 			textHosts: ['raw-text'],
 			textParents: ['label', 'text'],
 			forbiddenGlobals: ['document', 'window'],
 			forbiddenImports: ['@browser/runtime', 'react-dom'],
+			forbiddenModuleBlocks: ['server', 'worker'],
 			hostProps: {
 				'*': ['data-*', 'id'],
 				text: ['value'],
@@ -147,11 +151,13 @@ describe('renderer configuration', () => {
 				native: {
 					module: '@octanejs/native/renderer',
 					validation: {
+						allowedTags: ['label', 'text', 'raw-text'],
 						hostProps: {
 							text: ['value'],
 							'*': ['data-*', 'id'],
 							view: ['className', 'bind*'],
 						},
+						forbiddenModuleBlocks: ['server', 'worker'],
 						forbiddenImports: ['react-dom', '@browser/runtime'],
 						forbiddenGlobals: ['window', 'document'],
 						textHosts: ['raw-text'],
@@ -303,6 +309,51 @@ describe('renderer configuration', () => {
 			module: '@octanejs/object-renderer',
 		});
 		expect(resolveRendererFromBundler(config, '/src/App.tsrx').id).toBe('dom');
+	});
+
+	it('preserves renderer selection across normalized, cloned, and mutable input', () => {
+		const config = {
+			registry: {
+				object: '@octanejs/object-renderer',
+				three: '@octanejs/three/renderer',
+			},
+			rules: [
+				{
+					include: 'src/scenes/**/*.{tsrx,tsx}',
+					exclude: '**/*.object.tsrx',
+					renderer: 'three',
+				},
+				{ include: '**/*.object.tsrx', renderer: 'object' },
+			],
+		};
+		const normalized = normalizeRendererConfig(config);
+		const cloned = JSON.parse(JSON.stringify(normalized));
+		const filenames = [
+			'/src/scenes/Hero.tsrx',
+			String.raw`\src\scenes\Hero.object.tsrx?raw`,
+			'/src/App.tsrx#client',
+		];
+
+		const expectedIds = ['three', 'object', 'dom'];
+		for (const input of [config, normalized, cloned]) {
+			expect(filenames.map((filename) => resolveRendererForFile(input, filename).id)).toEqual(
+				expectedIds,
+			);
+		}
+		expect(Object.keys(normalized)).toEqual([
+			'default',
+			'registry',
+			'rules',
+			'boundaries',
+			'signature',
+		]);
+
+		config.rules[0].renderer = 'object';
+		expect(resolveRendererForFile(config, '/src/scenes/Hero.tsrx').id).toBe('object');
+		config.rules[0].include = '**/*.{tsrx}';
+		expect(() => resolveRendererForFile(config, '/src/scenes/Hero.tsrx')).toThrow(
+			/braces must contain two or more/,
+		);
 	});
 
 	it('produces a stable cache signature without erasing semantic rule order', () => {
@@ -489,6 +540,16 @@ describe('renderer configuration', () => {
 				},
 			}),
 		).toThrow(/forbiddenImports\[0\].*package or project-root module ID/);
+		expect(() =>
+			normalizeRendererConfig({
+				registry: {
+					three: {
+						module: '@octanejs/three/renderer',
+						validation: { forbiddenModuleBlocks: ['client'] as never },
+					},
+				},
+			}),
+		).toThrow(/forbiddenModuleBlocks\[0\] must be "server", "worker" or "sharedWorker"/);
 		expect(() =>
 			normalizeRendererConfig({
 				registry: {

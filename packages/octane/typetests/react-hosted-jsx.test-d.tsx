@@ -21,8 +21,22 @@
  *     types cleanly at the child site.
  */
 import * as React from 'react';
-import type { ComponentBody, Scope } from '../src/index.js';
-import { OctaneCompat, type OctaneReactComponent } from '../src/react/index.js';
+import type { ComponentBody } from '../src/index.js';
+import type { Scope } from '../src/internal/client.js';
+import type { SignalOwner } from 'octane/signals';
+import { OctaneCompat, OctaneCompatInline, type OctaneReactComponent } from 'octane/react';
+import {
+	OctaneCompat as OctaneCompatServer,
+	OctaneCompatInline as OctaneCompatInlineServer,
+	type OctaneCompatComponentProps as ServerComponentProps,
+} from 'octane/react/server';
+
+type Equal<A, B> =
+	(<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+declare function expectType<T extends true>(): void;
+
+expectType<Equal<typeof OctaneCompatInline, typeof OctaneCompat>>();
+expectType<Equal<typeof OctaneCompatInlineServer, typeof OctaneCompatServer>>();
 
 interface GreetingProps {
 	name: string;
@@ -90,6 +104,82 @@ export type ScopeStaysInternal = Scope;
 // parameter, so island prop mistakes are call-site type errors with zero
 // per-island declarations.
 export const componentForm = <OctaneCompat component={RawGreeting} props={{ name: 'x' }} />;
+export const inlineComponentForm = (
+	<OctaneCompatInlineServer
+		component={RawGreeting}
+		props={{ name: 'x' }}
+		hostClassName="status"
+		hostStyle={{ display: 'inline' }}
+		hostRole="img"
+		hostAriaLabel="Status"
+	/>
+);
+export const inlineChildrenForm = (
+	<OctaneCompatInline hostClassName="status" hostStyle={{ display: 'inline' }} hostRole={undefined}>
+		<Greeting name="x" />
+	</OctaneCompatInline>
+);
+declare const browserOwner: SignalOwner;
+declare const browserOwnerOrUndefined: SignalOwner | undefined;
+export const explicitOwnerChild = (
+	<OctaneCompat clientSignalOwner={browserOwner}>
+		<Greeting name="x" />
+	</OctaneCompat>
+);
+export const explicitOwnerInline = (
+	<OctaneCompatInline
+		component={RawGreeting}
+		props={{ name: 'x' }}
+		clientSignalOwner={browserOwnerOrUndefined}
+	/>
+);
+export const invalidOwner = (
+	// @ts-expect-error — the browser option takes a signal owner
+	<OctaneCompat component={RawGreeting} props={{ name: 'x' }} clientSignalOwner="browser" />
+);
+declare const requestOwner: SignalOwner;
+declare const requestOwnerOrUndefined: SignalOwner | undefined;
+export const serverOwner: ServerComponentProps<GreetingProps> = {
+	component: RawGreeting,
+	props: { name: 'x' },
+	serverSignalOwner: requestOwner,
+};
+export const explicitServerChild = (
+	<OctaneCompatServer serverSignalOwner={requestOwner}>
+		<Greeting name="x" />
+	</OctaneCompatServer>
+);
+export const explicitServerInline = (
+	<OctaneCompatInlineServer
+		component={RawGreeting}
+		props={{ name: 'x' }}
+		serverSignalOwner={requestOwnerOrUndefined}
+	/>
+);
+export const invalidServerOwner = (
+	// @ts-expect-error — the server option takes a signal owner
+	<OctaneCompatServer component={RawGreeting} props={{ name: 'x' }} serverSignalOwner="request" />
+);
+export const clientOwnerOnServer: ServerComponentProps<GreetingProps> = {
+	component: RawGreeting,
+	props: { name: 'x' },
+	// @ts-expect-error — clientSignalOwner is browser-only
+	clientSignalOwner: browserOwner,
+};
+export const serverOwnerOnClient = (
+	// @ts-expect-error — serverSignalOwner is server-only
+	<OctaneCompat component={RawGreeting} props={{ name: 'x' }} serverSignalOwner={requestOwner} />
+);
+// @ts-expect-error — wrong island prop type in the inline component form
+export const inlineWrong = <OctaneCompatInline component={RawGreeting} props={{ name: 42 }} />;
+export const invalidHostStyle = (
+	// @ts-expect-error — the host style takes React style properties
+	<OctaneCompatInline component={RawGreeting} props={{ name: 'x' }} hostStyle="display:inline" />
+);
+export const invalidHostAriaLabel = (
+	// @ts-expect-error — the accessible name takes a string
+	<OctaneCompatInline component={RawGreeting} props={{ name: 'x' }} hostAriaLabel={42} />
+);
 // The tsrx-tsc view of a `.tsrx` export — `(props) => <octane element>` — is
 // equally accepted; the return type is deliberately unconstrained.
 declare const TsrxGreeting: (props: GreetingProps) => { $$typeOnly: true };

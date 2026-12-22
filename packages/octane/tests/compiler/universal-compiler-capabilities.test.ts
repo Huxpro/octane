@@ -1,6 +1,13 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { lynxMainThreadRenderer, lynxRenderer } from '../../../lynx/src/config.js';
+import { decodeMappings } from '../_source-map.js';
+import {
+	lynxMainThreadRenderer,
+	lynxRenderer,
+	lynxRenderers,
+	lynxRspeedyMainThreadRenderers,
+} from '../../../lynx/src/config.js';
+import { createOctaneCompiler } from '../../src/compiler/bundler.js';
 import { compile } from '../../src/compiler/compile.js';
 import { normalizeRendererConfig } from '../../src/compiler/renderers.js';
 
@@ -33,6 +40,14 @@ const extendedThreeComponent = `
 			<Disposable args={[item.id, version]} />
 		}
 	}
+`;
+
+const moduleBlockSource = (kind: string) => `
+	module ${kind} {
+		export function load() { return 1; }
+	}
+	import { load } from '${kind}';
+	export function Scene() @{ <view bindtap={() => load()} /> }
 `;
 
 function compiledUniversalForArguments(source: string, options: Record<string, any> = {}): any[] {
@@ -99,6 +114,151 @@ describe('universal compiler renderer capabilities', () => {
 		);
 	});
 
+	it('accepts whitespace between elements on a renderer that rejects authored text', () => {
+		const output = compile(
+			'export function Scene() @{ <group><mesh /> <mesh /></group> }',
+			'/src/Scene.object.tsrx',
+			{ renderer: baseRenderer, hmr: false },
+		).code;
+
+		expect(output).not.toContain('"kind": "text"');
+	});
+
+	it('compiles signal reads only for a renderer with the signal-bindings capability', () => {
+		const source = `import { signal$ } from 'octane/signals';
+			const count$ = signal$(0);
+			export function Scene() @{ <label value={count$}>{count$.get()}</label> }`;
+		const host = { ...baseRenderer, text: 'host' as const };
+		expect(() => compile(source, '/src/Scene.object.tsrx', { renderer: host, hmr: false })).toThrow(
+			/native signal reads support only the DOM client and server/,
+		);
+		const output = compile(source, '/src/Scene.object.tsrx', {
+			renderer: { ...host, capabilities: ['signal-bindings'] },
+			hmr: false,
+		}).code;
+		expect(output).toMatch(/enableUniversalNativeReads as (\w+)[\s\S]*\n\1\(1\);/);
+		expect(output).toContain('[count$, count$.get()]');
+	});
+
+	it('routes the client and server signal hook entries to the universal entry only with signal-bindings', () => {
+		const host = { ...baseRenderer, text: 'host' as const };
+		for (const entry of ['octane/signals/client', 'octane/signals/server']) {
+			const source = `import { useSignal$ } from '${entry}';
+				export function Scene() @{ const count$ = useSignal$(0); <label value={count$} /> }`;
+			const output = compile(source, '/src/Scene.object.tsrx', {
+				renderer: { ...host, capabilities: ['signal-bindings'] },
+				hmr: false,
+			}).code;
+			expect(output).toContain(`from "octane/signals/universal"`);
+			expect(output).not.toContain(`"${entry}"`);
+			expect(output).toMatch(/enableUniversalNativeReads as (\w+)[\s\S]*\n\1\(1\);/);
+			expect(() =>
+				compile(source, '/src/Scene.object.tsrx', { renderer: host, hmr: false }),
+			).toThrow(/native signal reads support only the DOM client and server/);
+		}
+	});
+
+	it('keeps the warm plan of a signals module off the DOM runtime', () => {
+		const source = `import { use } from 'octane';
+			import { signal$ } from 'octane/signals';
+			const count$ = signal$(0);
+			function Label() @{ <label value={count$} /> }
+			export function Scene({ load }) @{
+				SCENE_BODY<view><Label /><button onTap={() => count$.set(1)} /></view>
+			}`;
+		const output = compile(source.replace('SCENE_BODY', ''), '/src/Scene.object.tsrx', {
+			renderer: { ...baseRenderer, text: 'host' as const, capabilities: ['signal-bindings'] },
+			hmr: false,
+		}).code;
+		expect(output).toMatch(/warmChild as ([\w$]+)[\s\S]*\1\(Label, \{\}\)/);
+		expect(output).not.toContain('octane/internal/client');
+		expect(output).not.toMatch(/NativeReadWitness|nativeWarmMemo/);
+		// The DOM client keeps witnessing native reads in its warm plan.
+		const dom = compile(source.replace('SCENE_BODY', 'use(load());'), '/src/Scene.tsrx', {
+			hmr: false,
+		}).code;
+		expect(dom).toMatch(
+			/_\$beginNativeReadWitness\(true\);[\s\S]*_\$nativeWarmMemo\(\(\) => load\(\)/,
+		);
+	});
+
+	it('memoizes the creations of a signals module with the universal runtime', () => {
+		const source = `import { use, useMemo } from 'octane';
+			import { signal$ } from 'octane/signals';
+			const count$ = signal$(0);
+			export function Scene({ load, items }) @{
+				const data = use(load());
+				const total = useMemo(() => items.length + count$.value);
+				<view><label value={count$} /><text>{data}{total}</text></view>
+			}`;
+		const output = compile(source, '/src/Scene.object.tsrx', {
+			renderer: { ...baseRenderer, text: 'host' as const, capabilities: ['signal-bindings'] },
+			hmr: false,
+		}).code;
+		expect(output).not.toContain('octane/internal/client');
+		expect(output).not.toContain('nativePuMemo');
+		expect(output).toMatch(/useMemo as ([\w$]+)[\s\S]*\1\(\(\) => load\(\), \[load\]/);
+		expect(output).toMatch(/useMemo\(\(\) => items\.length \+ count\$\.value, \[items\.length\]/);
+		// The DOM client keeps witnessing native reads in its creation caches.
+		const dom = compile(source, '/src/Scene.tsrx', { hmr: false }).code;
+		expect(dom).toMatch(/_\$nativePuTake1\([\s\S]*\(\) => load\(\)[\s\S]*_\$nativePuPub\(/);
+		expect(dom).toMatch(/_\$nativePuMemo\(\(\) => items\.length \+ count\$\.value/);
+	});
+
+	it('imports the native warm memo only for a warm plan with creations', () => {
+		const source = `import { signal$ } from 'octane/signals';
+			import { Label } from './Label.tsrx';
+			const count$ = signal$(0);
+			export function Scene() @{ <view><Label /><button onClick={() => count$.set(1)} /></view> }`;
+		const dom = compile(source, '/src/Scene.tsrx', { hmr: false }).code;
+		expect(dom).toMatch(/_\$beginNativeReadWitness\(true\);[\s\S]*_\$warmChild\(Label, \{\}\)/);
+		expect(dom).not.toContain('nativeWarmMemo');
+	});
+
+	it('keeps a scoped class handle bindable and its pure rows memoized in a signals module', () => {
+		const source = `import { signal$ } from 'octane/signals';
+			const tone$ = signal$('row');
+			export function Scene({ rows }) @{
+				<list>
+					<style>.row { color: red; }</style>
+					@for (const row of rows; key row.id) {
+						<item class={row.tone$}>{row.label as string}</item>
+					}
+				</list>
+			}`;
+		const output = compile(source, '/src/Scene.object.tsrx', {
+			renderer: {
+				...baseRenderer,
+				text: 'host' as const,
+				capabilities: ['scoped-styles', 'signal-bindings'],
+				registerUniversalStyles: true,
+			},
+			hmr: false,
+		}).code;
+		expect(output).toMatch(/universalScopedClass as (\w+)[\s\S]*\1\(row\.tone\$, "tsrx-\w+"\)/);
+		expect(output).not.toContain('NormalizeClass(row.tone$)');
+		// The row reads only its item: the memo inputs list stays present (and empty).
+		expect(output).toMatch(/\[\],\s*false\s*\)/);
+	});
+
+	it('keeps a same-line space between elements only where the host may parent text', () => {
+		const source = `export function Scene() @{
+			<view><text><raw-text text="a" /> <raw-text text="b" /></text> <text>c</text></view>
+		}`;
+		const output = compile(source, '/src/Scene.lynx.tsrx', {
+			renderer: resolvedLynxRenderer,
+			hmr: false,
+		}).code;
+
+		expect(output.match(/"kind": "text", "value": " "/g)).toHaveLength(1);
+		const host = compile(
+			'export function Scene() @{ <group><mesh />\n<mesh /> <mesh /></group> }',
+			'/src/Scene.object.tsrx',
+			{ renderer: { ...baseRenderer, text: 'host' as const }, hmr: false },
+		).code;
+		expect(host.match(/"kind": "text", "value": " "/g)).toHaveLength(1);
+	});
+
 	it('lowers or omits authored text according to the typed renderer policy', () => {
 		const source = 'export function Scene() @{ <label>authored text</label> }';
 		const host = compile(source, '/src/Scene.object.tsrx', {
@@ -121,7 +281,7 @@ describe('universal compiler renderer capabilities', () => {
 			{ renderer: resolvedLynxRenderer, hmr: false },
 		).code;
 
-		expect(legal).toContain('"kind": "text", "value": "Hello"');
+		expect(legal).toContain('"kind": "text", "value": "Hello "');
 		expect(legal).toContain('"type": "raw-text"');
 		expect(() =>
 			compile('export function Scene() @{ <view>illegal</view> }', '/src/Illegal.lynx.tsrx', {
@@ -148,6 +308,35 @@ describe('universal compiler renderer capabilities', () => {
 			{ renderer: resolvedLynxRenderer, hmr: false },
 		).code;
 		expect(componentOwned).toContain('"type": "raw-text"');
+	});
+
+	// Lynx has no web Worker and no server RPC transport.
+	it.each([
+		['background', lynxRenderers, '/project/src/Scene.lynx.tsrx'],
+		['main-thread', lynxRspeedyMainThreadRenderers, '/project/src/Scene.tsrx'],
+	])('rejects module blocks with the Lynx %s renderer preset', (_, renderers, id) => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, renderers });
+		for (const kind of ['server', 'worker']) {
+			expect(() => compiler.transform(moduleBlockSource(kind), id)).toThrow(
+				expect.objectContaining({
+					code: 'OCTANE_RENDERER_VALIDATION',
+					message: expect.stringContaining(`renderer "lynx" forbids \`module ${kind}\``),
+				}),
+			);
+		}
+	});
+
+	it('keeps module blocks on a universal renderer that does not forbid them', () => {
+		for (const kind of ['server', 'worker']) {
+			const { code } = compile(moduleBlockSource(kind), '/src/Scene.object.tsrx', {
+				renderer: baseRenderer,
+				hmr: false,
+			});
+			const sources = parseModule(code, '/dist/Scene.object.js')
+				.body.filter((statement) => statement.type === 'ImportDeclaration')
+				.map((statement) => statement.source.value);
+			expect(sources).toContain(`octane/internal/${kind}-rpc`);
+		}
 	});
 
 	it('lowers Activity only for renderers that advertise visibility', () => {
@@ -199,6 +388,57 @@ describe('universal compiler renderer capabilities', () => {
 		);
 	});
 
+	it('maps each universal sheet to its own authored block', () => {
+		const source = `export function A() @{ <><style>view { color: red; }</style><view /></> }
+export function B() @{ <><style>view { color: blue; }</style><view /></> }`;
+		const options = { renderer: { ...baseRenderer, capabilities: ['scoped-styles'] }, hmr: false };
+		const result = compile(source, '/src/Styles.object.tsrx', options);
+		const mappings = decodeMappings(result.map.mappings);
+		const lines = result.code.split('\n');
+		for (const [line, color] of ['red', 'blue'].entries()) {
+			const generatedLine = lines.findIndex((text) => text.includes(`color: ${color}`));
+			const generatedColumn = lines[generatedLine].lastIndexOf(
+				'"',
+				lines[generatedLine].indexOf(`color: ${color}`),
+			);
+			const mapping = mappings[generatedLine]
+				.filter((segment) => segment[0] <= generatedColumn)
+				.at(-1);
+			expect(mapping?.slice(2, 4)).toEqual([line, source.split('\n')[line].indexOf('<style>')]);
+		}
+	});
+
+	it.each([
+		'const theme = <style>.row { color: red }</style>;',
+		'const base = <style>.row { color: red }</style>; const theme = base;',
+	])('diagnoses owner theme captures across renderer boundaries', (setup) => {
+		expect(() =>
+			compile(
+				`import { Canvas } from 'bridge'; ${setup}
+			export function App() @{ <Canvas><view class={theme.row} /></Canvas> }`,
+				'/src/Boundary.tsrx',
+				{
+					hmr: false,
+					rendererRegistry: { object: { ...baseRenderer, capabilities: ['scoped-styles'] } },
+					rendererBoundaries: {
+						bridge: { Canvas: { ownerRenderer: 'dom', childRenderer: 'object', prop: 'children' } },
+					},
+				},
+			),
+		).toThrow(/theme.*renderer boundary.*declare.*inside.*universal/i);
+	});
+
+	it.each(['<style>{css}</style>', '<style href="a.css" precedence="default" />'])(
+		'diagnoses style resources outside the static CSS contract: %s',
+		(output) => {
+			expect(() =>
+				compile(`export function Scene({css}) @{ ${output} }`, '/src/Scene.object.tsrx', {
+					renderer: { ...baseRenderer, capabilities: ['scoped-styles'] },
+					hmr: false,
+				}),
+			).toThrow(/supports static raw CSS blocks, not browser <style>/);
+		},
+	);
 	it('keeps scoped styles behind an explicit renderer style/assets capability', () => {
 		expect(() =>
 			compile(
@@ -209,8 +449,38 @@ describe('universal compiler renderer capabilities', () => {
 				{ renderer: { ...baseRenderer, text: 'host' }, hmr: false },
 			),
 		).toThrow(
-			/scoped <style> requires a renderer style\/assets capability\. at \/src\/Scene\.object\.tsrx:/,
+			/scoped <style> requires renderer capabilities: \["scoped-styles"\] and a registerUniversalStyles export\. at \/src\/Scene\.object\.tsrx:/,
 		);
+	});
+
+	it('rejects `<style apply={theme} />` on a renderer without a style capability the same way', () => {
+		// RFC tsrx-org/RFCs#1 themes are scoped styles too: applying an imported
+		// theme trips the same universal diagnostic as an authored block…
+		expect(() =>
+			compile(
+				`import { theme } from './theme.tsrx';
+				export function Scene() @{
+					<><node /><style apply={theme} /></>
+				}`,
+				'/src/Scene.object.tsrx',
+				{ renderer: { ...baseRenderer, text: 'host' }, hmr: false },
+			),
+		).toThrow(
+			/scoped <style> requires renderer capabilities: \["scoped-styles"\] and a registerUniversalStyles export\. at \/src\/Scene\.object\.tsrx:/,
+		);
+		// …and declaring a theme in the universal module itself is rejected before
+		// the template is even reached (a module-level `<style>` value cannot be
+		// lowered to a universal plan).
+		expect(() =>
+			compile(
+				`export const theme = <style>.node { color: red; }</style>;
+				export function Scene() @{
+					<><node /><style apply={theme} /></>
+				}`,
+				'/src/Scene.object.tsrx',
+				{ renderer: { ...baseRenderer, text: 'host' }, hmr: false },
+			),
+		).toThrow(/Octane universal compiler: .* at \/src\/Scene\.object\.tsrx:1:/);
 	});
 });
 
@@ -280,7 +550,7 @@ describe('component-owned Lynx template rows', () => {
 		for (const renderer of [resolvedLynxRenderer, resolvedLynxMainThreadRenderer]) {
 			const args = compiledUniversalForArguments(source, { renderer });
 
-			expect(args[10]).toMatchObject({
+			expect(args[13]).toMatchObject({
 				type: 'ArrayExpression',
 				elements: [
 					{ type: 'Identifier', name: 'selected' },
@@ -308,7 +578,7 @@ describe('component-owned Lynx template rows', () => {
 			{ renderer: resolvedLynxRenderer },
 		);
 
-		expect(args[10]).toMatchObject({
+		expect(args[13]).toMatchObject({
 			type: 'ArrayExpression',
 			elements: [
 				{ type: 'Identifier', name: 'selected' },
@@ -376,8 +646,8 @@ describe('component-owned Lynx template rows', () => {
 			...options,
 		});
 
-		expect(args[10]).toBeUndefined();
-		expect(args[11]).toBeUndefined();
+		expect(args[13]).toBeUndefined();
+		expect(args[14]).toBeUndefined();
 	});
 
 	it('certifies index-dependent props because retained rows carry their committed order', () => {
@@ -388,7 +658,7 @@ describe('component-owned Lynx template rows', () => {
 			{ renderer: resolvedLynxRenderer },
 		);
 
-		expect(args[10]).toMatchObject({
+		expect(args[13]).toMatchObject({
 			type: 'ArrayExpression',
 			elements: [{}, {}, {}, { type: 'Literal', value: false }, { type: 'Literal', value: 'id' }],
 		});
@@ -452,8 +722,8 @@ export function App({ rows, selected }) @{
 		`;
 		for (const renderer of [resolvedLynxRenderer, resolvedLynxMainThreadRenderer]) {
 			const args = compiledUniversalForArguments(directSource, { renderer });
-			expect(args[10]).toMatchObject({ type: 'UnaryExpression', operator: 'void' });
-			expect(args[11]).toMatchObject({
+			expect(args[13]).toMatchObject({ type: 'UnaryExpression', operator: 'void' });
+			expect(args[14]).toMatchObject({
 				type: 'ArrayExpression',
 				elements: [
 					{ type: 'Identifier', name: 'depth' },
@@ -479,7 +749,7 @@ export function App({ rows, selected }) @{
 			}
 		`;
 		const args = compiledUniversalForArguments(candidate, { renderer: resolvedLynxRenderer });
-		expect(args[11]).toBeUndefined();
+		expect(args[14]).toBeUndefined();
 	});
 
 	it('does not grant host template programs to the narrow main-thread capability', () => {
@@ -494,7 +764,12 @@ export function App({ rows, selected }) @{
 			{ renderer: resolvedLynxMainThreadRenderer },
 		);
 
-		expect(args).toHaveLength(3);
+		// Every optional slot stays empty; only the pure row's memo inputs follow.
+		expect(args.slice(3, 11).every((arg) => arg.type === 'UnaryExpression')).toBe(true);
+		expect(args.slice(11)).toMatchObject([
+			{ type: 'ArrayExpression' },
+			{ type: 'Literal', value: false },
+		]);
 	});
 
 	it.each([
@@ -504,7 +779,6 @@ export function App({ rows, selected }) @{
 			source,
 			{ renderer: { ...resolvedLynxRenderer, capabilities: [] } },
 		],
-		['an explicit key', source.replace('row={row}', 'key={row.id} row={row}'), {}],
 		['a ref', source.replace('row={row}', 'ref={onSelect} row={row}'), {}],
 		['a spread', source.replace('row={row}', '{...row}'), {}],
 		['a prototype-sensitive prop', source.replace('row={row}', '__proto__={row} row={row}'), {}],
@@ -522,6 +796,17 @@ export function App({ rows, selected }) @{
 			});
 
 			expect(args[9]).toBeUndefined();
+		}
+	});
+
+	it('proves the scope redundant when the row key is written on the root', () => {
+		// A key on the row's only root is the row key, so it compiles exactly as
+		// the header spelling does rather than as a keyed component.
+		const keyed = source.replace('row={row}', 'key={row.id} row={row}');
+		for (const renderer of [resolvedLynxRenderer, resolvedLynxMainThreadRenderer]) {
+			const args = compiledUniversalForArguments(keyed, { renderer });
+			expect(args[9]).toMatchObject({ type: 'Literal', value: true });
+			expect(args).toEqual(compiledUniversalForArguments(source, { renderer }));
 		}
 	});
 });
@@ -631,7 +916,6 @@ describe('constructor-backed Three components in keyed loops', () => {
 		['a ref', '<Disposable ref={reference} args={[item.id, version]} />'],
 		['spread props', '<Disposable {...extra} args={[item.id, version]} />'],
 		['an event handler', '<Disposable onClick={handler} args={[item.id, version]} />'],
-		['an explicit key', '<Disposable key={item.id} args={[item.id, version]} />'],
 		['explicit children', '<Disposable children={child} args={[item.id, version]} />'],
 		['host attachment', '<Disposable attach="material" args={[item.id, version]} />'],
 		['a prototype-sensitive prop', '<Disposable __proto__={prototype} />'],
@@ -644,6 +928,18 @@ describe('constructor-backed Three components in keyed loops', () => {
 		);
 
 		expect(compiledUniversalForArguments(source)).toHaveLength(3);
+	});
+
+	it('elides item owners when the row key is written on the root', () => {
+		// A key on the row's only root is the row key, not a component key.
+		const source = extendedThreeComponent.replace(
+			'<Disposable args={[item.id, version]} />',
+			'<Disposable key={item.id} args={[item.id, version]} />',
+		);
+		const args = compiledUniversalForArguments(source);
+
+		expect(args.slice(3, 6).map((argument) => argument.value)).toEqual([null, true, true]);
+		expect(args).toEqual(compiledUniversalForArguments(extendedThreeComponent));
 	});
 
 	it.each([
@@ -693,6 +989,46 @@ describe('compact intrinsic host loops', () => {
 
 		expect(args).toHaveLength(3);
 		expect(args[2].body.type).toBe('BlockStatement');
+	});
+});
+
+describe('universal @for without an explicit key', () => {
+	const unkeyed = `
+		export function Scene({ items }) @{
+			@for (const item of items) {
+				<mesh name={item.name} />
+			}
+		}
+	`;
+
+	it('keys the range by position instead of rejecting the loop', () => {
+		const args = compiledUniversalForArguments(unkeyed);
+
+		expect(args[1]).toMatchObject({
+			type: 'ArrowFunctionExpression',
+			params: [{ type: 'Identifier' }, { type: 'Identifier' }],
+		});
+		expect(args[1].body).toMatchObject({
+			type: 'Identifier',
+			name: args[1].params[1].name,
+		});
+	});
+
+	it('keeps the compact leaf plan that a keyed loop over the same body gets', () => {
+		const args = compiledUniversalForArguments(unkeyed);
+
+		expect(args.slice(3, 6).map((argument) => argument.value)).toEqual([null, true, true]);
+		expect(args[6]).toMatchObject({ type: 'UnaryExpression', operator: 'void' });
+		expect(args[7]?.type).toBe('Identifier');
+	});
+
+	it('honours a declared index binding in the positional key', () => {
+		const args = compiledUniversalForArguments(
+			unkeyed.replace('@for (const item of items)', '@for (const item of items; index i)'),
+		);
+
+		expect(args[1].params[1]).toMatchObject({ type: 'Identifier', name: 'i' });
+		expect(args[1].body).toMatchObject({ type: 'Identifier', name: 'i' });
 	});
 });
 
@@ -912,5 +1248,157 @@ describe('tree-shakable Three intrinsic registration', () => {
 
 		expect(namedThreeImports(component)).toEqual(['Mesh']);
 		expect(namedThreeImports(unknown)).toEqual([]);
+	});
+});
+
+describe('universal renderer helper imports', () => {
+	// Bundlers reject an import of a missing export even when nothing calls it,
+	// and a standalone renderer runtime such as the Lynx main thread exports only
+	// the helpers its renderer can emit.
+	function unreferencedImports(code: string, module: string): string[] {
+		const imported: string[] = [];
+		const referenced = new Set<string>();
+		const seen = new WeakSet<object>();
+		const visit = (node: any) => {
+			if (node === null || typeof node !== 'object' || seen.has(node)) return;
+			seen.add(node);
+			if (Array.isArray(node)) {
+				for (const child of node) visit(child);
+				return;
+			}
+			if (node.type === 'Identifier') referenced.add(node.name);
+			for (const [key, child] of Object.entries(node)) {
+				if (key !== 'loc' && key !== 'metadata' && key !== 'parent') visit(child);
+			}
+		};
+		for (const statement of parseModule(code, '/dist/App.js').body) {
+			if (statement.type !== 'ImportDeclaration') {
+				visit(statement);
+			} else if (statement.source.value === module) {
+				for (const specifier of statement.specifiers ?? []) imported.push(specifier.local.name);
+			}
+		}
+		return imported.filter((name) => !referenced.has(name));
+	}
+
+	const sources = {
+		plain: `export function App() @{ <view id="simple" /> }`,
+		setupBlock: `
+			export function App(props) @{
+				<view>@{
+					const value = props.label;
+					<text>{value as string}</text>
+				}</view>
+			}
+		`,
+		controlFlow: `
+			export function App(props) @{
+				<view>
+					@if (props.show) {
+						<text>{'shown'}</text>
+					} @else {
+						<text>{'hidden'}</text>
+					}
+					@for (const item of props.items; key item.id) {
+						<view id={item.id} />
+					}
+				</view>
+			}
+		`,
+	};
+
+	it.each([
+		[
+			'the Lynx main thread',
+			resolvedLynxMainThreadRenderer,
+			{ runtime: 'lynx', thread: 'main-thread' },
+		],
+		['Lynx background', resolvedLynxRenderer, { runtime: 'lynx', thread: 'background' }],
+		['an object renderer', { ...baseRenderer, text: 'host' }, undefined],
+	] as const)(
+		'imports from %s only the helpers the compiled module references',
+		(_name, renderer, universalRuntime) => {
+			for (const [source, text] of Object.entries(sources)) {
+				for (const hmr of [false, true]) {
+					const { code } = compile(text, '/src/App.lynx.tsrx', { renderer, hmr, universalRuntime });
+					expect({ source, hmr, unreferenced: unreferencedImports(code, renderer.module) }).toEqual(
+						{ source, hmr, unreferenced: [] },
+					);
+				}
+			}
+		},
+	);
+});
+
+describe('universal named default component expressions', () => {
+	// The module-scope runtime bindings a compiled module declares, and the one
+	// its default export reads.
+	function moduleBindings(code: string) {
+		const declared: string[] = [];
+		let defaultLocal: string | undefined;
+		for (const statement of parseModule(code, '/dist/App.js').body) {
+			if (statement.type === 'ImportDeclaration') {
+				for (const specifier of statement.specifiers ?? []) declared.push(specifier.local.name);
+				continue;
+			}
+			if (statement.type === 'ExportDefaultDeclaration') {
+				defaultLocal = statement.declaration.name;
+				continue;
+			}
+			for (const specifier of statement.specifiers ?? []) {
+				if ((specifier.exported.name ?? specifier.exported.value) === 'default') {
+					defaultLocal = specifier.local.name;
+				}
+			}
+			const declaration =
+				statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+			if (declaration?.type === 'VariableDeclaration') {
+				for (const declarator of declaration.declarations) declared.push(declarator.id.name);
+			} else if (
+				declaration?.type === 'FunctionDeclaration' ||
+				declaration?.type === 'ClassDeclaration'
+			) {
+				declared.push(declaration.id.name);
+			}
+		}
+		return { declared, defaultLocal };
+	}
+
+	const component = 'export default (function Counter() @{ <node /> })';
+
+	// `export default (function Counter() @{…})` binds `Counter` only inside the
+	// component. Its compiled module binding must neither redeclare a module
+	// `Counter` nor capture a read of `Counter` the module leaves unbound.
+	it.each([
+		['an import of its name', `import Counter from './counter.js';`, 1],
+		['a class of its name', 'class Counter {}', 1],
+		['an unbound JSX element of its name', 'export function Other() @{ <Counter /> }', 0],
+		['an unbound JSX member of its name', 'export function Other() @{ <Counter.Item /> }', 0],
+	])('binds the component apart from %s', (_label, prelude, count) => {
+		for (const hmr of [false, 'vite', 'webpack'] as const) {
+			const { code } = compile(`${prelude}\n${component}`, '/src/App.tsrx', {
+				renderer: baseRenderer,
+				hmr,
+			});
+			const { declared, defaultLocal } = moduleBindings(code);
+			expect(declared.filter((name) => name === 'Counter')).toHaveLength(count);
+			expect(defaultLocal).not.toBe('Counter');
+			expect(declared).toContain(defaultLocal);
+		}
+	});
+
+	it('keeps the component bound by its own name when the module does not claim it', () => {
+		const prelude = `
+			type Counter = number;
+			const read = (): Counter => { const Counter = 2; return Counter; };
+			const record = { Counter: read() };
+			export const pick = () => record.Counter;
+		`;
+		for (const source of [component, `${prelude}\n${component}`]) {
+			for (const hmr of [false, 'vite'] as const) {
+				const { code } = compile(source, '/src/App.tsrx', { renderer: baseRenderer, hmr });
+				expect(moduleBindings(code).defaultLocal).toBe('Counter');
+			}
+		}
 	});
 });

@@ -72,7 +72,8 @@ export default defineCommand({
 			short: 't',
 			choices: Object.keys(MODES),
 			placeholder: '<name>',
-			description: 'spa for a client-only app, fullstack for routing and SSR.',
+			description:
+				'spa for a client-only app, fullstack for routing and SSR, data for fullstack with octane/data.',
 		},
 		install: {
 			type: 'boolean',
@@ -84,6 +85,12 @@ export default defineCommand({
 			choices: PACKAGE_MANAGERS,
 			placeholder: '<name>',
 			description: 'Install with this one instead of the one that ran the command.',
+		},
+		typescript: {
+			type: 'string',
+			placeholder: '<version-or-range>',
+			description:
+				'Choose a supported TypeScript version or range; use "next" for the 7.1 nightly.',
 		},
 	},
 
@@ -153,6 +160,7 @@ export default defineCommand({
 				title: 'octane create',
 				mode: input.flags.template,
 				modeFlag: '--template',
+				typescript: input.flags.typescript,
 				install: input.flags.install,
 				packageManager,
 			});

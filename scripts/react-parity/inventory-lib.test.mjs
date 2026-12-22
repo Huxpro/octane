@@ -18,6 +18,9 @@ test('distinguishes custom registrars from render helpers with test-prefixed nam
 			testCustomMatrix('custom helper', () => {});
 			testNamedCase(getTitle(), handler);
 			await testRender(<App />, {width: 10, height: 6});
+			it('hydrates', async () => {
+				await testSSR(__filename, '<App />', () => {});
+			});
 		`),
 		[
 			{ name: 'testCustomMatrix', occurrences: 1 },
@@ -27,6 +30,20 @@ test('distinguishes custom registrars from render helpers with test-prefixed nam
 });
 
 describe('extractTestCases', () => {
+	test('counts conditional direct registrar aliases and retains their gate', () => {
+		const source = "const itBrowser = isWebKit() ? it.skip : it; itBrowser('works', () => {});";
+		assert.deepEqual(findPossibleUnexpandedRegistrars(source), []);
+		const cases = extractTestCases(source);
+		assert.equal(cases.length, 1);
+		assert.equal(cases[0].estimatedRegistrations, 1);
+		assert.equal(cases[0].gate.expression, 'isWebKit() ? it.skip : it');
+		assert.equal(
+			findPossibleUnexpandedRegistrars(
+				"const itBrowser = arbitrary(); itBrowser('works', () => {});",
+			).length,
+			1,
+		);
+	});
 	test('extracts direct registrations without matching comments, strings, or regexes', () => {
 		const cases = extractTestCases(
 			String.raw`
@@ -105,6 +122,25 @@ describe('extractTestCases', () => {
 		assert.equal(matrix[0].parameterization.confidence, 'exact');
 	});
 
+	test('expands each titles only from values the scanner can read', () => {
+		const titles = (source) => extractTestCases(source).map((testCase) => testCase.title);
+
+		assert.deepEqual(titles(`test.each([-1, 2])('skew %i', () => {});`), ['skew -1', 'skew 2']);
+		assert.deepEqual(
+			titles(`test.each([['form', Form], ['submitter', -Infinity]])('through %s', () => {});`),
+			['through form', 'through submitter'],
+		);
+		assert.deepEqual(
+			extractTestCases(
+				`test.each([[FLAG, 'e'], [[1, other], 'w']])('%i %s, %s %o', () => {});`,
+			).map((testCase) => [testCase.title, testCase.titleExpression]),
+			[
+				[null, "'%i %s, %s %o'"],
+				[null, "'%i %s, %s %o'"],
+			],
+		);
+	});
+
 	test('multiplies registrations inside a static describe.each matrix', () => {
 		const cases = extractTestCases(`
 			describe.each(['button', 'input'])('%s', tag => {
@@ -181,11 +217,11 @@ describe('extractTestCases', () => {
 		assert.equal(markdownCases.length, 91);
 
 		const baseUiPath = new URL(
-			'../../packages/base-ui/upstream/packages/react/src/select/item/SelectItem.test.tsx',
+			'../../packages/base-ui/upstream/src/select/item/SelectItem.test.tsx',
 			import.meta.url,
 		);
 		const baseUiCases = extractTestCases(readFileSync(baseUiPath, 'utf8'), {
-			file: 'packages/base-ui/upstream/packages/react/src/select/item/SelectItem.test.tsx',
+			file: 'packages/base-ui/upstream/src/select/item/SelectItem.test.tsx',
 		});
 		const keyboardCase = baseUiCases.find(
 			(testCase) => testCase.title === 'navigating with keyboard should focus item',
@@ -273,6 +309,79 @@ describe('extractTestCases', () => {
 		assert.equal(cases[0].estimatedRegistrations, null);
 		assert.equal(cases[0].dynamicExpansion?.kind, 'loop');
 		assert.match(cases[0].manualReviewReason, /inside a loop/);
+	});
+
+	test('a brace-less loop body ends with its statement', () => {
+		const cases = extractTestCases(`
+			afterEach(() => {
+				for (const container of containers.splice(0)) container.remove();
+			});
+			function retainedCount(refs) {
+				let count = 0;
+				for (const ref of refs) if (ref.deref()) count++;
+				return count;
+			}
+			for (const root of roots) root.unmount()
+			describe('portal', () => {
+				it('renders', () => {});
+				it('unmounts', () => {});
+			});
+		`);
+
+		assert.deepEqual(
+			cases.map((testCase) => [testCase.estimatedRegistrations, testCase.dynamicExpansion]),
+			[
+				[1, null],
+				[1, null],
+			],
+		);
+	});
+
+	test('a test registered as a brace-less loop body keeps the loop factor', () => {
+		const cases = extractTestCases(`
+			for (const dev of [false, true])
+				for (const split of [false, true])
+					if (enabled) it(\`dev=\${dev} split=\${split}\`, () => {});
+			['a', 'b', 'c'].forEach((name) => it(name, () => {}));
+			[1, 2].forEach(function (value) {
+				test('value', () => value);
+			});
+			for (const key of keys) test.each([1, 2])('key %s', () => key);
+		`);
+
+		assert.deepEqual(
+			cases.map((testCase) => [testCase.estimatedRegistrations, testCase.dynamicExpansion?.kind]),
+			[
+				[4, 'loop'],
+				[3, 'loop'],
+				[2, 'loop'],
+				[null, 'loop'],
+				[null, 'loop'],
+			],
+		);
+	});
+
+	test('counts nested literal forEach registration matrices', () => {
+		const cases = extractTestCases(`
+			[true, false].forEach(native => {
+				['Enter', 'Space'].forEach(key => {
+					it('activates the trigger', () => ({ native, key }));
+				});
+			});
+		`);
+		assert.equal(cases.length, 1);
+		assert.equal(cases[0].estimatedRegistrations, 4);
+		assert.equal(cases[0].manualReviewReason, null);
+		for (const receiver of ['[...keys]', '[, "Enter"]', 'tables[0, 1]']) {
+			const [unknown] = extractTestCases(
+				`${receiver}.forEach(key => { it('activates', () => key); });`,
+			);
+			assert.equal(unknown.estimatedRegistrations, null);
+		}
+		const [typed] = extractTestCases(
+			`(['Enter', 'Space'] as const).forEach(key => { it('activates', () => key); });`,
+		);
+		assert.equal(typed.estimatedRegistrations, 2);
 	});
 
 	test('continues scanning after JSX closing tags', () => {
@@ -768,4 +877,61 @@ describe('React parity validators', () => {
 			),
 		);
 	});
+});
+
+test('pinned registrar wrappers inventory call sites rather than conditional implementation branches', () => {
+	const source = `function runSuite(driver) {
+  const scenario = (key, name, fn) => { if (driver.gap(key)) it.fails(name, fn); else it(name, fn); };
+  scenario('a', 'inserts rows', () => {});
+  scenario('b', 'removes rows', () => {});
+  it('validates keys', () => {});
+ }`;
+	const cases = extractTestCases(source, {
+		registrarWrappers: [{ name: 'scenario', titleArgument: 1 }],
+	});
+	assert.deepEqual(
+		cases.map((c) => [c.title, c.estimatedRegistrations]),
+		[
+			['inserts rows', 1],
+			['removes rows', 1],
+			['validates keys', 1],
+		],
+	);
+});
+
+test('pinned registrar wrappers reject shadowing, escaping and missing declarations', () => {
+	for (const source of [
+		`const scenario=(key,name,fn)=>it(name,fn); function nested(scenario) {scenario('k','name',()=>{});}`,
+		`const scenario=(key,name,fn)=>it(name,fn); register(scenario);`,
+		`scenario('k','name',()=>{});`,
+	])
+		assert.throws(
+			() =>
+				extractTestCases(source, { registrarWrappers: [{ name: 'scenario', titleArgument: 1 }] }),
+			/registrar wrapper/,
+		);
+});
+
+test('Playwright suite and lifecycle methods are not concrete test registrations', () => {
+	const cases = extractTestCases(
+		`test.describe('suite', () => { test.beforeEach('setup', () => {}); test.afterEach('cleanup', () => {}); test('works', () => { test.step('action', () => {}); }); });`,
+	);
+	assert.deepEqual(
+		cases.map((c) => c.title),
+		['works'],
+	);
+});
+
+test('typed test.each matrices retain rows and surrounding loop multiplicity', () => {
+	const cases = extractTestCases(
+		`for (const server of [true,false]) { test.each<[string, ReadonlyArray<string>]>([['a',[]],['b',[]]] as const)('href %s', () => {}); }`,
+	);
+	assert.equal(
+		cases.reduce((count, c) => count + c.estimatedRegistrations, 0),
+		4,
+	);
+	assert.deepEqual(
+		cases.map((c) => c.title),
+		['href a', 'href b'],
+	);
 });

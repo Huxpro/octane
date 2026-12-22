@@ -74,6 +74,11 @@ describe('octane create', () => {
 		// template has one page and so no shared frame to route through.
 		expect(read(app, 'src/App.tsrx')).toContain('https://octanejs.dev/docs/quick-start');
 		expect(read(app, 'src/App.tsrx')).not.toContain('Layout.tsrx');
+		// The card styles are a theme the page applies, declared above the
+		// component because a theme has to precede the block that applies it.
+		expect(read(app, 'src/App.tsrx')).toMatch(
+			/const linkTheme = <style>[\s\S]*export function App\(\)[\s\S]*<style apply=\{linkTheme\}>/,
+		);
 		// The theme tokens the page reads, and the shell tag that resolves them.
 		// Linked rather than imported: a CSS import is injected by JavaScript in
 		// dev, so the tokens would land after the markup that reads them.
@@ -84,6 +89,35 @@ describe('octane create', () => {
 		expect(existsSync(path.join(app, 'src/Layout.tsrx'))).toBe(false);
 		expect(existsSync(path.join(app, 'src/Counter.tsrx'))).toBe(false);
 		expect(existsSync(path.join(app, 'src/server/health.ts'))).toBe(false);
+	});
+
+	it('adds the native TypeScript mapper when the 7.1 nightly is selected', async () => {
+		const cwd = workspace();
+
+		const result = await create([
+			'my-app',
+			'--cwd',
+			cwd,
+			'--template',
+			'spa',
+			'--typescript',
+			'next',
+			'--yes',
+			'--no-install',
+			'--json',
+		]);
+		const app = path.join(cwd, 'my-app');
+
+		expect(result.exitCode).toBe(0);
+		expect(JSON.parse(read(app, 'tsconfig.json')).contentMappers).toEqual([
+			{
+				package: '@tsrx/content-mapper',
+				extensions: ['.tsrx'],
+				options: { compiler: 'octane/compiler/volar' },
+			},
+		]);
+		expect(result.json().manual.join(' ')).toContain('@tsrx/content-mapper');
+		expect(result.json().manual.join(' ')).toContain('typescript@next');
 	});
 
 	it('creates a routed, server-rendered app whose template carries the SSR markers', async () => {
@@ -128,9 +162,62 @@ describe('octane create', () => {
 		expect(read(app, 'src/Layout.tsrx')).toContain('export function Layout(');
 		expect(read(app, 'src/App.tsrx')).toContain('from "./Layout.tsrx"');
 		expect(read(app, 'src/Counter.tsrx')).toContain('from "./Layout.tsrx"');
+		// The landing page applies the same card theme as the client-only one.
+		expect(read(app, 'src/App.tsrx')).toMatch(
+			/const linkTheme = <style>[\s\S]*export function App\(\)[\s\S]*<style apply=\{linkTheme\}>/,
+		);
 
 		expect(read(app, 'src/styles.css')).toContain('--accent');
 		expect(html).toContain('<link rel="stylesheet" href="/src/styles.css" />');
+	});
+
+	it('creates a routed app whose /books page reads and writes through a data worker built from its data client', async () => {
+		const cwd = workspace();
+
+		const result = await create([
+			'my-app',
+			'--cwd',
+			cwd,
+			'--template',
+			'data',
+			'--yes',
+			'--no-install',
+			'--json',
+		]);
+		const app = path.join(cwd, 'my-app');
+
+		expect(result.exitCode).toBe(0);
+		// The fullstack app, with a third route and a frame that links to it.
+		const config = read(app, 'octane.config.ts');
+		expect(config).toContain('new RenderRoute({ path: "/", entry: ["App", "/src/App.tsrx"] })');
+		// /books runs its native form posts first, so adding works without JavaScript.
+		expect(config).toContain(
+			'new RenderRoute({ path: "/books", entry: ["Books", "/src/Books.tsrx"], before: [forms] })',
+		);
+		expect(config).toContain('handler.forms(context.request, context)');
+		expect(read(app, 'src/books.data.ts')).toContain('form: { title: "text" }');
+		expect(read(app, 'src/Layout.tsrx')).toContain('href="/books"');
+		expect(read(app, 'index.html')).toContain('<!--ssr-body-->');
+
+		// The build makes the data worker and `octane/data/client` from the one data client.
+		expect(read(app, 'vite.config.ts')).toContain('octane({ dataClient: "src/data.client.ts" })');
+		expect(read(app, 'src/data.client.ts')).toContain('export default defineDataClient(');
+		// Every route renders inside the store src/store.ts opens: one per request on the
+		// server, and in the browser the account's store over the data worker, from its seed.
+		expect(config).toContain('data: "/src/store.ts"');
+		expect(read(app, 'src/store.ts')).toContain('export default function open(');
+		expect(read(app, 'src/store.ts')).toContain('openDataStore("guest", { seed })');
+
+		// Every import the page makes resolves to a file this run wrote, exporting what it names.
+		const page = read(app, 'src/Books.tsrx');
+		expect(page).toContain('export function Books()');
+		expect(page).toContain('from "./books.data.ts"');
+		expect(read(app, 'src/books.data.ts')).toMatch(/export const books = view\(/);
+		expect(read(app, 'src/books.data.ts')).toMatch(/export const addBook = write\(/);
+		expect(read(app, 'src/data.tsrx')).toContain('export async function data(');
+		expect(read(app, 'src/server/data.ts')).toContain('handle(addBook,');
+		// The contracts' schemas are zod's, which this template installs.
+		expect(result.json().manual.join(' ')).toContain('zod');
 	});
 
 	it('scaffolds inside a working tree that has unrelated changes', async () => {

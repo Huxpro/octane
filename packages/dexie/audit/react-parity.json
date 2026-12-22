@@ -11,21 +11,10 @@
     "integrity": "sha256:0bc97caee264afe677503af0d692b97e9bedbbf58e5bfc80b3446f687b165f30",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/dexie/src"],
-      "include": ["\\.ts$"],
-      "exclude": []
-    },
-    "tests": {
-      "roots": ["packages/dexie/tests"],
-      "include": ["\\.test\\.ts$"],
-      "exclude": []
-    }
+    "source": { "roots": ["packages/dexie/src"], "include": ["\\.ts$"], "exclude": [] },
+    "tests": { "roots": ["packages/dexie/tests"], "include": ["\\.test\\.ts$"], "exclude": [] }
   },
   "adaptedRuntimeSummary": {
     "inventoryEntries": 0,
@@ -38,9 +27,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -78,7 +67,7 @@
         {
           "path": "packages/dexie/tests/_fixtures/live-query.tsrx",
           "role": "support",
-          "sha256": "eeb2886c268fe605ff0fbac50e4466b8abb2890155da1d61648c110ce318beed"
+          "sha256": "a289f7f3bac22a143d63f46aef739bfe043a1d7e345a1c061aa5b5a03f6195de"
         }
       ]
     },
@@ -120,12 +109,12 @@
         {
           "path": "packages/dexie/tests/browser/harness/main.tsrx",
           "role": "support",
-          "sha256": "0b89bbe13b03f95a3423aa3669c4bd9db21613d3d00e064957639b20ba9c4f4d"
+          "sha256": "8d8559db2d009f1519ea85dc53fe840d1a6c318f08a73f29113bb829340f2681"
         },
         {
           "path": "packages/dexie/tests/_fixtures/upstream-app.tsrx",
           "role": "support",
-          "sha256": "215f0e47e6c3d875621b118a4e42d1a03478bb56c9f8380f44fe7936483fe051"
+          "sha256": "8195e342dd57741097e9f67cc0cf7178501a33921e9149071313e3c758e75656"
         }
       ]
     },
@@ -158,7 +147,7 @@
         {
           "path": "packages/dexie/typetests/public-api.test-d.ts",
           "role": "support",
-          "sha256": "0ecda58208a991438b6404b57705d4ffa45c0e8dd1680e9c1f17f6a2d3aacad5"
+          "sha256": "723935cc9f8d8917f1285b4dee5f6efce928174d7ff85b122cbb2219f7537ddb"
         },
         {
           "path": "packages/dexie/typetests/tsconfig.json",

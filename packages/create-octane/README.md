@@ -19,6 +19,7 @@ up front:
 ```bash
 npm create octane my-app -- --template spa
 npm create octane my-app -- --template fullstack
+npm create octane my-app -- --template data
 ```
 
 npm needs that `--` to forward the flag; pnpm and yarn forward it already, so
@@ -66,12 +67,57 @@ src/
 
 <!-- /scaffold:fullstack -->
 
-Both open on a page that links back into the documentation, and both are a
+`data` is `fullstack` with [`octane/data`](https://octanejs.dev/docs/data): a
+reading list at `/books` that loads and adds books through a data worker. The
+build makes that worker from `src/data.client.ts`, the one module that says how
+the app reaches its server, so requests, schema checks and the cache stay off
+the page's main thread, and every tab shares them. `src/store.ts` is the
+config's `data` module: the server renders the list in a store of its own and
+writes what it loaded into the page, and the browser's store starts from that,
+so hydration loads nothing. Adding a book is a native form: it works before
+the page hydrates and without JavaScript, and through the store once it has.
+
+The starter keeps books in memory in `src/server/data.ts`, so a restart resets
+the list and multiple server processes do not share it. Use a shared database
+for persistent books. For deployments with more than one server process, also
+set the same `FORMS_SECRET` environment variable on every process (at least 16
+bytes of random text). This lets any process verify the signed native form
+tokens; it does not persist the reading list.
+
+<!-- scaffold:data -->
+
+```
+index.html            carries the <!--ssr-head--> / <!--ssr-body--> markers
+octane.config.ts      3 render routes + 1 server route
+vite.config.ts        octane({ dataClient: "src/data.client.ts" })
+tsconfig.json
+package.json
+.prettierrc
+src/
+  App.tsrx            /
+  Counter.tsrx        /counter
+  Books.tsrx          /books — reads and adds books through the store
+  Layout.tsrx         the frame the pages share
+  books.data.ts       the contracts: a Book entity, its view, and addBook
+  data.client.ts      the data client the data worker is built from
+  data.tsrx           the module server function the store calls
+  store.ts            the data module: a store per request, then the data worker's
+  styles.css          the reset and the theme tokens
+  server/data.ts      the handler that serves the contracts
+  server/health.ts    GET /api/health
+```
+
+<!-- /scaffold:data -->
+
+All three open on a page that links back into the documentation, and both are a
 working starting point rather than a directory of things to delete. The palette,
 typography and card styling are [octanejs.dev](https://octanejs.dev)'s own, so a
 new app and the documentation look like one thing; `src/styles.css` holds the
 tokens and both colour schemes, and each component carries its own scoped
-`<style>`. There is no CSS framework to uninstall.
+`<style>`. The documentation cards' styles are a theme, an assigned `<style>`
+that the landing page's own block applies with `apply={linkTheme}`, so the
+same rules reach that scope without being pasted into it. There is no CSS
+framework to uninstall.
 
 ## What it does
 

@@ -6,38 +6,42 @@ import { join, resolve } from 'node:path';
 // expected union from the workspace manifests, so publishing a new binding
 // without registering it in either catalog fails the mcp-server tests.
 export const KNOWN_BINDINGS = {
+	'react-is': '@octanejs/octane-is',
 	'@gsap/react': '@octanejs/gsap',
 	animejs: '@octanejs/animejs',
 	'usehooks-ts': '@octanejs/usehooks-ts',
 	zustand: '@octanejs/zustand',
 	valtio: '@octanejs/valtio',
 	jotai: '@octanejs/jotai',
+	'@effect/atom-react': '@octanejs/effect-atom',
+	'@pierre/trees/react': '@octanejs/pierre-trees',
+	// Only the web entry is ported; the React Native entries keep their own.
+	'@legendapp/list/react': '@octanejs/legendapp-list',
+	'@pierre/diffs/react': '@octanejs/pierre-diffs',
 	'@mantine/hooks': '@octanejs/mantine-hooks',
 	'mobx-react-lite': '@octanejs/mobx',
 	'mobx-react': '@octanejs/mobx',
 	'@apollo/client': '@octanejs/apollo-client',
 	'@solana/react': '@octanejs/solana-kit',
-	'@tanstack/ai-react': '@octanejs/tanstack-ai',
 	'@tanstack/react-db': '@octanejs/tanstack-db',
 	'@tanstack/react-devtools': '@octanejs/tanstack-devtools',
 	'@tanstack/react-form': '@octanejs/tanstack-form',
 	'@formisch/react': '@octanejs/formisch',
 	'@tanstack/react-query': '@octanejs/tanstack-query',
+	'@tanstack/react-query-devtools': '@octanejs/tanstack-query-devtools',
 	swr: '@octanejs/swr',
 	wagmi: '@octanejs/wagmi',
 	'@rainbow-me/rainbowkit': '@octanejs/rainbowkit',
 	'@tanstack/react-router': '@octanejs/tanstack-router',
-	'@tanstack/react-store': '@octanejs/tanstack-store',
 	'@xstate/react': '@octanejs/xstate',
 	'@xstate/store-react': '@octanejs/xstate-store',
+	'@xyflow/react': '@octanejs/xyflow',
 	'@tanstack/react-router-ssr-query': '@octanejs/tanstack-router-ssr-query',
-	'@tanstack/react-hotkeys': '@octanejs/tanstack-hotkeys',
-	'@tanstack/react-pacer': '@octanejs/tanstack-pacer',
-	'@tanstack/react-table': '@octanejs/tanstack-table',
 	'@tanstack/react-virtual': '@octanejs/tanstack-virtual',
 	'react-waypoint': '@octanejs/waypoint',
 	'react-window': '@octanejs/window',
 	'framer-motion': '@octanejs/motion',
+	'lottie-react': '@octanejs/lottie-react',
 	motion: '@octanejs/motion',
 	'@react-spring/web': '@octanejs/spring',
 	'@react-spring/parallax': '@octanejs/spring',
@@ -49,7 +53,12 @@ export const KNOWN_BINDINGS = {
 	cmdk: '@octanejs/cmdk',
 	'@lexical/react': '@octanejs/lexical',
 	'@tiptap/react': '@octanejs/tiptap',
+	'@blocknote/react': '@octanejs/blocknote',
 	'react-pdf': '@octanejs/pdf',
+	'@portabletext/react': '@octanejs/portabletext',
+	'@sanity/icons': '@octanejs/sanity-icons',
+	'@sanity/react-loader': '@octanejs/sanity-loader',
+	'@sanity/logos': '@octanejs/sanity-logos',
 	'@monaco-editor/react': '@octanejs/monaco-editor',
 	'lucide-react': '@octanejs/lucide',
 	'@phosphor-icons/react': '@octanejs/phosphor-icons',
@@ -60,15 +69,30 @@ export const KNOWN_BINDINGS = {
 	'react-stately': '@octanejs/aria',
 	'radix-ui': '@octanejs/radix',
 	'react-hook-form': '@octanejs/hook-form',
+	'better-auth/react': '@octanejs/better-auth',
 	'@base-ui-components/react': '@octanejs/base-ui',
+	'@base-ui/react': '@octanejs/base-ui',
+	'@base-ui/utils': '@octanejs/base-ui-utils',
 	'@dnd-kit/react': '@octanejs/dnd-kit',
+	'@dnd-kit/accessibility': '@octanejs/dnd-kit-accessibility',
+	'@dnd-kit/core': '@octanejs/dnd-kit-core',
+	'@dnd-kit/modifiers': '@octanejs/dnd-kit-modifiers',
+	'@dnd-kit/sortable': '@octanejs/dnd-kit-sortable',
+	'@dnd-kit/utilities': '@octanejs/dnd-kit-utilities',
 	'embla-carousel-react': '@octanejs/embla-carousel',
 	'react-dropzone': '@octanejs/dropzone',
 	sonner: '@octanejs/sonner',
+	'react-hot-toast': '@octanejs/hot-toast',
+	'next-themes': '@octanejs/next-themes',
 	'react-error-boundary': '@octanejs/react-error-boundary',
+	'react-email': '@octanejs/email',
+	'@react-email/components': '@octanejs/email',
 	'react-resizable-panels': '@octanejs/resizable-panels',
+	'react-select': '@octanejs/select',
 	'react-transition-group': '@octanejs/transition-group',
 	'react-day-picker': '@octanejs/day-picker',
+	// v10's new name, which re-exports `react-day-picker`.
+	'@daypicker/react': '@octanejs/day-picker',
 	'input-otp': '@octanejs/input-otp',
 	vaul: '@octanejs/vaul',
 	'react-markdown': '@octanejs/markdown',
@@ -77,10 +101,12 @@ export const KNOWN_BINDINGS = {
 	'react-draggable': '@octanejs/draggable',
 	'react-colorful': '@octanejs/colorful',
 	'use-stick-to-bottom': '@octanejs/stick-to-bottom',
+	'use-sync-external-store': '@octanejs/use-sync-external-store',
 	'react-image-crop': '@octanejs/image-crop',
 	'react-content-loader': '@octanejs/content-loader',
 	'react-to-print': '@octanejs/to-print',
 	'react-calendar': '@octanejs/calendar',
+	'thinking-orbs': '@octanejs/thinking-orbs',
 	'@formkit/auto-animate': '@octanejs/auto-animate',
 	streamdown: '@octanejs/streamdown',
 	'react-syntax-highlighter': '@octanejs/syntax-highlighter',
@@ -166,12 +192,23 @@ export const KNOWN_BINDINGS = {
 	wouter: '@octanejs/wouter',
 };
 
+// React package → Octane adapter published by the upstream library itself.
+// These live outside this workspace, so they stay out of KNOWN_BINDINGS.
+export const UPSTREAM_ADAPTERS = {
+	'@tanstack/ai-react': '@tanstack/ai-octane',
+	'@tanstack/react-hotkeys': '@tanstack/octane-hotkeys',
+	'@tanstack/react-pacer': '@tanstack/octane-pacer',
+	'@tanstack/react-store': '@tanstack/octane-store',
+	'@tanstack/react-table': '@tanstack/octane-table',
+};
+
 // Octane-specific ecosystem packages that have no React import to rewrite.
 // Keep these out of KNOWN_BINDINGS so the React bridge never invents a source
 // package mapping for native tooling.
 export const KNOWN_NATIVE_BINDINGS = new Set([
 	'@octanejs/devtools',
 	'@octanejs/electron',
+	'@octanejs/email-cli',
 	'@octanejs/tauri',
 ]);
 
@@ -199,6 +236,7 @@ export const KNOWN_VANILLA_CORES = {
 	'embla-carousel-react': 'embla-carousel',
 	'@xstate/react': 'xstate',
 	'@xstate/store-react': '@xstate/store',
+	'@xyflow/react': '@xyflow/system',
 	'react-redux': 'redux',
 	'@reduxjs/toolkit': 'redux',
 	'react-i18next': 'i18next',
@@ -208,6 +246,9 @@ export const KNOWN_VANILLA_CORES = {
 	zustand: 'zustand/vanilla',
 	valtio: 'valtio/vanilla',
 	jotai: 'jotai/vanilla',
+	'@effect/atom-react': 'effect/reactivity',
+	'@pierre/trees/react': '@pierre/trees',
+	'@pierre/diffs/react': '@pierre/diffs',
 	'@lexical/react': 'lexical',
 	'@tiptap/react': '@tiptap/core',
 	'@monaco-editor/react': 'monaco-editor',
@@ -224,11 +265,27 @@ export const REACT_API_MAP = {
 		note: 'Same reducer and lazy-init semantics; Octane additionally exposes a stable current-state getter at tuple index 2.',
 	},
 	useEffect: { status: 'same', note: 'Identical deps/cleanup semantics.' },
-	useLayoutEffect: { status: 'same', note: 'Identical: synchronous after DOM mutation.' },
+	useLayoutEffect: {
+		status: 'same',
+		note: 'Identical: synchronous after DOM mutation.',
+		strong:
+			'Strong mode rejects copying a DOM measurement into state from layout effect setup (OCTANE_STRONG_EFFECT_STATE_UPDATE). Render from useLayoutSnapshot(() => measure(), { initial }) instead.',
+	},
 	useInsertionEffect: { status: 'same', note: 'Supported.' },
-	useMemo: { status: 'same', note: 'Identical.' },
-	useCallback: { status: 'same', note: 'Identical.' },
-	useRef: { status: 'same', note: 'Identical.' },
+	useMemo: {
+		status: 'same',
+		note: 'Explicit dependencies are preserved. Omitted dependencies are inferred, including in Strong mode.',
+	},
+	useCallback: {
+		status: 'same',
+		note: 'Explicit dependencies are preserved. Omitted dependencies are inferred, including in Strong mode.',
+	},
+	useRef: {
+		status: 'same',
+		note: 'Identical.',
+		strong:
+			'Strong mode rejects reading or writing ref.current during render (OCTANE_STRONG_RENDER_REF_READ, OCTANE_STRONG_RENDER_REF_WRITE). Replace lazy initialization (if (ref.current === null) ref.current = create()) with useLazyRef(() => create()), and a latest-value ref with useEffectEvent.',
+	},
 	useContext: { status: 'same', note: 'Identical.' },
 	useId: { status: 'same', note: 'Identical, hydration-stable.' },
 	useImperativeHandle: {
@@ -462,6 +519,20 @@ export async function collectSourceFiles(root, out = [], depth = 0) {
 
 export function scanSource(source) {
 	const apis = new Map();
+	const symbolExports = new Map();
+	// Introspection libraries export element-kind symbols, not components.
+	// Require the right-hand identifier to resolve to an actual Symbol.for
+	// declaration; ordinary component exports/render calls remain API uses.
+	const symbols = new Set(
+		[...source.matchAll(/\b([A-Za-z_$][\w$]*)\s*=\s*Symbol\.for\(\s*['"][^'"]+['"]\s*\)/g)].map(
+			(match) => match[1],
+		),
+	);
+	for (const match of source.matchAll(
+		/\bexports\.([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*;/g,
+	)) {
+		if (symbols.has(match[2])) symbolExports.set(match[1], (symbolExports.get(match[1]) ?? 0) + 1);
+	}
 	for (const name of Object.keys(REACT_API_MAP)) {
 		if (name === 'onChange') continue;
 		const matches = source.match(new RegExp(`\\b${name}\\b`, 'g'));
@@ -481,13 +552,14 @@ export function scanSource(source) {
 		}
 	}
 	const classComponent = /\bextends\s+(React\.)?(Pure)?Component\b/.test(source);
-	return { apis, imports, classComponent };
+	return { apis, imports, classComponent, symbolExports };
 }
 
 export async function scanPath(root) {
 	const files = await collectSourceFiles(resolve(root));
 	const totals = new Map();
 	const imports = new Set();
+	const symbolExports = new Map();
 	let classComponents = false;
 	for (const file of files) {
 		let source;
@@ -501,14 +573,26 @@ export async function scanPath(root) {
 			totals.set(name, (totals.get(name) ?? 0) + count);
 		}
 		for (const spec of result.imports) imports.add(spec);
+		for (const [name, count] of result.symbolExports) {
+			symbolExports.set(name, (symbolExports.get(name) ?? 0) + count);
+		}
 		classComponents ||= result.classComponent;
 	}
-	return { filesScanned: files.length, totals, imports, classComponents };
+	return { filesScanned: files.length, totals, imports, classComponents, symbolExports };
 }
 
-function apiRows(totals) {
+function apiRows(totals, symbolExports) {
 	return [...totals.entries()]
-		.map(([name, count]) => ({ name, count, ...REACT_API_MAP[name] }))
+		.map(([name, count]) =>
+			symbolExports.get(name) === count
+				? {
+						name,
+						count,
+						status: 'rewrite',
+						note: 'Exported element-kind marker: map to the Octane kind; predicates for unsupported kinds remain false. This does not require rendering that component.',
+					}
+				: { name, count, ...REACT_API_MAP[name] },
+		)
 		.sort((a, b) => b.count - a.count);
 }
 
@@ -528,6 +612,10 @@ export async function readPackageJson(dir) {
 	}
 }
 
+function existingBindingFor(packageName) {
+	return KNOWN_BINDINGS[packageName] ?? UPSTREAM_ADAPTERS[packageName] ?? null;
+}
+
 export function detectVanillaCore(packageName, packageJson) {
 	if (packageName in KNOWN_VANILLA_CORES) {
 		return KNOWN_VANILLA_CORES[packageName];
@@ -545,7 +633,7 @@ export function detectVanillaCore(packageName, packageJson) {
 export async function bridgeReport({ packageName, path, projectRoot }) {
 	const report = {
 		target: packageName ?? path,
-		existingBinding: packageName ? (KNOWN_BINDINGS[packageName] ?? null) : null,
+		existingBinding: packageName ? existingBindingFor(packageName) : null,
 	};
 
 	let scanRoot = path;
@@ -569,7 +657,7 @@ export async function bridgeReport({ packageName, path, projectRoot }) {
 	}
 
 	const scan = await scanPath(scanRoot);
-	const rows = apiRows(scan.totals);
+	const rows = apiRows(scan.totals, scan.symbolExports);
 	report.filesScanned = scan.filesScanned;
 	report.reactImports = [...scan.imports];
 	report.classComponents = scan.classComponents;
@@ -586,13 +674,13 @@ export async function bridgeReport({ packageName, path, projectRoot }) {
 export function bridgeReportFromSource(source, { packageName } = {}) {
 	const report = {
 		target: packageName ?? 'pasted-source',
-		existingBinding: packageName ? (KNOWN_BINDINGS[packageName] ?? null) : null,
+		existingBinding: packageName ? existingBindingFor(packageName) : null,
 	};
 	if (packageName) {
 		report.vanillaCore = detectVanillaCore(packageName, null);
 	}
 	const scan = scanSource(source);
-	const rows = apiRows(scan.apis);
+	const rows = apiRows(scan.apis, scan.symbolExports);
 	report.reactImports = [...scan.imports];
 	report.classComponents = scan.classComponent;
 	report.apis = rows;
@@ -635,6 +723,20 @@ function planFor(report) {
 	const unsupported = (report.apis ?? []).filter((row) => row.status === 'unsupported');
 	for (const row of unsupported) {
 		steps.push(`${row.name} (${row.count}x): ${row.note}`);
+	}
+	// Strong mode is opt-in, so its notes stay one conditional step rather than
+	// rewrites every bridge needs.
+	const strongNotes = (report.apis ?? [])
+		.filter((row) => row.strong)
+		.map((row) => `${row.name} (${row.count}x): ${row.strong}`);
+	if (strongNotes.length > 0) {
+		steps.push(
+			[
+				'If the ported modules compile in Strong mode ("use strong" or compiler.strong), rewrite the React idioms it rejects.',
+				...strongNotes,
+				'Look up any OCTANE_STRONG_* code with octane_strong_explain, and follow the migrate-to-strong skill.',
+			].join(' '),
+		);
 	}
 	steps.push(
 		'Re-author any JSX components shipped by the package in .tsrx: compiled React JSX output cannot run on Octane, and hooks called from non-compiled files need compiler slotting (see the bridge-react-package skill for the subSlot pattern).',

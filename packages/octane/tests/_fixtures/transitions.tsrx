@@ -20,11 +20,13 @@ export function TransitionBasics() @{
 	const [isPending, start] = useTransition();
 	<div>
 		<span id="n">{n as string}</span>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
-		<button id="bump-urgent" onClick={() => setN(n + 1)}>{'urgent'}</button>
-		<button id="bump-transition" onClick={() => start(() => setN(n + 10))}>{'transition'}</button>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
+		<button id="bump-urgent" onClick={() => setN(n + 1)}>
+			{'urgent'}
+		</button>
+		<button id="bump-transition" onClick={() => start(() => setN(n + 10))}>
+			{'transition'}
+		</button>
 	</div>
 }
 
@@ -36,10 +38,10 @@ export function TransitionKeepsDom(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
-		<button id="swap" onClick={() => start(() => setPromise(props.nextPromise))}>{'swap'}</button>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
+		<button id="swap" onClick={() => start(() => setPromise(props.nextPromise))}>
+			{'swap'}
+		</button>
 		@try {
 			const value = use(promise);
 			<span id="value">{value as string}</span>
@@ -62,25 +64,29 @@ export function AsyncActionKeepsCommittedState(props) @{
 	);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
 		<span id="parent-selection">{selection.id as string}</span>
 		<span id="reducer-selection">{reducerSelection as string}</span>
 		<span id="action-count">{count as string}</span>
 		<button
 			id="swap-action"
-			onClick={() => start(async () => {
-				setCount((value) => value + 10);
-				await props.stageGate;
-				startTransition(() => {
-					setSelection(() => props.nextSelection);
-					dispatchSelection(props.nextSelection.id);
-				});
-				await props.nextSelection.promise;
-			})}
-		>{'swap'}</button>
-		<button id="urgent-count" onClick={() => setCount((value) => value + 1)}>{'urgent'}</button>
+			onClick={() =>
+				start(async () => {
+					setCount((value) => value + 10);
+					await props.stageGate;
+					startTransition(() => {
+						setSelection(() => props.nextSelection);
+						dispatchSelection(props.nextSelection.id);
+					});
+					await props.nextSelection.promise;
+				})
+			}
+		>
+			{'swap'}
+		</button>
+		<button id="urgent-count" onClick={() => setCount((value) => value + 1)}>
+			{'urgent'}
+		</button>
 		@try {
 			const value = use(selection.promise);
 			<span id="action-value">{value as string}</span>
@@ -98,10 +104,9 @@ export function AsyncActionKeepsCommittedState(props) @{
 export function StandaloneStartTransition(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);
 	<div>
-		<button
-			id="swap"
-			onClick={() => startTransition(() => setPromise(props.nextPromise))}
-		>{'swap'}</button>
+		<button id="swap" onClick={() => startTransition(() => setPromise(props.nextPromise))}>
+			{'swap'}
+		</button>
 		@try {
 			const value = use(promise);
 			<span id="value">{value as string}</span>
@@ -114,7 +119,7 @@ export function StandaloneStartTransition(props) @{
 // ---------------------------------------------------------------------------
 // useDeferredValue with suspense — the deferred re-render runs at transition
 // priority, so a suspending consumer keeps the prior DOM (no fallback flash).
-// First render shows the prior value with isStale=true; microtask later, the
+// First render shows the prior value with isStale=true; a task later, the
 // new value commits, suspends, and the OLD DOM stays put until resolution.
 // ---------------------------------------------------------------------------
 export function DeferredValueWithSuspense(props) @{
@@ -123,9 +128,42 @@ export function DeferredValueWithSuspense(props) @{
 	<div>
 		@try {
 			const value = use(deferred);
-			<span id="value" class={isStale ? 'stale' : 'fresh'}>{value as string}</span>
+			<span id="value" class={isStale ? 'stale' : 'fresh'}>
+				{value as string}
+			</span>
 		} @pending {
 			<span id="fallback">{'fallback'}</span>
+		}
+	</div>
+}
+
+// ---------------------------------------------------------------------------
+// useDeferredValue over overlapping requests: select B, then C, while B's
+// deferred render is still suspended. The child follows the deferred key.
+// ---------------------------------------------------------------------------
+type RequestKey = 'A' | 'B' | 'C';
+type Requests = Record<RequestKey, Promise<string>>;
+
+function DeferredRequest(props: { id: RequestKey; requests: Requests }) @{
+	const label = use(props.requests[props.id]);
+	<span id="value">{(props.id + '=' + label) as string}</span>
+}
+
+export function DeferredOverlappingRequests(props: { requests: Requests }) @{
+	const [selected, setSelected] = useState<RequestKey>('A');
+	const shown = useDeferredValue(selected);
+	<div>
+		<button id="select-b" onClick={() => setSelected('B')}>
+			{'B'}
+		</button>
+		<button id="select-c" onClick={() => setSelected('C')}>
+			{'C'}
+		</button>
+		<span id="keys">{(selected + '|' + shown) as string}</span>
+		@try {
+			<DeferredRequest id={shown} requests={props.requests} />
+		} @pending {
+			<span id="fallback">{'waiting'}</span>
 		}
 	</div>
 }
@@ -139,11 +177,12 @@ export function UrgentPreemptsTransition(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);
 	const [_, start] = useTransition();
 	<div>
-		<button
-			id="swap-trans"
-			onClick={() => start(() => setPromise(props.nextPromise))}
-		>{'trans'}</button>
-		<button id="swap-urgent" onClick={() => setPromise(props.nextPromise)}>{'urgent'}</button>
+		<button id="swap-trans" onClick={() => start(() => setPromise(props.nextPromise))}>
+			{'trans'}
+		</button>
+		<button id="swap-urgent" onClick={() => setPromise(props.nextPromise)}>
+			{'urgent'}
+		</button>
 		@try {
 			const value = use(promise);
 			<span id="value">{value as string}</span>
@@ -162,7 +201,7 @@ function EntLeafA(props) @{
 	<>
 		@try {
 			const v = use(props.p);
-			<span class="ent-a">{'A:' + v as string}</span>
+			<span class="ent-a">{('A:' + v) as string}</span>
 		} @pending {
 			<span class="ent-a-load">{'A-load'}</span>
 		}
@@ -173,7 +212,7 @@ function EntLeafB(props) @{
 	<>
 		@try {
 			const v = use(props.p);
-			<span class="ent-b">{'B:' + v as string}</span>
+			<span class="ent-b">{('B:' + v) as string}</span>
 		} @pending {
 			<span class="ent-b-load">{'B-load'}</span>
 		}
@@ -185,16 +224,18 @@ export function EntangledTransitions(props) @{
 	const [pB, setPB] = useState(props.initialB);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? '1' : '0'}
-		</span>
+		<span id="pending">{isPending ? '1' : '0'}</span>
 		<button
 			id="swap-both"
-			onClick={() => start(() => {
-				setPA(props.nextA);
-				setPB(props.nextB);
-			})}
-		>{'swap'}</button>
+			onClick={() =>
+				start(() => {
+					setPA(props.nextA);
+					setPB(props.nextB);
+				})
+			}
+		>
+			{'swap'}
+		</button>
 		<EntLeafA p={pA} />
 		<EntLeafB p={pB} />
 	</div>
@@ -210,14 +251,14 @@ export function IsPendingThroughReplay(props) @{
 	const [step, setStep] = useState(0);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? '1' : '0'}
-		</span>
-		<button id="swap" onClick={() => start(() => setStep(1))}>{'swap'}</button>
+		<span id="pending">{isPending ? '1' : '0'}</span>
+		<button id="swap" onClick={() => start(() => setStep(1))}>
+			{'swap'}
+		</button>
 		@try {
 			const a = use(step === 0 ? props.initialA : props.nextA);
 			const b = use(step === 0 ? props.initialB : props.nextB);
-			<span id="value">{a + '/' + b as string}</span>
+			<span id="value">{(a + '/' + b) as string}</span>
 		} @pending {
 			<span id="fallback">{'fallback'}</span>
 		}
@@ -234,13 +275,12 @@ export function NestedTransitions(props) @{
 	const [pendingA, startA] = useTransition();
 	const [pendingB, startB] = useTransition();
 	<div>
-		<span id="pending-a">{'A:' + (pendingA ? '1' : '0') as string}</span>
-		<span id="pending-b">{'B:' + (pendingB ? '1' : '0') as string}</span>
+		<span id="pending-a">{('A:' + (pendingA ? '1' : '0')) as string}</span>
+		<span id="pending-b">{('B:' + (pendingB ? '1' : '0')) as string}</span>
 		<span id="n">{n as string}</span>
-		<button
-			id="nest"
-			onClick={() => startA(() => startB(() => setN(props.target)))}
-		>{'nest'}</button>
+		<button id="nest" onClick={() => startA(() => startB(() => setN(props.target)))}>
+			{'nest'}
+		</button>
 	</div>
 }
 
@@ -254,19 +294,16 @@ export function DeferredValueInTransition() @{
 	const [_, start] = useTransition();
 	const deferred = useDeferredValue(v);
 	<div>
-		<span id="original">{'Original: ' + v as string}</span>
-		<span id="deferred">{'Deferred: ' + deferred as string}</span>
-		<button id="bump" onClick={() => start(() => setV(v + 1))}>{'bump'}</button>
+		<span id="original">{('Original: ' + v) as string}</span>
+		<span id="deferred">{('Deferred: ' + deferred) as string}</span>
+		<button id="bump" onClick={() => start(() => setV(v + 1))}>
+			{'bump'}
+		</button>
 	</div>
 }
 
 // ---------------------------------------------------------------------------
-// Regression: the deferred-swap "deferred lane" tag applies ONLY to the
-// deferred block's own re-render. startTransition notifies useTransition
-// listeners synchronously (tickTransitionCount) around running its callback;
-// a probe re-rendered by that notification mounts a fresh useDeferredValue,
-// which must still show its preview — it is NOT part of the deferred pass.
-// ---------------------------------------------------------------------------
+// A deferred value must not activate an unrelated transition hook.
 function ListenerPreviewProbe(props) @{
 	const text = useDeferredValue('Final', 'Preview');
 	props.log('render:' + text);
@@ -306,14 +343,13 @@ export function UrgentSupersedesTransition(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? '1' : '0'}
-		</span>
-		<button
-			id="swap-trans"
-			onClick={() => start(() => setPromise(props.transitionPromise))}
-		>{'trans'}</button>
-		<button id="swap-urgent" onClick={() => setPromise(props.urgentPromise)}>{'urgent'}</button>
+		<span id="pending">{isPending ? '1' : '0'}</span>
+		<button id="swap-trans" onClick={() => start(() => setPromise(props.transitionPromise))}>
+			{'trans'}
+		</button>
+		<button id="swap-urgent" onClick={() => setPromise(props.urgentPromise)}>
+			{'urgent'}
+		</button>
 		@try {
 			const value = use(promise);
 			<span id="value">{value as string}</span>
@@ -334,16 +370,18 @@ export function AsyncStartTransition(props) @{
 	const [isPending, start] = useTransition();
 	<div>
 		<span id="n">{n as string}</span>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
 		<button
 			id="go"
-			onClick={() => start(async () => {
-				await props.gate;
-				setN(n + 1);
-			})}
-		>{'go'}</button>
+			onClick={() =>
+				start(async () => {
+					await props.gate;
+					setN(n + 1);
+				})
+			}
+		>
+			{'go'}
+		</button>
 	</div>
 }
 
@@ -358,16 +396,18 @@ export function AsyncTransitionKeepsDom(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
 		<button
 			id="go"
-			onClick={() => start(async () => {
-				await props.gate;
-				setPromise(props.nextPromise);
-			})}
-		>{'go'}</button>
+			onClick={() =>
+				start(async () => {
+					await props.gate;
+					setPromise(props.nextPromise);
+				})
+			}
+		>
+			{'go'}
+		</button>
 		@try {
 			const value = use(promise);
 			<span id="value">{value as string}</span>
@@ -399,13 +439,10 @@ export function TransitionAtomicity(props) @{
 	const [version, setVersion] = useState(0);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
-		<button
-			id="bump"
-			onClick={() => start(() => setVersion((value: number) => value + 1))}
-		>{'bump'}</button>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
+		<button id="bump" onClick={() => start(() => setVersion((value: number) => value + 1))}>
+			{'bump'}
+		</button>
 		@try {
 			<AtomicityPanel version={version} load={props.load} />
 		} @pending {
@@ -434,10 +471,10 @@ export function TransitionResumeAtomicity(props) @{
 	const [step, setStep] = useState(0);
 	const [isPending, start] = useTransition();
 	<div>
-		<span id="pending">
-			{isPending ? 'pending' : 'idle'}
-		</span>
-		<button id="bump" onClick={() => start(() => setStep(1))}>{'bump'}</button>
+		<span id="pending">{isPending ? 'pending' : 'idle'}</span>
+		<button id="bump" onClick={() => start(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<ResumeLeafA load={props.load} step={step} />
@@ -463,13 +500,118 @@ function NamespacedValue(props) @{
 export function TransitionNamespacedAttr(props) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<svg>
 					<use id="use-el" xlink:href={'#icon-' + step} />
 				</svg>
 				<NamespacedValue load={props.load} step={step} />
+			</>
+		} @pending {
+			<span id="fallback">{'fallback'}</span>
+		}
+	</div>
+}
+
+export function TransitionHeadAndDefault(props) @{
+	const [step, setStep] = useState(0);
+	<div>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
+		<title
+			data-transition-title="yes"
+			{...(step === 0 ? { 'data-old': 'old' } : { 'data-new': 'new' })}
+		>
+			{(step === 0 ? 'Old' : 'New') as string}
+		</title>
+		@try {
+			<>
+				<input id="default-box" type="checkbox" defaultChecked={step === 0} />
+				<ControlledValue load={props.load} step={step} />
+			</>
+		} @pending {
+			<span id="fallback">{'fallback'}</span>
+		}
+	</div>
+}
+
+function TransitionHeadTitle(props: { step: number }) @{
+	<title
+		data-transition-held-title="yes"
+		{...(props.step === 0 ? { 'data-old': 'old' } : { 'data-new': 'new' })}
+	>
+		{(props.step === 0 ? 'Old' : 'New') as string}
+	</title>
+}
+
+// The head entry is owned by the first child of the visible try body. A later
+// sibling suspends after that child changed the title, so holding the body must
+// undo the title's text and attributes without replacing its retained element.
+export function TransitionHeadInsideBoundary(props: {
+	load: (step: number) => PromiseLike<string>;
+}) @{
+	const [step, setStep] = useState(0);
+	<div>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
+		@try {
+			<>
+				<TransitionHeadTitle step={step} />
+				<ControlledValue load={props.load} step={step} />
+			</>
+		} @pending {
+			<span id="fallback">{'fallback'}</span>
+		}
+	</div>
+}
+
+function TransitionHeadListener(props: {
+	step: number;
+	onOld: () => void;
+	onNext?: (() => void) | null;
+	onAlias?: () => void;
+}) @{
+	const handlerProps =
+		props.onAlias !== undefined
+			? {
+					onDoubleClick: props.step === 0 ? props.onOld : props.onAlias,
+					onDblClick: props.onAlias,
+				}
+			: props.step === 0
+				? { onClick: props.onOld }
+				: props.onNext === undefined
+					? {}
+					: { onClick: props.onNext ?? undefined };
+	<title data-transition-held-listener="yes" {...handlerProps}>
+		{(props.step === 0 ? 'Old' : 'New') as string}
+	</title>
+}
+
+export function TransitionHeadListenerInsideBoundary(props: {
+	load: (step: number) => PromiseLike<string>;
+	onOld: () => void;
+	onNext?: (() => void) | null;
+	onAlias?: () => void;
+}) @{
+	const [step, setStep] = useState(0);
+	<div>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
+		@try {
+			<>
+				<TransitionHeadListener
+					step={step}
+					onOld={props.onOld}
+					onNext={props.onNext}
+					onAlias={props.onAlias}
+				/>
+				<ControlledValue load={props.load} step={step} />
 			</>
 		} @pending {
 			<span id="fallback">{'fallback'}</span>
@@ -490,7 +632,9 @@ function ControlledValue(props) @{
 export function TransitionControlledInput(props) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<input id="text" value={'step-' + step} onInput={() => {}} />
@@ -512,7 +656,9 @@ export function TransitionControlledInput(props) @{
 export function TransitionRadioGroup(props) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<input id="r-a" type="radio" name="pick-group" checked={step === 1} onChange={() => {}} />
@@ -533,24 +679,29 @@ export function TransitionRadioGroup(props) @{
 // ---------------------------------------------------------------------------
 function RemovalRow(props) @{
 	const [seen] = useState(props.id + '!');
+	useLayoutEffect(() => () => props.onLayoutCleanup?.(props.id), []);
 	useEffect(() => {
 		props.log('mount:' + props.id);
 		return () => props.log('cleanup:' + props.id);
 	}, []);
-	<li id={'row-' + props.id}>{seen as string}</li>
+	<li id={'row-' + props.id} tabIndex={0}>
+		{seen as string}
+	</li>
 }
 
 export function TransitionKeyedRemoval(props) @{
 	const [step, setStep] = useState(0);
 	const items =
-		step === 0 ? ['a', 'b', 'c'] : ['a', 'c'];
+		step === 0 ? (props.initialItems ?? ['a', 'b', 'c']) : (props.nextItems ?? ['a', 'c']);
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<ul id="list">
 					@for (const id of items; key id) {
-						<RemovalRow id={id} log={props.log} />
+						<RemovalRow id={id} log={props.log} onLayoutCleanup={props.onLayoutCleanup} />
 					}
 				</ul>
 				<ControlledValue load={props.load} step={step} />
@@ -561,12 +712,53 @@ export function TransitionKeyedRemoval(props) @{
 	</div>
 }
 
+// Both a dependency update and a conditional omission precede a suspending
+// sibling. Their old lifetimes must survive an abandoned transition attempt.
+function ChangingEffect(props) @{
+	useEffect(() => {
+		props.log('setup:changed:' + props.step);
+		return () => props.log('cleanup:changed:' + props.step);
+	}, [props.step]);
+	<span id="changed-effect">{props.step as string}</span>
+}
+
+function OmittedEffect(props) @{
+	if (props.step !== 0) return <span id="omitted-effect">{'omitted'}</span>;
+	useLayoutEffect(() => {
+		props.log('setup:optional');
+		return () => props.log('cleanup:optional');
+	}, []);
+	<span id="omitted-effect">{'present'}</span>
+}
+
+export function TransitionEffectsBeforeSuspension(props) @{
+	const [step, setStep] = useState(0);
+	<div>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
+		<button id="urgent" onClick={() => setStep(2)}>
+			{'urgent'}
+		</button>
+		@try {
+			<>
+				<ChangingEffect step={step} log={props.log} />
+				<OmittedEffect step={step} log={props.log} />
+				<ControlledValue load={props.load} step={step} />
+			</>
+		} @pending {
+			<span id="fallback">{'fallback'}</span>
+		}
+	</div>
+}
+
 export function TransitionListToEmpty(props) @{
 	const [step, setStep] = useState(0);
-	const items =
-		step === 0 ? ['a', 'b'] : [];
+	const items = step === 0 ? ['a', 'b'] : [];
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<ul id="list">
@@ -600,10 +792,11 @@ function AddedRow(props) @{
 
 export function TransitionKeyedAddition(props) @{
 	const [step, setStep] = useState(0);
-	const items =
-		step === 0 ? ['a'] : ['a', 'd'];
+	const items = step === 0 ? ['a'] : ['a', 'd'];
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<ul id="list">
@@ -623,10 +816,11 @@ export function TransitionKeyedAddition(props) @{
 // freshly-filled rows still have to come out and their scopes go with them.
 export function TransitionKeyedEmptyFill(props) @{
 	const [step, setStep] = useState(0);
-	const items =
-		step === 0 ? [] : ['d'];
+	const items = step === 0 ? [] : ['d'];
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<ul id="list">
@@ -675,18 +869,19 @@ function FlipTail(props: { load: ArrayModeExitProps['load']; step: number }) @{
 
 export function TransitionArrayModeExit(props: ArrayModeExitProps) @{
 	const [step, setStep] = useState(0);
-	const rows =
-		step === 0 ? ['a', 'b'] : null;
+	const rows = step === 0 ? ['a', 'b'] : null;
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		@try {
 			<>
 				<div id="host">
 					{rows === null
 						? 'plain'
-						: rows.map(
-								(id) => <FlipRow key={id} id={id} log={props.log} rowRef={props.rowRefs?.[id]} />,
-							)}
+						: rows.map((id) => (
+								<FlipRow key={id} id={id} log={props.log} rowRef={props.rowRefs?.[id]} />
+							))}
 				</div>
 				<FlipTail load={props.load} step={step} />
 			</>
@@ -709,7 +904,9 @@ export function TransitionOutsideBoundary(props) @{
 		props.log('effect:' + step);
 	}, [step]);
 	<div>
-		<button id="bump" onClick={() => startTransition(() => setStep(1))}>{'bump'}</button>
+		<button id="bump" onClick={() => startTransition(() => setStep(1))}>
+			{'bump'}
+		</button>
 		<h1 id="shell">{'shell-' + step}</h1>
 		@try {
 			<ControlledValue load={props.load} step={step} />
@@ -736,9 +933,15 @@ export function TransitionAuthoredMemo(props: MemoTransitionProps) @{
 	const [step, setStep] = useState(0);
 	const [tick, setTick] = useState(0);
 	<div>
-		<button id="memo-next" onClick={() => startTransition(() => setStep(1))}>{'next'}</button>
-		<button id="memo-urgent" onClick={() => setStep(2)}>{'urgent'}</button>
-		<button id="memo-refresh" onClick={() => setTick(tick + 1)}>{'refresh'}</button>
+		<button id="memo-next" onClick={() => startTransition(() => setStep(1))}>
+			{'next'}
+		</button>
+		<button id="memo-urgent" onClick={() => setStep(2)}>
+			{'urgent'}
+		</button>
+		<button id="memo-refresh" onClick={() => setTick(tick + 1)}>
+			{'refresh'}
+		</button>
 		<h1 id="memo-shell">{'shell-' + step + ':' + tick}</h1>
 		@try {
 			<MemoTransitionValue load={props.load} observe={props.observe} step={step} />
@@ -763,10 +966,9 @@ function MemoTransitionStagesValue({ load, step }: MemoTransitionStagesProps & {
 export function TransitionAuthoredMemoStages(props: MemoTransitionStagesProps) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button
-			id="memo-stages-next"
-			onClick={() => startTransition(() => setStep(1))}
-		>{'next'}</button>
+		<button id="memo-stages-next" onClick={() => startTransition(() => setStep(1))}>
+			{'next'}
+		</button>
 		<h1 id="memo-stages-shell">{'shell-' + step}</h1>
 		@try {
 			<MemoTransitionStagesValue load={props.load} step={step} />
@@ -781,26 +983,32 @@ type InvariantMemoTransitionProps = {
 	observe: (step: number, callback: () => void) => void;
 };
 
-function InvariantMemoTransitionValue({ step, promise, observe }: InvariantMemoTransitionProps & {
+function InvariantMemoTransitionValue({
+	step,
+	promise,
+	observe,
+}: InvariantMemoTransitionProps & {
 	step: number;
 }) @{
 	const [count, setCount] = useState(0);
 	if (step === 0) return <span id="memo-invariant-value">{'zero'}</span>;
 	const increment = () => setCount((current) => current + 1);
 	observe(step, increment);
-	const value =
-		step === 1 ? use(promise) : 'urgent';
-	<button id="memo-invariant-value" onClick={increment}>{value + ':' + count}</button>
+	const value = step === 1 ? use(promise) : 'urgent';
+	<button id="memo-invariant-value" onClick={increment}>
+		{value + ':' + count}
+	</button>
 }
 
 export function TransitionInvariantMemo(props: InvariantMemoTransitionProps) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button
-			id="memo-invariant-next"
-			onClick={() => startTransition(() => setStep(1))}
-		>{'next'}</button>
-		<button id="memo-invariant-urgent" onClick={() => setStep(2)}>{'urgent'}</button>
+		<button id="memo-invariant-next" onClick={() => startTransition(() => setStep(1))}>
+			{'next'}
+		</button>
+		<button id="memo-invariant-urgent" onClick={() => setStep(2)}>
+			{'urgent'}
+		</button>
 		<h1 id="memo-invariant-shell">{'shell-' + step}</h1>
 		@try {
 			<InvariantMemoTransitionValue step={step} promise={props.promise} observe={props.observe} />
@@ -816,7 +1024,11 @@ type MemoArityTransitionProps = {
 	observe: (step: number, values: MemoArityValue[], late: MemoArityValue | null) => void;
 };
 
-function MemoArityTransitionValue({ step, promise, observe }: MemoArityTransitionProps & {
+function MemoArityTransitionValue({
+	step,
+	promise,
+	observe,
+}: MemoArityTransitionProps & {
 	step: number;
 }) @{
 	const zero = useMemo(() => ({ step }), []);
@@ -831,12 +1043,7 @@ function MemoArityTransitionValue({ step, promise, observe }: MemoArityTransitio
 		late = reached;
 	}
 	observe(step, [zero, one, two, three, four, five], late);
-	const value =
-		step === 1
-			? use(promise)
-			: step === 0
-				? 'zero'
-				: 'urgent';
+	const value = step === 1 ? use(promise) : step === 0 ? 'zero' : 'urgent';
 	<span id="memo-arities-value">
 		{value + ':' + [zero.step, one.step, two.step, three.step, four.step, five.step].join(',')}
 	</span>
@@ -845,11 +1052,12 @@ function MemoArityTransitionValue({ step, promise, observe }: MemoArityTransitio
 export function TransitionMemoArities(props: MemoArityTransitionProps) @{
 	const [step, setStep] = useState(0);
 	<div>
-		<button
-			id="memo-arities-next"
-			onClick={() => startTransition(() => setStep(1))}
-		>{'next'}</button>
-		<button id="memo-arities-urgent" onClick={() => setStep(2)}>{'urgent'}</button>
+		<button id="memo-arities-next" onClick={() => startTransition(() => setStep(1))}>
+			{'next'}
+		</button>
+		<button id="memo-arities-urgent" onClick={() => setStep(2)}>
+			{'urgent'}
+		</button>
 		<h1 id="memo-arities-shell">{'shell-' + step}</h1>
 		@try {
 			<MemoArityTransitionValue step={step} promise={props.promise} observe={props.observe} />

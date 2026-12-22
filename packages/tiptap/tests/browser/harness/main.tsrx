@@ -8,7 +8,8 @@ import {
 	useEditor,
 } from '@octanejs/tiptap';
 import { BubbleMenu, FloatingMenu } from '@octanejs/tiptap/menus';
-import { createRoot, delegateEvents, useState } from 'octane';
+import { createRoot, useState } from 'octane';
+import { delegateEvents } from 'octane/internal/client';
 
 delegateEvents(['dragstart', 'dragover', 'drop']);
 
@@ -67,23 +68,17 @@ const initialContent = {
 	content: [
 		{
 			type: 'paragraph',
-			content: [
-				{ type: 'text', text: 'Select this text and keep typing' },
-			],
+			content: [{ type: 'text', text: 'Select this text and keep typing' }],
 		},
 		{
 			type: 'draggableCard',
 			attrs: { label: 'first card' },
-			content: [
-				{ type: 'text', text: 'First draggable card' },
-			],
+			content: [{ type: 'text', text: 'First draggable card' }],
 		},
 		{
 			type: 'draggableCard',
 			attrs: { label: 'second card' },
-			content: [
-				{ type: 'text', text: 'Second draggable card' },
-			],
+			content: [{ type: 'text', text: 'Second draggable card' }],
 		},
 		{ type: 'paragraph' },
 	],
@@ -137,11 +132,17 @@ function BrowserHarness() @{
 				const htmlContainer = document.createElement('div');
 				htmlContainer.innerHTML = html;
 				setDroppedText(plainText || htmlContainer.textContent?.trim() || 'missing drag text');
-				setDroppedTypes(Array.from(dataTransfer?.types || []).sort().join(','));
+				setDroppedTypes(
+					Array.from(dataTransfer?.types || [])
+						.sort()
+						.join(','),
+				);
 			}}
 		>
 			Drop a card here
-			<output id="drop-result" data-transfer-types={droppedTypes}>{droppedText}</output>
+			<output id="drop-result" data-transfer-types={droppedTypes}>
+				{droppedText}
+			</output>
 		</section>
 	</main>
 }

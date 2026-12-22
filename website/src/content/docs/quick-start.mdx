@@ -17,7 +17,7 @@ import { PackageInstall } from '../../components/PackageInstall.tsrx';
 	<p className="doc-callout-title">Before you begin</p>
 	<p>
 		{
-			'You need Node.js 22.22.2 or newer. Octane is currently alpha software, so pin versions when you use it in a real project.'
+			'You need Node.js 22.22.2 or newer. Octane is currently beta software, so pin versions when you use it in a real project.'
 		}
 	</p>
 </aside>
@@ -29,12 +29,14 @@ One command writes the project and installs it:
 <PackageInstall command="create" directory="my-app" />
 
 It asks what you are building, then writes the TypeScript settings `.tsrx` needs, the
-bundler config, the scripts, and the entry files, and installs the dependencies with the
-package manager you ran it through. Answer the prompt up front with `--template`:
+bundler config, the scripts, and the entry files, and installs dependencies with the
+package manager you ran it through. Follow any manual install instructions it prints.
+Answer the prompt up front with `--template`:
 
 ```bash
 npm create octane my-app -- --template spa        # client-only app
 npm create octane my-app -- --template fullstack  # routing, SSR, and a server route
+npm create octane my-app -- --template data       # fullstack, plus octane/data
 ```
 
 npm needs that `--` to forward the flag; pnpm and yarn forward it already, so drop it
@@ -46,9 +48,10 @@ npm run dev
 ```
 
 `spa` is a client-only app. `fullstack` adds `octane.config.ts`, a second page, streaming
-SSR, hydration, a server route, and a production build. Both open on a page that links
-back into these docs, and both are a working starting point rather than a directory of
-things to delete.
+SSR, hydration, a server route, and a production build. `data` builds on `fullstack` with
+[`octane/data`](/docs/data): a reading list backed by a data worker, contracts, SSR seeds,
+and a native form. Every template opens on a page that links back into these docs, and each
+is a working starting point rather than a directory of things to delete.
 
 The scaffolder is `octane create`, and [the CLI guide](/docs/cli#create) documents its
 flags — including `--no-install`, which prints the dependency list instead of installing
@@ -57,11 +60,14 @@ it.
 <h2 id="install">Install into an existing project</h2>
 
 The rest of this page is the same work by hand, against a Vite project you already have.
-`pnpm dlx @octanejs/cli init` does all of it for you; the steps below are what it writes.
+`pnpm dlx @octanejs/cli init` can wire it up; follow any manual instructions it prints.
 
 Install the runtime and the recommended Vite integration:
 
-<PackageInstall packages="octane @octanejs/vite-plugin" />
+<PackageInstall packages="octane @octanejs/vite-plugin @tsrx/oxc@0.24.0" />
+
+`@tsrx/oxc@0.24.0` is the optional peer used by the Node compiler. Applications that
+use only the Octane runtime do not need it.
 
 Then add the plugin to Vite:
 
@@ -76,7 +82,9 @@ export default defineConfig({
 ```
 
 The Vite plugin includes the compiler. Use this same integration for client-only SPAs and
-for apps that add routing, server rendering, hydration, and production server builds.
+for apps that add routing, server rendering, hydration, and production server builds (for a
+minimal client-only SPA without the app layer, `octane/compiler/vite` is the compiler-only
+Vite adapter that `octane create --template spa` wires).
 
 For Rspack, install `@octanejs/rspack-plugin` and add
 `new OctaneRspackPlugin()` to `plugins`. For full apps on Rsbuild, install
@@ -105,9 +113,7 @@ export function App(props: AppProps) @{
 	<main>
 		<h1>{props.title as string}</h1>
 		<p>{'Button pressed ' + count + ' times'}</p>
-		<button onClick={() => setCount((current) => current + 1)}>
-			Press me
-		</button>
+		<button onClick={() => setCount((current) => current + 1)}>Press me</button>
 	</main>
 }
 ```
@@ -183,6 +189,37 @@ The same family includes `@if` for two-way branches, `@switch` for several choic
 the function. The [TSRX vs TSX/JSX guide](/docs/tsrx-vs-tsx) shows when each syntax is the
 better fit.
 
+CSS lives next to the markup it styles. A `<style>` block styles the items beside it
+and everything below them, never the element that contains it — the compiler hashes
+its selectors and stamps the hash on those elements, so `li` here never styles another
+component's list. The block and the list are siblings in a fragment, which is how a
+block reaches the element it sits beside:
+
+```tsrx
+export function TodoList(props) @{
+	<>
+		<style>
+			.todos {
+				padding: 0;
+				list-style: none;
+			}
+			li {
+				padding: 0.25rem 0;
+			}
+		</style>
+		<ul class="todos">
+			@for (const todo of props.todos; key todo.id) {
+				<li>{todo.label as string}</li>
+			}
+		</ul>
+	</>
+}
+```
+
+Assign a block to a variable and it becomes a theme with a `$class` that other scopes
+can `apply`. [Styling](/docs/styling) covers scopes, themes, emission order, and the
+compiler's style diagnostics.
+
 <aside className="doc-callout tip">
 	<p className="doc-callout-title">Your next stop</p>
 	<p>
@@ -198,6 +235,9 @@ better fit.
 - [Framework integrations](/docs/framework-integrations) — use Octane with Astro,
   Docusaurus, or TanStack Start.
 - [Core APIs](/docs/core-apis) — roots, hooks, boundaries, actions, and SSR.
+- [Best practices](/docs/best-practices) — where state lives, when to use an effect,
+  and how Strong mode, Signals, and Data fit together.
 - [Differences from React](/docs/differences-from-react) — the deliberate
   divergences (everything else matching React is the point).
-- [Bindings](/docs/bindings) — the `@octanejs/*` ports of the React ecosystem.
+- [Integrations and bindings](/docs/bindings) — app-framework connections and the
+  `@octanejs/*` ports of the React ecosystem.

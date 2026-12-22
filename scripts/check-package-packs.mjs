@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { build } from 'esbuild';
+import { createOctaneSourcePlugin } from './packed-source-compiler.mjs';
+import { checkPackedValdiContract } from './check-packed-valdi-contract.mjs';
 import {
 	cpSync,
 	existsSync,
@@ -17,13 +19,21 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	getWorkspacePackages,
+	publishedOctanePeerRangeFor,
 	REPO_ROOT,
 	validateWorkspacePackages,
 } from './workspace-packages.mjs';
 import {
 	createPackedJavascriptConsumerManifest,
+	createPackedRuntimeConsumerDependencies,
 	assertPackedTsrxConsumerSucceeded,
+	assertPackedTsrxFilesChecked,
+	assertPackedTsrxLaneSentinelReported,
 	createPackedTsrxConsumerConfig,
+	createPackedTsrxLaneSentinelConfig,
+	createPackedTsrxTypecheckArguments,
+	createPackedTsrxTypeScriptLanes,
+	splitPackedTsrxTypecheckOutput,
 	resolvePackedTsrxSourceDirectories,
 	createPackedTsrxConsumerManifest,
 	createPackedExampleManifest,
@@ -39,14 +49,17 @@ import {
 	PACKED_TSRX_CONSUMER_PROJECTS,
 	PACKED_TSRX_CONSUMER_ESRAP_VERSION,
 	PACKED_TSRX_BROWSER_AMBIENT_FILE,
+	PACKED_TSRX_LANE_SENTINEL_FILE,
+	PACKED_TSRX_LANE_SENTINEL_PROJECT,
 	PACKED_TSRX_PROBE_PACKAGES,
-	PACKED_TSRX_STRICT_BROWSER_PACKAGES,
+	PACKED_STRICT_BROWSER_SOURCE_PACKAGES,
 	renderPackedExampleWorkspace,
 	renderPackedCommonjsConsumerSource,
 	renderPackedDraggableEsmConsumerSource,
 	renderPackedEsmConsumerSource,
 	renderPackedTsrxConsumerSource,
 	renderPackedTsrxBrowserAmbientProbe,
+	renderPackedTsrxLaneSentinel,
 	renderPackedTsrxSourceImports,
 	renderPackedTsrxConsumerTypeProbe,
 	renderPackedStrictBrowserConsumerTypeProbe,
@@ -56,6 +69,7 @@ import { LYNX_TOOLCHAIN_LANES } from '../packages/rspeedy-plugin-octane/src/tool
 import {
 	assertRequiredPublicValueExports,
 	REQUIRED_PUBLIC_VALUE_EXPORTS,
+	TSRX_SOURCE_SUBPATHS,
 } from '../packages/octane/scripts/verify-dist.mjs';
 
 const privatePackScaffolds = new Set(['@octanejs/lynx', '@octanejs/rspeedy-plugin']);
@@ -75,35 +89,32 @@ const octaneSingletonConsumers = new Set([
 const viteToolRequire = createRequire(
 	path.join(REPO_ROOT, 'packages/vite-plugin-octane/package.json'),
 );
+const octaneToolRequire = createRequire(path.join(REPO_ROOT, 'packages/octane/package.json'));
 const repositoryRequire = createRequire(path.join(REPO_ROOT, 'package.json'));
 const packageManager = repositoryRequire('./package.json').packageManager;
 const viteVersion = viteToolRequire('vite/package.json').version;
 const nodeTypesVersion = viteToolRequire('@types/node/package.json').version;
+const tsrxOxcVersion = octaneToolRequire('@tsrx/oxc/package.json').version;
 const tsrxTypeScriptPluginVersion = repositoryRequire(
 	'@tsrx/typescript-plugin/package.json',
 ).version;
 const typescriptVersion = repositoryRequire('typescript/package.json').version;
+// The strict TSRX source consumer's TypeScript lanes (see package-pack-canaries.mjs):
+// the repository's classic TypeScript, TypeScript 6, and the `native` catalog's
+// TypeScript 7.1 nightly with the repository's content mapper.
+const packedTsrxTypeScriptLanes = createPackedTsrxTypeScriptLanes({
+	classicTypeScript: typescriptVersion,
+	contentMapper: repositoryRequire('@tsrx/content-mapper/package.json').version,
+	nativeTypeScript: octaneToolRequire('typescript-native/package.json').version,
+	tsrxTypeScriptPlugin: tsrxTypeScriptPluginVersion,
+});
 const packedExampleCanaries = [
 	{
 		artifacts: ['dist/index.html'],
-		dependencyEdges: [
-			['@octanejs/visx', '@octanejs/floating-ui'],
-			// The table binding reads its state through @octanejs/tanstack-store's
-			// useSelector, so a second copy would mean a second @tanstack/store and
-			// atom identities that no longer match the table's.
-			['@octanejs/tanstack-table', '@octanejs/tanstack-store'],
-		],
+		dependencyEdges: [['@octanejs/visx', '@octanejs/floating-ui']],
 		directory: 'pulseboard',
 		label: 'Pulseboard client example',
-		packages: [
-			'octane',
-			'@octanejs/tanstack-table',
-			'@octanejs/tanstack-store',
-			'@octanejs/tanstack-hotkeys',
-			'@octanejs/tanstack-virtual',
-			'@octanejs/visx',
-			'@octanejs/floating-ui',
-		],
+		packages: ['octane', '@octanejs/tanstack-virtual', '@octanejs/visx', '@octanejs/floating-ui'],
 	},
 	{
 		artifacts: ['dist/client', 'dist/server/entry.js', 'dist/server/index.html'],
@@ -117,7 +128,10 @@ const packedExampleCanaries = [
 // enrolled automatically. The five bindings reported in #721 must stay enrolled.
 const packedTsrxSourceExceptions = new Map([
 	['@octanejs/aria', 'its browser source still reads process.env.NODE_ENV'],
-	['@octanejs/base-ui', 'its browser source still reads process.env.NODE_ENV'],
+	[
+		'@octanejs/blocknote',
+		'@blocknote/core reaches @shikijs/types declarations that require disposable globals outside the stable ES2024 library',
+	],
 	['@octanejs/cmdk', 'its browser source still reads process.env.NODE_ENV'],
 	['@octanejs/dnd-kit', 'its browser source still reads process.env.NODE_ENV'],
 	[
@@ -146,7 +160,6 @@ const packedTsrxSourceExceptions = new Map([
 		'@octanejs/solana-kit',
 		'its TanStack Query peer declarations are not yet compatible with the installed strict consumer graph',
 	],
-	['@octanejs/tanstack-query', 'its browser source still reads process.env.NODE_ENV'],
 	[
 		'@octanejs/tanstack-router',
 		'its browser source reads process.env.NODE_ENV and its upstream declarations import node:http2',
@@ -233,10 +246,10 @@ function validatePackedPackage(pkg, manifest, files, executableFiles) {
 		if (manifest.dependencies?.octane !== undefined) {
 			errors.push('packed manifest installs a duplicate octane runtime dependency');
 		}
-		const expectedOctane = packageVersions.get('octane');
+		const expectedOctane = publishedOctanePeerRangeFor(pkg.name, packageVersions.get('octane'));
 		if (manifest.peerDependencies?.octane !== expectedOctane) {
 			errors.push(
-				`packed octane peer is ${JSON.stringify(manifest.peerDependencies?.octane)}, expected exact ${JSON.stringify(expectedOctane)}`,
+				`packed octane peer is ${JSON.stringify(manifest.peerDependencies?.octane)}, expected ${JSON.stringify(expectedOctane)}`,
 			);
 		}
 	}
@@ -304,6 +317,12 @@ function fileArchiveSpec(archives, packageName) {
 	return `file:${requireArchive(archives, packageName)}`;
 }
 
+function addCompilerPeer(manifest) {
+	delete manifest.dependencies?.['@tsrx/oxc'];
+	manifest.devDependencies ??= {};
+	manifest.devDependencies['@tsrx/oxc'] = tsrxOxcVersion;
+}
+
 function preparePackedExample(tempRoot, archives, canary) {
 	const sourceDirectory = path.join(REPO_ROOT, 'examples', canary.directory);
 	const consumerDirectory = path.join(tempRoot, `example-${canary.directory}`);
@@ -330,6 +349,7 @@ function preparePackedExample(tempRoot, archives, canary) {
 		viteVersion,
 		canary.label,
 	);
+	addCompilerPeer(packedManifest);
 	writeFileSync(manifestPath, `${JSON.stringify(packedManifest, null, 2)}\n`);
 	writeFileSync(
 		path.join(consumerDirectory, 'pnpm-workspace.yaml'),
@@ -438,15 +458,179 @@ function validatePackedExample(tempRoot, archives, canary) {
 	);
 }
 
+function validatePackedRuntimeWithoutCompiler(tempRoot, archives) {
+	const consumerDirectory = path.join(tempRoot, 'external-runtime-only-consumer');
+	if (isWithinDirectory(REPO_ROOT, consumerDirectory)) {
+		throw new Error('packed runtime-only consumer must be created outside the workspace');
+	}
+	mkdirSync(consumerDirectory, { recursive: true });
+	const manifest = {
+		name: 'octane-packed-runtime-only-consumer',
+		private: true,
+		type: 'module',
+		dependencies: { octane: fileArchiveSpec(archives, 'octane') },
+	};
+	writeFileSync(
+		path.join(consumerDirectory, 'package.json'),
+		`${JSON.stringify(manifest, null, 2)}\n`,
+	);
+	writeFileSync(
+		path.join(consumerDirectory, 'runtime.mjs'),
+		`import assert from 'node:assert/strict';
+import { createElement } from 'octane';
+import 'octane/internal/client';
+import { renderToString } from 'octane/server';
+
+assert.equal(typeof createElement, 'function');
+assert.deepEqual(renderToString(() => 'runtime-only'), { html: '<!--3-->runtime-only', css: '' });
+`,
+	);
+	execFileSync(
+		'pnpm',
+		[
+			'install',
+			'--prefer-offline',
+			'--ignore-scripts',
+			'--no-frozen-lockfile',
+			'--config.auto-install-peers=true',
+		],
+		{ cwd: consumerDirectory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+	);
+	const consumerRequire = createRequire(path.join(consumerDirectory, 'package.json'));
+	const octaneRequire = createRequire(realpathSync(consumerRequire.resolve('octane')));
+	let compilerPeerFound = true;
+	try {
+		octaneRequire.resolve('@tsrx/oxc/tsrx-core-compat');
+	} catch (error) {
+		if (error.code !== 'MODULE_NOT_FOUND') throw error;
+		compilerPeerFound = false;
+	}
+	const installedPackages = readdirSync(path.join(consumerDirectory, 'node_modules/.pnpm'));
+	if (compilerPeerFound || installedPackages.some((entry) => entry.startsWith('@tsrx+oxc@'))) {
+		throw new Error('runtime-only consumer unexpectedly installed or resolved @tsrx/oxc');
+	}
+	execFileSync(process.execPath, ['runtime.mjs'], {
+		cwd: consumerDirectory,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 30_000,
+	});
+	console.log('executed packed Octane runtime and SSR without the compiler peer');
+}
+
+/**
+ * Run the packed codemod as `npx @octanejs/codemod` does: from an install of
+ * its own, on a React project with no Octane installed, so the compiler that
+ * verifies the migration is the one the codemod's own dependencies provide.
+ */
+function validatePackedCodemod(tempRoot, archives) {
+	const toolDirectory = path.join(tempRoot, 'external-codemod');
+	const projectDirectory = path.join(tempRoot, 'external-react-project');
+	if (isWithinDirectory(REPO_ROOT, tempRoot)) {
+		throw new Error('packed codemod must be installed outside the workspace');
+	}
+	const archiveSpecs = Object.fromEntries(
+		['@octanejs/codemod', '@octanejs/cli', 'octane'].map((packageName) => [
+			packageName,
+			fileArchiveSpec(archives, packageName),
+		]),
+	);
+	mkdirSync(toolDirectory, { recursive: true });
+	const manifest = {
+		name: 'octane-packed-codemod',
+		private: true,
+		dependencies: { '@octanejs/codemod': archiveSpecs['@octanejs/codemod'] },
+	};
+	writeFileSync(path.join(toolDirectory, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+	writeFileSync(
+		path.join(toolDirectory, 'pnpm-workspace.yaml'),
+		renderPackedExampleWorkspace(archiveSpecs),
+	);
+	execFileSync(
+		'pnpm',
+		[
+			'install',
+			'--prefer-offline',
+			'--ignore-scripts',
+			'--no-frozen-lockfile',
+			'--config.auto-install-peers=true',
+		],
+		{ cwd: toolDirectory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+	);
+
+	mkdirSync(path.join(projectDirectory, 'src'), { recursive: true });
+	writeFileSync(
+		path.join(projectDirectory, 'package.json'),
+		`${JSON.stringify({ name: 'react-project', private: true, dependencies: { react: '^19.0.0' } }, null, 2)}\n`,
+	);
+	cpSync(
+		path.join(REPO_ROOT, 'packages/codemod/tests/fixtures/counter.input.tsx'),
+		path.join(projectDirectory, 'src/Counter.tsx'),
+	);
+	// Both JavaScript recipes and TypeScript consumers resolve the installed public entry.
+	const recipe = path.join(toolDirectory, 'recipe.mjs');
+	writeFileSync(recipe, "export { runCodemod } from '@octanejs/codemod';\n");
+	const bin = path.join(toolDirectory, 'node_modules/.bin/octane-codemod');
+	const preview = JSON.parse(
+		execFileSync(bin, ['--recipe', recipe, '--dry-run', '--json'], {
+			cwd: projectDirectory,
+			encoding: 'utf8',
+		}),
+	);
+	if (!preview.files.some((file) => file.output === 'src/Counter.tsrx' && file.changed)) {
+		throw new Error('packed JavaScript recipe did not preview the migration');
+	}
+	const consumer = path.join(toolDirectory, 'consumer.mts');
+	writeFileSync(
+		consumer,
+		[
+			"import { runCodemod, type CodemodOptions, type CodemodResult } from '@octanejs/codemod';",
+			'export const migrate: (paths: string[], options?: CodemodOptions) => Promise<CodemodResult> = runCodemod;',
+		].join('\n'),
+	);
+	const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+	execFileSync(
+		process.execPath,
+		[tsc, '--noEmit', '--strict', '--module', 'NodeNext', '--target', 'ES2022', consumer],
+		{ cwd: toolDirectory },
+	);
+	const result = JSON.parse(
+		execFileSync(bin, ['--strong', '--json'], {
+			cwd: projectDirectory,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			timeout: 60_000,
+		}),
+	);
+	if (!isWithinDirectory(realpathSync(toolDirectory), realpathSync(result.compiler))) {
+		throw new Error(
+			`packed codemod verified with a compiler outside its install: ${result.compiler}`,
+		);
+	}
+	if (!existsSync(path.join(projectDirectory, 'src/Counter.tsrx'))) {
+		throw new Error('packed codemod did not write src/Counter.tsrx');
+	}
+	console.log('migrated a React project with the packed codemod from its own install');
+}
+
 /**
  * Install a real consumer outside the workspace, then compile one application
  * against the packed core and a raw-source binding in both client and server
  * modes. This catches peer-layout and source-publication failures that tarball
  * inspection alone cannot see.
  */
-async function validatePackedConsumer(tempRoot, archives) {
+async function validatePackedConsumer(tempRoot, archives, packedManifests) {
 	const consumerDirectory = path.join(tempRoot, 'external-consumer');
 	const sourceDirectory = path.join(consumerDirectory, 'src');
+	const archiveSpecs = createPackedRuntimeConsumerDependencies(
+		packedManifests,
+		Object.fromEntries(
+			[...archives.keys()].map((packageName) => [
+				packageName,
+				fileArchiveSpec(archives, packageName),
+			]),
+		),
+	);
 	mkdirSync(sourceDirectory, { recursive: true });
 	writeFileSync(
 		path.join(consumerDirectory, 'package.json'),
@@ -458,22 +642,19 @@ async function validatePackedConsumer(tempRoot, archives) {
 				engines: { node: '>=22.22.2' },
 				dependencies: {
 					'@apollo/client': '4.2.6',
-					'@octanejs/alien-signals': `file:${requireArchive(archives, '@octanejs/alien-signals')}`,
-					'@octanejs/apollo-client': `file:${requireArchive(archives, '@octanejs/apollo-client')}`,
-					'@octanejs/hook-form': `file:${requireArchive(archives, '@octanejs/hook-form')}`,
-					'@octanejs/dropzone': `file:${requireArchive(archives, '@octanejs/dropzone')}`,
-					'@octanejs/syntax-highlighter': `file:${requireArchive(archives, '@octanejs/syntax-highlighter')}`,
-					'@octanejs/three': `file:${requireArchive(archives, '@octanejs/three')}`,
-					'@octanejs/window': `file:${requireArchive(archives, '@octanejs/window')}`,
+					...archiveSpecs,
 					'@types/three': '0.172.0',
+					'alien-signals': '3.2.1',
+					dexie: '4.4.7',
 					graphql: '^16.11.0',
-					octane: `file:${requireArchive(archives, 'octane')}`,
 					rxjs: '^7.8.2',
 					three: '0.172.0',
 				},
 				devDependencies: {
+					'@tsrx/oxc': tsrxOxcVersion,
 					'@tsrx/typescript-plugin': tsrxTypeScriptPluginVersion,
 					'@types/node': nodeTypesVersion,
+					postcss: '^8.5.28',
 					typescript: typescriptVersion,
 					vite: viteVersion,
 				},
@@ -483,11 +664,16 @@ async function validatePackedConsumer(tempRoot, archives) {
 		) + '\n',
 	);
 	writeFileSync(
+		path.join(consumerDirectory, 'pnpm-workspace.yaml'),
+		renderPackedExampleWorkspace(archiveSpecs),
+	);
+	writeFileSync(
 		path.join(sourceDirectory, 'App.tsrx'),
 		`import { ApolloClient, InMemoryCache } from '@octanejs/apollo-client';
 import { ApolloProvider, useApolloClient } from '@octanejs/apollo-client/react';
 import { createComputed, createSignal, useSignalValue } from '@octanejs/alien-signals';
 import { useForm } from '@octanejs/hook-form';
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from '@octanejs/recharts';
 import { useDropzone } from '@octanejs/dropzone';
 import { Light, Prism, PrismAsync } from '@octanejs/syntax-highlighter';
 import javascript from '@octanejs/syntax-highlighter/dist/esm/languages/hljs/javascript';
@@ -565,6 +751,12 @@ export function App() @{
 			rowCount={100}
 			rowHeight={20}
 		/>
+		<BarChart width={400} height={200} data={[{ name: 'a', v: 1 }]}>
+			<CartesianGrid />
+			<XAxis dataKey="name" />
+			<YAxis />
+			<Bar dataKey="v" />
+		</BarChart>
 		<Canvas frameloop="never" style={{ width: 64, height: 64 }}>
 			<ThreeScene />
 		</Canvas>
@@ -634,6 +826,7 @@ import {
 	type RowComponentProps,
 } from '@octanejs/window';
 import { map_iterable } from 'octane/tsrx-iterable';
+import { Suspense as TsrxSuspense, TsrxErrorBoundary } from 'octane/tsrx-boundary';
 import {
 	normalize_spread_props,
 	normalize_spread_props_for_ref_attr,
@@ -712,6 +905,7 @@ export function packageSurfaceProbe() {
 	void listApi;
 	void gridApi;
 	return {
+		boundary: typeof TsrxSuspense === 'function' && typeof TsrxErrorBoundary === 'function',
 		config: config === threeRenderers,
 		core: typeof coreApi.createRoot === 'function',
 		dropzone:
@@ -766,6 +960,19 @@ export const compilerPlugin: Plugin = octane(options);
 export const sourceDependencies: string[] = discoverOctaneSourceDependencies(process.cwd());
 `,
 	);
+	// Custom build pipelines import the bundler-neutral compiler without Vite.
+	writeFileSync(
+		path.join(sourceDirectory, 'compiler-bundler.ts'),
+		`import { createOctaneCompiler, type OctaneCompilerOptions } from 'octane/compiler/bundler';
+import { resolveRendererForFile } from 'octane/compiler/renderers';
+
+const options = { hmr: 'webpack', requireDirective: true } satisfies OctaneCompilerOptions;
+
+export const compiler = createOctaneCompiler(options);
+export const transformed: string | undefined = compiler.transform('', '/src/App.tsrx')?.code;
+export const renderer: string = resolveRendererForFile({}, '/src/App.tsrx').id;
+`,
+	);
 	writeFileSync(
 		path.join(sourceDirectory, 'main.tsrx'),
 		`import { createRoot } from 'octane';
@@ -806,7 +1013,7 @@ export function renderProbe() {
 					types: ['node'],
 					plugins: [{ name: '@tsrx/typescript-plugin' }],
 				},
-				include: ['src/compiler-plugin.ts', 'src/package-surface.ts'],
+				include: ['src/compiler-bundler.ts', 'src/compiler-plugin.ts', 'src/package-surface.ts'],
 				tsrx: { compiler: 'octane/compiler/volar' },
 			},
 			null,
@@ -834,7 +1041,7 @@ export function renderProbe() {
 					types: ['node'],
 					plugins: [{ name: '@tsrx/typescript-plugin' }],
 				},
-				include: ['src/package-surface.ts'],
+				include: ['src/compiler-bundler.ts', 'src/package-surface.ts'],
 				tsrx: { compiler: 'octane/compiler/volar' },
 			},
 			null,
@@ -864,13 +1071,53 @@ export function renderProbe() {
 	);
 
 	const consumerRequire = createRequire(path.join(consumerDirectory, 'package.json'));
+	const installedPostcss = consumerRequire('postcss/package.json').version;
+	console.log(`packed consumer resolved postcss ${installedPostcss}`);
 	const directRuntime = realpathSync(consumerRequire.resolve('octane'));
+	for (const packageName of Object.keys(archiveSpecs)) {
+		const entry = realpathSync(consumerRequire.resolve(packageName));
+		if (isWithinDirectory(REPO_ROOT, entry)) {
+			throw new Error(`${packageName} resolved back into the workspace: ${entry}`);
+		}
+		const packageRequire = createRequire(entry);
+		if (packageName !== 'octane') {
+			const peerRuntime = realpathSync(packageRequire.resolve('octane'));
+			if (peerRuntime !== directRuntime) {
+				throw new Error(`${packageName} resolved a second Octane runtime: ${peerRuntime}`);
+			}
+		}
+		for (const dependencyName of Object.keys(
+			packedManifests.get(packageName)?.dependencies ?? {},
+		)) {
+			if (!Object.hasOwn(archiveSpecs, dependencyName)) continue;
+			const directDependency = realpathSync(consumerRequire.resolve(dependencyName));
+			const nestedDependency = realpathSync(packageRequire.resolve(dependencyName));
+			if (nestedDependency !== directDependency) {
+				throw new Error(`${packageName} resolved a second ${dependencyName} install`);
+			}
+		}
+	}
 	// Resolve through real ESM package specifiers from the installed consumer,
 	// not a CommonJS-resolved file URL, so conditional `import` branches remain
 	// part of the packed contract. React-hosted entries require their intentionally
 	// optional React peer and remain covered by the package build's fresh imports.
+	// `./data/manifest` and `./data/client` are placeholders the build plugins
+	// replace; their imports throw by design, which the package build's smoke
+	// check asserts.
 	const packedRuntimeSpecifiers = Object.keys(REQUIRED_PUBLIC_VALUE_EXPORTS)
-		.filter((subpath) => subpath !== './react' && subpath !== './react/server')
+		.filter(
+			(subpath) =>
+				![
+					'./react',
+					'./react/server',
+					'./data/react',
+					'./signals/react',
+					'./signals/core',
+					'./data/manifest',
+					'./data/client',
+					...TSRX_SOURCE_SUBPATHS,
+				].includes(subpath),
+		)
 		.map((subpath) => [subpath, subpath === '.' ? 'octane' : `octane/${subpath.slice(2)}`]);
 	const packedRuntimeExports = JSON.parse(
 		execFileSync(
@@ -894,6 +1141,30 @@ process.stdout.write(JSON.stringify(result));`,
 	);
 	for (const [subpath, specifier] of packedRuntimeSpecifiers) {
 		assertRequiredPublicValueExports(subpath, packedRuntimeExports[specifier]);
+	}
+	// Entries that ship `.tsrx` source load through the package's own
+	// server-script loader, the way a Node server imports them.
+	for (const subpath of TSRX_SOURCE_SUBPATHS) {
+		const specifier = `octane/${subpath.slice(2)}`;
+		const names = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					'--import',
+					'octane/compiler/register',
+					'--input-type=module',
+					'-e',
+					`process.stdout.write(JSON.stringify(Object.keys(await import(${JSON.stringify(specifier)}))));`,
+				],
+				{
+					cwd: consumerDirectory,
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'inherit'],
+					timeout: 30_000,
+				},
+			),
+		);
+		assertRequiredPublicValueExports(subpath, names);
 	}
 	const bindingEntry = consumerRequire.resolve('@octanejs/hook-form');
 	const peerRuntime = realpathSync(createRequire(bindingEntry).resolve('octane'));
@@ -966,12 +1237,22 @@ process.stdout.write(JSON.stringify(result));`,
 			`Three binding resolved a second Octane runtime:\n  app: ${directRuntime}\n  binding: ${threePeerRuntime}`,
 		);
 	}
-	const directThree = realpathSync(consumerRequire.resolve('three'));
-	const peerThree = realpathSync(threeRequire.resolve('three'));
-	if (peerThree !== directThree) {
-		throw new Error(
-			`Three binding resolved a second Three runtime:\n  app: ${directThree}\n  binding: ${peerThree}`,
-		);
+	// Each binding peers on the library the application installs. The consumer's
+	// Dexie is newer than the release the binding tests with: a binding that
+	// installed its own copy would load a second Dexie, which throws "Two
+	// different versions of Dexie loaded in the same app" at import.
+	for (const [binding, library] of [
+		['@octanejs/alien-signals', 'alien-signals'],
+		['@octanejs/dexie', 'dexie'],
+		['@octanejs/three', 'three'],
+	]) {
+		const direct = realpathSync(consumerRequire.resolve(library));
+		const nested = realpathSync(createRequire(consumerRequire.resolve(binding)).resolve(library));
+		if (nested !== direct) {
+			throw new Error(
+				`${binding} resolved a second ${library}:\n  app: ${direct}\n  binding: ${nested}`,
+			);
+		}
 	}
 	const virtualStoreEntries = readdirSync(path.join(consumerDirectory, 'node_modules/.pnpm'));
 	const installedRuntimes = virtualStoreEntries.filter((entry) => /^octane@/.test(entry));
@@ -1092,25 +1373,18 @@ process.stdout.write(output, () => process.exit(0));
 	}
 
 	console.log(
-		'installed packed octane + Alien Signals + Hook Form + react-window + Apollo Client + Syntax Highlighter + Three without React; typecheck, Vite client/server builds, subpaths, and executed binding SSR passed',
+		'installed packed octane + Alien Signals + Hook Form + Recharts + react-window + Apollo Client + Syntax Highlighter + Three without React; typecheck, Vite client/server builds, subpaths, and executed binding SSR passed',
 	);
 }
 
-/**
- * Typecheck source-published bindings from their real installed tarballs. A
- * workspace project or plain tsc cannot exercise the TSRX implementation files
- * that become part of a strict external consumer's TypeScript program.
- */
-function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManifests) {
-	const consumerDirectory = path.join(tempRoot, 'external-tsrx-source-consumer');
-	if (isWithinDirectory(REPO_ROOT, consumerDirectory)) {
-		throw new Error('packed TSRX source consumer must be created outside the workspace');
-	}
+let packedTsrxConsumerPlan;
 
-	const sourceDirectory = path.join(consumerDirectory, 'src');
-	mkdirSync(sourceDirectory, { recursive: true });
-	const strictBrowserDirectory = path.join(consumerDirectory, 'strict-browser');
-	mkdirSync(strictBrowserDirectory, { recursive: true });
+/**
+ * Select the source-published bindings the strict TSRX consumer compiles. Every
+ * TypeScript lane compiles the same selection.
+ */
+function planPackedTsrxConsumer(packedFiles, packedManifests) {
+	if (packedTsrxConsumerPlan) return packedTsrxConsumerPlan;
 	const sourceConsumerPackages = findPackedTsrxSourceConsumerPackages(
 		packages,
 		packedFiles,
@@ -1145,7 +1419,7 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 			sourceConsumerSpecifiers.get(packageName),
 		]),
 	);
-	const strictBrowserSpecifiers = PACKED_TSRX_STRICT_BROWSER_PACKAGES.flatMap((packageName) => {
+	const strictBrowserSpecifiers = PACKED_STRICT_BROWSER_SOURCE_PACKAGES.flatMap((packageName) => {
 		const specifiers = browserSourceConsumerSpecifiers.get(packageName);
 		if (!specifiers) {
 			throw new Error(`${packageName} must remain enrolled in strict packed browser validation`);
@@ -1156,21 +1430,58 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 	const installedPackages = findPackedWorkspaceDependencyClosure(packedManifests, [
 		...new Set([...validatedPackages, ...PACKED_TSRX_PROBE_PACKAGES]),
 	]);
+	for (const [packageName, reason] of packedTsrxSourceExceptions) {
+		console.warn(`deferred strict packed TSRX validation for ${packageName}: ${reason}`);
+	}
+	packedTsrxConsumerPlan = {
+		browserSourceConsumerSpecifiers,
+		externalDependencies: findExternalDependencySpecs(packedManifests, installedPackages),
+		installedPackages,
+		sourceConsumerSpecifiers,
+		strictBrowserSpecifiers,
+		validatedPackages,
+	};
+	return packedTsrxConsumerPlan;
+}
+
+/**
+ * Typecheck source-published bindings from their real installed tarballs, on one
+ * TypeScript lane. A workspace project or plain tsc cannot exercise the TSRX
+ * implementation files that become part of a strict external consumer's
+ * TypeScript program.
+ */
+function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManifests, lane) {
+	const started = performance.now();
+	const consumerDirectory = path.join(tempRoot, `external-tsrx-source-consumer-${lane.id}`);
+	if (isWithinDirectory(REPO_ROOT, consumerDirectory)) {
+		throw new Error('packed TSRX source consumer must be created outside the workspace');
+	}
+
+	const sourceDirectory = path.join(consumerDirectory, 'src');
+	mkdirSync(sourceDirectory, { recursive: true });
+	const strictBrowserDirectory = path.join(consumerDirectory, 'strict-browser');
+	mkdirSync(strictBrowserDirectory, { recursive: true });
+	const indexedFlowPackages = ['@octanejs/xyflow'];
+	const indexedFlowProject = 'tsconfig.xyflow-indexed.json';
+	const indexedFlowFixture = 'strict-indexed-flow.tsrx';
+	const {
+		browserSourceConsumerSpecifiers,
+		externalDependencies,
+		installedPackages,
+		sourceConsumerSpecifiers,
+		strictBrowserSpecifiers,
+		validatedPackages,
+	} = planPackedTsrxConsumer(packedFiles, packedManifests);
 	const archiveSpecs = Object.fromEntries(
 		installedPackages.map((packageName) => [packageName, fileArchiveSpec(archives, packageName)]),
 	);
-	const externalDependencies = findExternalDependencySpecs(packedManifests, installedPackages);
 	const manifest = createPackedTsrxConsumerManifest(
 		archiveSpecs,
-		{
-			nodeTypes: nodeTypesVersion,
-			packageManager,
-			tsrxTypeScriptPlugin: tsrxTypeScriptPluginVersion,
-			typescript: typescriptVersion,
-		},
+		{ nodeTypes: nodeTypesVersion, packageManager, ...lane.tooling },
 		installedPackages,
 		externalDependencies,
 	);
+	addCompilerPeer(manifest);
 
 	writeFileSync(
 		path.join(consumerDirectory, 'package.json'),
@@ -1187,6 +1498,10 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 	writeFileSync(
 		path.join(sourceDirectory, 'published-types.ts'),
 		renderPackedTsrxConsumerTypeProbe(),
+	);
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-lottie-types.ts'),
+		path.join(sourceDirectory, 'published-lottie-types.ts'),
 	);
 	writeFileSync(
 		path.join(sourceDirectory, 'published-source-imports.ts'),
@@ -1211,6 +1526,13 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 	writeFileSync(
 		path.join(strictBrowserDirectory, 'App.tsrx'),
 		renderPackedStrictBrowserConsumerSource(),
+	);
+	mkdirSync(path.dirname(path.join(consumerDirectory, PACKED_TSRX_LANE_SENTINEL_FILE)), {
+		recursive: true,
+	});
+	writeFileSync(
+		path.join(consumerDirectory, PACKED_TSRX_LANE_SENTINEL_FILE),
+		renderPackedTsrxLaneSentinel(),
 	);
 
 	execFileSync(
@@ -1241,11 +1563,30 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 		}
 	}
 
-	for (const toolingSpecifier of ['@tsrx/typescript-plugin', 'octane/compiler/volar', 'esrap']) {
+	const tsrxReader = lane.checker === 'tsc' ? '@tsrx/content-mapper' : '@tsrx/typescript-plugin';
+	for (const toolingSpecifier of [
+		`${tsrxReader}/package.json`,
+		'typescript/package.json',
+		'octane/compiler/volar',
+		'esrap',
+	]) {
 		const entry = realpathSync(consumerRequire.resolve(toolingSpecifier));
 		if (isWithinDirectory(REPO_ROOT, entry)) {
 			throw new Error(`${toolingSpecifier} resolved back into the workspace: ${entry}`);
 		}
+	}
+	// tsrx-tsc runs the TypeScript its own package resolves, and native tsc is the
+	// consumer's own `typescript`. Either must be the lane's pinned compiler.
+	const checkerTypeScript =
+		lane.checker === 'tsc'
+			? consumerRequire('typescript/package.json')
+			: createRequire(
+					realpathSync(consumerRequire.resolve('@tsrx/typescript-plugin/package.json')),
+				)('typescript/package.json');
+	if (checkerTypeScript.version !== lane.tooling.typescript) {
+		throw new Error(
+			`${lane.name} ${lane.checker} resolved typescript@${checkerTypeScript.version}, expected ${lane.tooling.typescript}`,
+		);
 	}
 
 	const consumerPrinter = JSON.parse(
@@ -1255,66 +1596,161 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 		throw new Error(`packed TSRX consumer resolved unexpected esrap ${consumerPrinter.version}`);
 	}
 
-	writeFileSync(
-		path.join(consumerDirectory, 'tsconfig.json'),
-		`${JSON.stringify(
-			createPackedTsrxConsumerConfig({
-				nodeTypes: true,
-				sourcePackageDirectories: resolvePackedTsrxSourceDirectories(consumerDirectory, [
-					...sourceConsumerSpecifiers.keys(),
-				]),
-			}),
-			null,
-			2,
-		)}\n`,
-	);
-	writeFileSync(
-		path.join(consumerDirectory, 'tsconfig.browser.json'),
-		`${JSON.stringify(
-			createPackedTsrxConsumerConfig({
-				consumerSourceFiles: ['src/published-browser-source-imports.ts'],
+	const contentMapper = lane.checker === 'tsc';
+	const realConsumerDirectory = realpathSync(consumerDirectory);
+	const projects = [
+		{
+			project: 'tsconfig.json',
+			config: { nodeTypes: true },
+			consumerTsrxFiles: ['src/PublishedSourceConsumer.tsrx'],
+			sourcePackages: [...sourceConsumerSpecifiers.keys()],
+		},
+		{
+			project: 'tsconfig.browser.json',
+			config: {
+				consumerSourceFiles: [
+					'src/published-browser-source-imports.ts',
+					'src/published-lottie-types.ts',
+				],
 				nodeTypes: false,
-				sourcePackageDirectories: resolvePackedTsrxSourceDirectories(consumerDirectory, [
-					...browserSourceConsumerSpecifiers.keys(),
-				]),
-			}),
-			null,
-			2,
-		)}\n`,
-	);
-	writeFileSync(
-		path.join(consumerDirectory, 'tsconfig.strict-browser.json'),
-		`${JSON.stringify(
-			createPackedTsrxConsumerConfig({
+				// MDX's server provider belongs to the full Node lane above. Keep its
+				// client source checked here; an actual client import of server code
+				// still enters the TypeScript program despite this root exclusion.
+				sourceExcludeFiles: resolvePackedTsrxSourceDirectories(consumerDirectory, [
+					'@octanejs/mdx',
+				]).map((directory) => `${directory}/src/server.tsrx`),
+			},
+			consumerTsrxFiles: [],
+			sourcePackages: [...browserSourceConsumerSpecifiers.keys()],
+		},
+		{
+			project: 'tsconfig.strict-browser.json',
+			config: {
 				consumerSourceFiles: ['strict-browser/**/*'],
 				ecmaVersion: 'esnext',
 				nodeTypes: false,
-			}),
-			null,
-			2,
-		)}\n`,
-	);
-
-	const tsrxTsc = path.join(consumerDirectory, 'node_modules', '.bin', 'tsrx-tsc');
-	for (const project of PACKED_TSRX_CONSUMER_PROJECTS) {
-		const result = spawnSync(tsrxTsc, ['--noEmit', '-p', project], {
-			cwd: consumerDirectory,
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			timeout: 120_000,
+			},
+			consumerTsrxFiles: ['strict-browser/App.tsrx'],
+			sourcePackages: [],
+		},
+	];
+	if (
+		JSON.stringify(projects.map(({ project }) => project)) !==
+		JSON.stringify(PACKED_TSRX_CONSUMER_PROJECTS)
+	) {
+		throw new Error('packed TSRX consumer projects drifted from PACKED_TSRX_CONSUMER_PROJECTS');
+	}
+	if (contentMapper) {
+		writeFileSync(
+			path.join(consumerDirectory, indexedFlowFixture),
+			"import { ReactFlow } from '@octanejs/xyflow';\nexport const Flow = () => <ReactFlow />;\n",
+		);
+		projects.push({
+			project: indexedFlowProject,
+			config: {
+				consumerSourceFiles: [indexedFlowFixture],
+				ecmaVersion: 'esnext',
+				nodeTypes: false,
+			},
+			consumerTsrxFiles: [indexedFlowFixture],
+			sourcePackages: indexedFlowPackages,
 		});
-		assertPackedTsrxConsumerSucceeded(result, project);
 	}
+	for (const { project, config, sourcePackages } of projects) {
+		const tsconfig = createPackedTsrxConsumerConfig({
+			...config,
+			contentMapper,
+			sourcePackageDirectories: resolvePackedTsrxSourceDirectories(
+				consumerDirectory,
+				sourcePackages,
+			),
+		});
+		if (project === indexedFlowProject) tsconfig.compilerOptions.noUncheckedIndexedAccess = true;
+		writeFileSync(path.join(consumerDirectory, project), `${JSON.stringify(tsconfig, null, 2)}\n`);
+	}
+	writeFileSync(
+		path.join(consumerDirectory, PACKED_TSRX_LANE_SENTINEL_PROJECT),
+		`${JSON.stringify(createPackedTsrxLaneSentinelConfig({ contentMapper }), null, 2)}\n`,
+	);
 
-	console.log(
-		`strict tsrx-tsc validated ${validatedPackages.length - 1} packed TSRX bindings with and without Node ambient types using the installed Octane Volar compiler`,
-	);
-	console.log(
-		`strict ESNext browser source and public contracts passed for ${PACKED_TSRX_STRICT_BROWSER_PACKAGES.join(', ')} with consumer esrap ${consumerPrinter.version}`,
-	);
-	for (const [packageName, reason] of packedTsrxSourceExceptions) {
-		console.warn(`deferred strict packed TSRX validation for ${packageName}: ${reason}`);
+	// tsrx-tsc as an application's script runs it; native tsc through Node, as its
+	// launcher's bin does.
+	const checker =
+		lane.checker === 'tsc'
+			? {
+					command: process.execPath,
+					leadingArguments: [
+						path.join(
+							path.dirname(consumerRequire.resolve('typescript/package.json')),
+							checkerTypeScript.bin.tsc,
+						),
+					],
+				}
+			: {
+					command: path.join(consumerDirectory, 'node_modules', '.bin', 'tsrx-tsc'),
+					leadingArguments: [],
+				};
+	const typecheck = (project) =>
+		spawnSync(
+			checker.command,
+			[...checker.leadingArguments, ...createPackedTsrxTypecheckArguments(lane, project)],
+			{
+				cwd: consumerDirectory,
+				encoding: 'utf8',
+				// --listFiles prints every program file.
+				maxBuffer: 256 * 1024 * 1024,
+				stdio: ['ignore', 'pipe', 'pipe'],
+				timeout: 300_000,
+			},
+		);
+	const canonicalPath = (file) => {
+		try {
+			return realpathSync(file);
+		} catch {
+			return file;
+		}
+	};
+
+	let checkedTsrxFiles = 0;
+	for (const { project, config, consumerTsrxFiles, sourcePackages } of projects) {
+		const label = `${lane.name} ${project} (${lane.checker})`;
+		const result = typecheck(project);
+		const { diagnostics, files } = splitPackedTsrxTypecheckOutput(result.stdout);
+		assertPackedTsrxConsumerSucceeded({ ...result, stdout: diagnostics }, label);
+		const excludedSourceFiles = new Set(
+			(config.sourceExcludeFiles ?? []).map((file) => path.join(realConsumerDirectory, file)),
+		);
+		const expectedTsrxFiles = [
+			...consumerTsrxFiles.map((file) => path.join(realConsumerDirectory, file)),
+			...sourcePackages.flatMap((packageName) => {
+				const installedPackage = realpathSync(
+					path.join(realConsumerDirectory, 'node_modules', packageName),
+				);
+				return [...packedFiles.get(packageName)]
+					.filter((file) => file.endsWith('.tsrx'))
+					.map((file) => path.join(installedPackage, file))
+					.filter((file) => !excludedSourceFiles.has(file));
+			}),
+		];
+		assertPackedTsrxFilesChecked(
+			expectedTsrxFiles,
+			files.filter((file) => file.endsWith('.tsrx')).map(canonicalPath),
+			label,
+		);
+		checkedTsrxFiles += expectedTsrxFiles.length;
 	}
+	assertPackedTsrxLaneSentinelReported(
+		typecheck(PACKED_TSRX_LANE_SENTINEL_PROJECT),
+		`${lane.name} ${PACKED_TSRX_LANE_SENTINEL_PROJECT}`,
+	);
+
+	const seconds = ((performance.now() - started) / 1000).toFixed(0);
+	console.log(
+		`${lane.name} (typescript@${checkerTypeScript.version} via ${lane.checker}${contentMapper ? ' and @tsrx/content-mapper' : ''}): strict consumer validated ${validatedPackages.length - 1} packed TSRX bindings with and without Node ambient types, ${checkedTsrxFiles} .tsrx file checks, and the .tsrx negative control in ${seconds}s`,
+	);
+	console.log(
+		`${lane.name}: strict ESNext browser source and public contracts passed for ${PACKED_STRICT_BROWSER_SOURCE_PACKAGES.join(', ')} with consumer esrap ${consumerPrinter.version}`,
+	);
 }
 
 async function validatePackedJavascriptConsumer(tempRoot, archives) {
@@ -1329,9 +1765,13 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			fileArchiveSpec(archives, packageName),
 		]),
 	);
+	const manifest = createPackedJavascriptConsumerManifest(archiveSpecs);
+	addCompilerPeer(manifest);
+	// The application supplies @octanejs/testing-library's DOM Testing Library peer.
+	manifest.dependencies['@testing-library/dom'] = '10.4.1';
 	writeFileSync(
 		path.join(consumerDirectory, 'package.json'),
-		`${JSON.stringify(createPackedJavascriptConsumerManifest(archiveSpecs), null, 2)}\n`,
+		`${JSON.stringify(manifest, null, 2)}\n`,
 	);
 	writeFileSync(
 		path.join(consumerDirectory, 'pnpm-workspace.yaml'),
@@ -1339,6 +1779,10 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 	);
 	writeFileSync(path.join(consumerDirectory, 'require.cjs'), renderPackedCommonjsConsumerSource());
 	writeFileSync(path.join(consumerDirectory, 'import.mjs'), renderPackedEsmConsumerSource());
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-base-ui-consumer.cjs'),
+		path.join(consumerDirectory, 'base-ui-behavior.cjs'),
+	);
 	writeFileSync(
 		path.join(consumerDirectory, 'draggable-import.mjs'),
 		renderPackedDraggableEsmConsumerSource(),
@@ -1391,6 +1835,14 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			if (error.code !== 'MODULE_NOT_FOUND') throw error;
 		}
 	}
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-data-consumer.mjs'),
+		path.join(consumerDirectory, 'packed-data-consumer.mjs'),
+	);
+	execFileSync(process.execPath, ['packed-data-consumer.mjs'], {
+		cwd: consumerDirectory,
+		timeout: 30_000,
+	});
 	const commonjsSurface = JSON.parse(
 		execFileSync(process.execPath, ['require.cjs'], {
 			cwd: consumerDirectory,
@@ -1401,12 +1853,42 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 	);
 	await build({
 		absWorkingDir: consumerDirectory,
+		entryPoints: ['base-ui-behavior.cjs'],
+		outfile: 'base-ui-behavior-bundle.cjs',
+		bundle: true,
+		format: 'cjs',
+		platform: 'node',
+		target: 'node22',
+		external: ['octane', 'octane/*'],
+		plugins: [
+			await createOctaneSourcePlugin(
+				consumerDirectory,
+				pathToFileURL(consumerRequire.resolve('octane/compiler/bundler')).href,
+			),
+		],
+		logLevel: 'silent',
+	});
+	execFileSync(process.execPath, ['base-ui-behavior-bundle.cjs'], {
+		cwd: consumerDirectory,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 30_000,
+		env: { ...process.env, OCTANE_PACK_CHECK_JSDOM: repositoryRequire.resolve('jsdom') },
+	});
+	await build({
+		absWorkingDir: consumerDirectory,
 		entryPoints: ['import.mjs'],
 		outfile: 'import-bundle.mjs',
 		bundle: true,
 		format: 'esm',
 		platform: 'node',
 		target: 'node22',
+		plugins: [
+			await createOctaneSourcePlugin(
+				consumerDirectory,
+				pathToFileURL(consumerRequire.resolve('octane/compiler/bundler')).href,
+			),
+		],
 		logLevel: 'silent',
 	});
 	const esmSurface = JSON.parse(
@@ -1417,9 +1899,68 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			timeout: 30_000,
 		}),
 	);
+	// Exercise the compiler as installed so the platform parser resolves
+	// through its own package and the consumer gets the stock OXC facade.
+	execFileSync(
+		process.execPath,
+		[
+			'--input-type=module',
+			'-e',
+			`import assert from 'node:assert/strict';
+import { compile } from 'octane/compiler';
+const { code } = compile([
+	'import type { Model } from "./types-only.mjs";',
+	'export type Data = typeof import("./data.json", { with: { type: "json" } });',
+	'export const value: Model = 3;',
+].join('\\n'), 'model.ts', { mode: 'client', hmr: false });
+const compiled = await import('data:text/javascript,' + encodeURIComponent(code));
+assert.equal(compiled.value, 3);
+`,
+		],
+		{ cwd: consumerDirectory, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 },
+	);
 	const compilerPluginEntry = consumerRequire.resolve('octane/compiler/vite');
 	const { octane } = await import(pathToFileURL(compilerPluginEntry).href);
 	const { build: viteBuild } = await import(pathToFileURL(viteToolRequire.resolve('vite')).href);
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-base-ui-server.tsrx'),
+		path.join(consumerDirectory, 'base-ui-server.tsrx'),
+	);
+	writeFileSync(
+		path.join(consumerDirectory, 'base-ui-server.mjs'),
+		`
+import assert from 'node:assert/strict';
+import { renderToString } from 'octane/server';
+import { PackedBindingForm } from './base-ui-server.tsrx';
+const { html } = renderToString(PackedBindingForm);
+assert.match(html, /name="selected"[^>]*value="pear"|value="pear"[^>]*name="selected"/);
+assert.match(html, /name="search"[^>]*value="Apple"|value="Apple"[^>]*name="search"/);
+assert.match(html, /Pear/);
+assert.match(html, /aria-label="Search fruit"/);
+assert.equal(typeof globalThis.document, 'undefined');
+console.log('Packed Select and Combobox server form values passed without a DOM.');
+`,
+	);
+	await viteBuild({
+		root: consumerDirectory,
+		configFile: false,
+		logLevel: 'silent',
+		plugins: [octane({ hmr: false })],
+		ssr: { noExternal: ['@octanejs/base-ui', '@octanejs/base-ui-utils', '@octanejs/floating-ui'] },
+		build: {
+			ssr: 'base-ui-server.mjs',
+			outDir: 'dist-base-ui-server',
+			target: 'node22',
+			rollupOptions: { output: { entryFileNames: 'base-ui-server.mjs' } },
+		},
+	});
+	execFileSync(process.execPath, ['dist-base-ui-server/base-ui-server.mjs'], {
+		cwd: consumerDirectory,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 30_000,
+	});
+
 	await viteBuild({
 		root: consumerDirectory,
 		configFile: false,
@@ -1445,7 +1986,7 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 	);
 	assertRequiredPublicValueExports('.', commonjsSurface.octane);
 	assertRequiredPublicValueExports('.', esmSurface.octane);
-	for (const packageName of ['base', 'floating', 'radix']) {
+	for (const packageName of ['floating', 'radix']) {
 		if (!Array.isArray(commonjsSurface[packageName]) || commonjsSurface[packageName].length === 0) {
 			throw new Error(`packed CommonJS ${packageName} surface is empty`);
 		}
@@ -1453,10 +1994,13 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			throw new Error(`packed ESM ${packageName} surface is empty`);
 		}
 	}
+	if (!Array.isArray(esmSurface.base) || esmSurface.base.length === 0) {
+		throw new Error('packed ESM Base UI surface is empty');
+	}
 	if (!Array.isArray(esmSurface.draggable) || esmSurface.draggable.length === 0) {
 		throw new Error('packed ESM draggable surface is empty');
 	}
-	for (const packageName of ['base', 'floating', 'octane', 'radix']) {
+	for (const packageName of ['floating', 'octane', 'radix']) {
 		if (
 			JSON.stringify([...commonjsSurface[packageName]].sort()) !==
 			JSON.stringify([...esmSurface[packageName]].sort())
@@ -1468,7 +2012,7 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 		throw new Error('packed ESM and CommonJS SSR output differs');
 	}
 	console.log(
-		'installed packed Octane, Floating UI, Base UI, Radix, and Draggable without React; CommonJS packages selected require conditions and Draggable compiled through its ESM source entry',
+		'installed packed Octane, Floating UI, Base UI, Radix, and Draggable without React; CommonJS packages selected require conditions and Base UI and Draggable compiled through their authored source entries',
 	);
 }
 
@@ -1506,6 +2050,7 @@ function validatePackedLynxConsumer(tempRoot, archives) {
 					'@octanejs/rspeedy-plugin': archiveSpecs['@octanejs/rspeedy-plugin'],
 					octane: archiveSpecs.octane,
 				},
+				devDependencies: { '@tsrx/oxc': tsrxOxcVersion },
 			},
 			null,
 			2,
@@ -1828,17 +2373,31 @@ try {
 	if (!failures.length) {
 		const consumerValidations = [
 			{
-				label: 'external strict packed TSRX source consumer',
-				run: () =>
-					validatePackedTsrxConsumer(tempRoot, packedArchives, packedFiles, packedManifests),
+				label: 'external packed Valdi adapter type contract',
+				run: () => checkPackedValdiContract(packedArchives.get('octane')),
 			},
+			{
+				label: 'external packed runtime-only consumer',
+				run: () => validatePackedRuntimeWithoutCompiler(tempRoot, packedArchives),
+			},
+			{
+				label: 'external packed codemod',
+				run: () => validatePackedCodemod(tempRoot, packedArchives),
+			},
+			// One lane per TypeScript an application can compile the shipped TSRX
+			// with; each reports separately, so one lane's failure hides no other.
+			...packedTsrxTypeScriptLanes.map((lane) => ({
+				label: `external strict packed TSRX source consumer (${lane.name})`,
+				run: () =>
+					validatePackedTsrxConsumer(tempRoot, packedArchives, packedFiles, packedManifests, lane),
+			})),
 			{
 				label: 'external packed JavaScript consumer',
 				run: () => validatePackedJavascriptConsumer(tempRoot, packedArchives),
 			},
 			{
 				label: 'external packed consumer',
-				run: () => validatePackedConsumer(tempRoot, packedArchives),
+				run: () => validatePackedConsumer(tempRoot, packedArchives, packedManifests),
 			},
 			{
 				label: 'external packed Lynx consumer',

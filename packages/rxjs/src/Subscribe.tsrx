@@ -15,15 +15,12 @@ type Props = {
 const EMPTY = Symbol('empty');
 
 export function Subscribe(props: Props) @{
-	const owner = useRef<
-		| {
-				children: Subscription;
-				source: Observable<unknown> | undefined;
-				sourceSubscription: Subscription | null;
-				add: (source: StateObservable<unknown>) => void;
-		  }
-		| null
-	>(null);
+	const owner = useRef<{
+		children: Subscription;
+		source: Observable<unknown> | undefined;
+		sourceSubscription: Subscription | null;
+		add: (source: StateObservable<unknown>) => void;
+	} | null>(null);
 
 	if (!owner.current) {
 		const children = new Subscription();
@@ -70,18 +67,14 @@ export function Subscribe(props: Props) @{
 	);
 
 	@if (props.fallback === undefined) {
-		<SubscriptionContext.Provider
-			value={owner.current.add}
-		>{props.children}</SubscriptionContext.Provider>
+		<SubscriptionContext value={owner.current.add}>{props.children}</SubscriptionContext>
 	} @else {
 		<Suspense fallback={props.fallback}>
-			<SubscriptionContext.Provider
-				value={owner.current.add}
-			>{props.children}</SubscriptionContext.Provider>
+			<SubscriptionContext value={owner.current.add}>{props.children}</SubscriptionContext>
 		</Suspense>
 	}
 }
 
 export function RemoveSubscribe(props: { children?: OctaneNode }) @{
-	<SubscriptionContext.Provider value={null}>{props.children}</SubscriptionContext.Provider>
+	<SubscriptionContext value={null}>{props.children}</SubscriptionContext>
 }

@@ -19,7 +19,38 @@ import { opentuiRenderers as OPENTUI_RENDERERS } from './packages/opentui/src/co
 import { threeRenderers as THREE_RENDERERS } from './packages/three/src/config.ts';
 import { inkRenderers as INK_RENDERERS } from './packages/ink/src/config.ts';
 import { websiteMdxOptions } from './website/mdx-options.ts';
+import { octaneServerFixtures } from './scripts/react-parity/server-fixtures.mjs';
 import { ensureMaterializedUpstream } from './scripts/react-port/ensure-materialized.mjs';
+import tanstackVirtualAdapted from './packages/tanstack-virtual/tests/vitest.adapted.config.ts';
+import tanstackQueryAdaptedSSR from './packages/tanstack-query/tests/vitest.adapted-ssr.config.ts';
+import tanstackQueryAdapted from './packages/tanstack-query/tests/vitest.adapted.config.ts';
+import tanstackQueryDevtoolsAdapted from './packages/tanstack-query-devtools/tests/vitest.adapted.config.ts';
+import hotToastAdapted from './packages/hot-toast/tests/vitest.adapted.config.ts';
+import useSyncExternalStoreAdapted from './packages/use-sync-external-store/tests/vitest.adapted.config.ts';
+import useSyncExternalStoreAdaptedSSR from './packages/use-sync-external-store/tests/vitest.adapted-ssr.config.ts';
+import useSyncExternalStorePristine from './packages/use-sync-external-store/tests/vitest.pristine.config.ts';
+import nextThemesAdapted from './packages/next-themes/tests/vitest.adapted.config.ts';
+import effectAtomAdapted from './packages/effect-atom/tests/vitest.adapted.config.ts';
+import pierreTreesAdapted from './packages/pierre-trees/tests/vitest.adapted.config.ts';
+import legendappListAdapted from './packages/legendapp-list/tests/vitest.adapted.config.ts';
+import pierreDiffsAdapted from './packages/pierre-diffs/tests/vitest.adapted.config.ts';
+import baseUIAdapted from './packages/base-ui/tests/vitest.config.ts';
+import baseUIUtilsAdapted from './packages/base-ui-utils/tests/vitest.config.ts';
+import baseUIPristine from './packages/base-ui/tests/vitest.pristine.config.ts';
+import baseUIUtilsPristine from './packages/base-ui-utils/tests/vitest.pristine.config.ts';
+import baseUIBrowser from './packages/base-ui/tests/vitest.browser.config.ts';
+import baseUIPristineBrowser from './packages/base-ui/tests/vitest.pristine.browser.config.ts';
+import {
+	scopedSignalsProjects,
+	signalsBrowserTests,
+	signalsMutationTests,
+	signalsRuntimeTests,
+} from './scripts/scoped-signals-projects.mjs';
+import { reactCompatSpikeProjects } from './experiments/react-compat/vitest.config.js';
+import {
+	reactCompatProjects,
+	reactCompatSSRProjects,
+} from './packages/octane/tests/react-compat/vitest.config.js';
 
 // Lock-pinned packages regenerate their adapted tests/upstream suites from the
 // committed pristine tree plus audit/upstream-patches/. Test-file globs resolve
@@ -27,6 +58,13 @@ import { ensureMaterializedUpstream } from './scripts/react-port/ensure-material
 // their suites are silently dropped from collection. Near-free when already
 // present; fully offline for a committed pristine tree.
 ensureMaterializedUpstream(import.meta.dirname);
+
+// `module worker` leans on module workers, structured clone and cross-origin
+// isolation, which differ between engines, so these suites run in all three.
+const WORKER_BROWSER_TESTS = [
+	'packages/octane/tests/browser/module-worker/**/*.test.ts',
+	'packages/octane/tests/browser/worker-rpc/**/*.test.ts',
+];
 
 const requireReactTextareaAutosize = createRequire(
 	resolve(import.meta.dirname, 'packages/textarea-autosize/package.json'),
@@ -44,9 +82,17 @@ const REACT_TEXTAREA_AUTOSIZE_USE_LATEST = reactTextareaAutosizeEsm(
 const REACT_TEXTAREA_AUTOSIZE_USE_ISOMORPHIC_LAYOUT_EFFECT = reactTextareaAutosizeEsm(
 	requireFromUseLatest.resolve('use-isomorphic-layout-effect'),
 );
-const requireTanstackStore = createRequire(
-	resolve(import.meta.dirname, 'packages/tanstack-store/package.json'),
-);
+const requireBaseUI = createRequire(resolve(import.meta.dirname, 'packages/base-ui/package.json'));
+const BASE_UI_REACT_ALIASES = [
+	'react',
+	'react/jsx-runtime',
+	'react/jsx-dev-runtime',
+	'react-dom',
+	'react-dom/client',
+].map((specifier) => ({
+	find: new RegExp(`^${specifier.replaceAll('/', '\\/')}$`),
+	replacement: realpathSync(requireBaseUI.resolve(specifier)),
+}));
 const requireXstate = createRequire(resolve(import.meta.dirname, 'packages/xstate/package.json'));
 // The shared differential rig lives under packages/octane, whose React
 // dependency can differ from this package's pinned oracle. Resolve the renderer
@@ -61,18 +107,6 @@ const XSTATE_REACT_ALIASES = [
 	return {
 		find: new RegExp(`^${specifier.replace('/', '\\/')}$`),
 		replacement: realpathSync(requireXstate.resolve(specifier)),
-	};
-});
-const TANSTACK_STORE_REACT_ALIASES = [
-	'react',
-	'react/jsx-runtime',
-	'react/jsx-dev-runtime',
-	'react-dom',
-	'react-dom/client',
-].map(function pinTanstackStoreReactOracle(specifier) {
-	return {
-		find: new RegExp(`^${specifier.replace('/', '\\/')}$`),
-		replacement: realpathSync(requireTanstackStore.resolve(specifier)),
 	};
 });
 
@@ -512,6 +546,12 @@ function userAppEvalSubmission() {
 				return this.resolve(source, importer, { ...resolveOptions, skipSelf: true });
 			}
 
+			// The trusted SSR grader needs compiler helpers without a package link.
+			// Keep this after the candidate allowlist so submissions cannot import them.
+			if (source === 'octane/internal/server') {
+				return resolve(import.meta.dirname, 'packages/octane/src/internal/server.ts');
+			}
+
 			if (!source.startsWith(USER_APP_EVAL_PREFIX)) {
 				const frameworkEntry = USER_APP_EVAL_ALLOWED_IMPORTS.get(source);
 				return typeof frameworkEntry === 'string' ? frameworkEntry : null;
@@ -542,6 +582,197 @@ function userAppEvalSubmission() {
 	};
 }
 
+const OCTANE_SERVER_SOURCE_ALIAS = {
+	find: /^octane$/,
+	replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+};
+const PORTABLETEXT_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/portabletext$/,
+		replacement: resolve(import.meta.dirname, 'packages/portabletext/src/index.ts'),
+	},
+];
+const SANITY_ICONS_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/sanity-icons$/,
+		replacement: resolve(import.meta.dirname, 'packages/sanity-icons/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/sanity-icons\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/sanity-icons/src/exports') + '/$1.ts',
+	},
+];
+const SANITY_LOGOS_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/sanity-logos$/,
+		replacement: resolve(import.meta.dirname, 'packages/sanity-logos/src/index.ts'),
+	},
+];
+const SANITY_LOADER_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/sanity-loader$/,
+		replacement: resolve(import.meta.dirname, 'packages/sanity-loader/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/sanity-loader\/rsc$/,
+		replacement: resolve(import.meta.dirname, 'packages/sanity-loader/src/rsc.ts'),
+	},
+];
+const THINKING_ORBS_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/thinking-orbs$/,
+		replacement: resolve(import.meta.dirname, 'packages/thinking-orbs/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/thinking-orbs\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/thinking-orbs/src') + '/$1.ts',
+	},
+];
+const PUCK_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/puck$/,
+		replacement: resolve(import.meta.dirname, 'packages/puck/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/puck\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/puck/src') + '/$1.ts',
+	},
+	{
+		find: /^@octanejs\/zustand$/,
+		replacement: resolve(import.meta.dirname, 'packages/zustand/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/zustand\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/zustand/src') + '/$1.ts',
+	},
+	{
+		find: /^@octanejs\/dnd-kit$/,
+		replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/dnd-kit\/hooks$/,
+		replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/hooks/index.ts'),
+	},
+	{
+		find: /^@octanejs\/dnd-kit\/sortable$/,
+		replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/sortable/index.ts'),
+	},
+	{
+		find: /^@octanejs\/dnd-kit\/utilities$/,
+		replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/utilities/index.ts'),
+	},
+	{
+		find: /^@octanejs\/lucide$/,
+		replacement: resolve(import.meta.dirname, 'packages/lucide/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/lucide\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/lucide/src') + '/$1.ts',
+	},
+];
+// The legacy dnd kit API (@dnd-kit/core 6.x and its siblings) ports one
+// upstream package per binding; tests resolve every sibling to its source.
+const DND_KIT_LEGACY_PACKAGES = ['utilities', 'accessibility', 'core', 'sortable', 'modifiers'];
+const DND_KIT_LEGACY_ALIASES = DND_KIT_LEGACY_PACKAGES.map((name) => ({
+	find: new RegExp(`^@octanejs/dnd-kit-${name}$`),
+	replacement: resolve(import.meta.dirname, `packages/dnd-kit-${name}/src/index.ts`),
+}));
+function dndKitLegacyProjects(name) {
+	const root = `packages/dnd-kit-${name}/tests`;
+	return [
+		{
+			test: {
+				name: `dnd-kit-${name}`,
+				include: [`${root}/**/*.test.ts`],
+				exclude: [`${root}/differential/**`, `${root}/upstream/**`],
+				environment: 'jsdom',
+				globals: false,
+			},
+			plugins: [octane()],
+			resolve: { alias: DND_KIT_LEGACY_ALIASES },
+		},
+		{
+			// The pinned upstream Jest tests, unchanged, against the published
+			// React packages.
+			testExecution: { group: 'react-parity' },
+			test: {
+				name: `dnd-kit-${name}-pristine`,
+				include: [`packages/dnd-kit-${name}/upstream/**/test/*.test.{ts,tsx}`],
+				environment: 'jsdom',
+				globals: true,
+			},
+		},
+		{
+			// The adapted upstream suite is regenerated from audit/upstream.lock.json;
+			// upstream's Jest tests rely on globals.
+			testExecution: { group: 'react-parity' },
+			test: {
+				name: `dnd-kit-${name}-upstream`,
+				include: [`${root}/upstream/**/*.test.{ts,tsx}`],
+				environment: 'jsdom',
+				globals: true,
+			},
+			plugins: [octane()],
+			resolve: { alias: DND_KIT_LEGACY_ALIASES },
+		},
+		{
+			testExecution: { group: 'react-parity' },
+			test: {
+				name: `dnd-kit-${name}-differential`,
+				include: [`${root}/differential/**/*.test.ts`],
+				environment: 'jsdom',
+				// Each case mounts both runtimes and drives a full drag lifecycle.
+				testTimeout: 30_000,
+				hookTimeout: 30_000,
+				globalSetup: [`${root}/differential/_setup.ts`],
+				globals: false,
+			},
+			plugins: [octane()],
+			resolve: { alias: DND_KIT_LEGACY_ALIASES },
+		},
+	];
+}
+const BLOCKNOTE_SOURCE_ALIASES = [
+	{
+		find: /^@octanejs\/blocknote$/,
+		replacement: resolve(import.meta.dirname, 'packages/blocknote/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/blocknote\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/blocknote/src') + '/$1.ts',
+	},
+	{
+		find: /^@octanejs\/tiptap$/,
+		replacement: resolve(import.meta.dirname, 'packages/tiptap/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/tiptap\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/tiptap/src') + '/$1.ts',
+	},
+	{
+		find: /^@octanejs\/floating-ui$/,
+		replacement: resolve(import.meta.dirname, 'packages/floating-ui/src/index.ts'),
+	},
+	{
+		find: /^@octanejs\/floating-ui\/(.*)$/,
+		replacement: resolve(import.meta.dirname, 'packages/floating-ui/src') + '/$1.ts',
+	},
+];
+
+function octaneSourceTestProject({ aliases, ssr = false, test }) {
+	const sourceAliases = ssr ? [OCTANE_SERVER_SOURCE_ALIAS, ...aliases] : aliases;
+	return {
+		test,
+		plugins: [ssr ? octane({ ssr: true }) : octane()],
+		resolve: {
+			alias: sourceAliases.map(({ find, replacement }) => ({
+				find: new RegExp(find.source, find.flags),
+				replacement,
+			})),
+		},
+	};
+}
+
 export default defineConfig({
 	test: {
 		...configDefaults,
@@ -549,17 +780,260 @@ export default defineConfig({
 		// diagnostics, a CLI value such as `--silent=false` or
 		// `--silent=passed-only` overrides this default.
 		silent: true,
+		// Playwright 1.61's Firefox driver throws when a worker opens a WebSocket
+		// (microsoft/playwright#41742, fixed in 1.62), as every worker a Vite dev
+		// server serves does for its HMR client. Root-only, like `silent`.
+		onUnhandledError: (error) => !error.stack?.includes('FFPage._onWebSocketOpened'),
 		projects: [
+			{ ...tanstackVirtualAdapted, testExecution: { group: 'react-parity' } },
+			{ ...tanstackQueryAdapted, testExecution: { group: 'react-parity' } },
+			{ ...tanstackQueryAdaptedSSR, testExecution: { group: 'react-parity' } },
+			{ ...tanstackQueryDevtoolsAdapted, testExecution: { group: 'react-parity' } },
+			{ ...hotToastAdapted, testExecution: { group: 'react-parity' } },
+			{ ...useSyncExternalStorePristine, testExecution: { group: 'react-parity' } },
+			{ ...useSyncExternalStoreAdapted, testExecution: { group: 'react-parity' } },
+			{ ...useSyncExternalStoreAdaptedSSR, testExecution: { group: 'react-parity' } },
+			{
+				test: {
+					name: 'use-sync-external-store',
+					include: ['packages/use-sync-external-store/tests/*.test.ts'],
+					environment: 'jsdom',
+				},
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
+			},
+			{ ...nextThemesAdapted, testExecution: { group: 'react-parity' } },
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'lottie-react',
+					include: ['packages/lottie-react/tests/upstream/**/*.test.tsx'],
+					environment: 'jsdom',
+					globals: true,
+					setupFiles: ['packages/lottie-react/tests/_canvas-setup.ts'],
+				},
+				plugins: [octane()],
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'lottie-react-pristine',
+					include: ['packages/lottie-react/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'lottie-react-server',
+					include: ['packages/lottie-react/tests/ssr/*.test.ts'],
+					environment: 'node',
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: { alias: [OCTANE_SERVER_SOURCE_ALIAS] },
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'lottie-react-browser',
+					include: ['packages/lottie-react/tests/browser/*.test.ts'],
+					environment: 'node',
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'next-themes-pristine',
+					include: ['packages/next-themes/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'next-themes-differential',
+					include: ['packages/next-themes/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane({ requireDirective: true })],
+				resolve: { dedupe: ['octane', 'react', 'react-dom'] },
+			},
+			{ ...effectAtomAdapted, testExecution: { group: 'react-parity' } },
+			{ ...pierreDiffsAdapted, testExecution: { group: 'react-parity' } },
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'pierre-diffs-pristine',
+					include: ['packages/pierre-diffs/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'effect-atom-pristine',
+					include: ['packages/effect-atom/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'effect-atom-differential',
+					include: ['packages/effect-atom/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane({ requireDirective: true })],
+				resolve: { dedupe: ['octane', 'react', 'react-dom', 'effect'] },
+				// The pinned upstream/tsconfig.json extends a file outside the pin.
+				oxc: { tsconfig: false },
+			},
+			{ ...pierreTreesAdapted, testExecution: { group: 'react-parity' } },
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'pierre-trees-pristine',
+					include: ['packages/pierre-trees/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'pierre-trees-differential',
+					include: ['packages/pierre-trees/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane({ requireDirective: true })],
+				resolve: { dedupe: ['octane', 'react', 'react-dom', '@pierre/trees'] },
+			},
+			{ ...legendappListAdapted, testExecution: { group: 'react-parity' } },
+			{
+				// Server rendering differential: octane/server against react-dom/server.
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'legendapp-list-ssr',
+					include: ['packages/legendapp-list/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					dedupe: ['octane', 'react', 'react-dom'],
+					alias: [
+						{
+							find: /^octane(?:\/server)?$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'legendapp-list-pristine',
+					include: ['packages/legendapp-list/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				// Real-Chromium differential: the driver serves one .tsrx fixture through the
+				// binding on Octane and through @legendapp/list/react on React.
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'legendapp-list-browser',
+					include: ['packages/legendapp-list/tests/browser/**/*.browser.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 120_000,
+					hookTimeout: 120_000,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'tanstack-query-devtools-pristine',
+					include: ['packages/tanstack-query-devtools/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'tanstack-query-pristine',
+					include: ['packages/tanstack-query/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'tanstack-virtual-pristine',
+					include: ['packages/tanstack-virtual/tests/upstream-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'tanstack-virtual-adapted-browser',
+					include: ['packages/tanstack-virtual/tests/browser-parity.test.ts'],
+					environment: 'node',
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'tanstack-virtual-pristine-browser',
+					include: ['packages/tanstack-virtual/tests/browser-original.test.ts'],
+					environment: 'node',
+				},
+			},
+			...reactCompatSpikeProjects,
+			...reactCompatProjects,
+			...reactCompatSSRProjects,
+			{ ...baseUIAdapted, testExecution: { group: 'react-parity' } },
+			{ ...baseUIUtilsAdapted, testExecution: { group: 'react-parity' } },
+			{
+				...baseUIUtilsAdapted,
+				test: {
+					...baseUIUtilsAdapted.test,
+					name: 'base-ui-utils',
+					include: ['tests/**/*.test.tsrx'],
+				},
+			},
+			{ ...baseUIPristine, testExecution: { group: 'react-parity' } },
+			{ ...baseUIUtilsPristine, testExecution: { group: 'react-parity' } },
+			{ ...baseUIBrowser, testExecution: { group: 'react-parity' } },
+			{ ...baseUIPristineBrowser, testExecution: { group: 'react-parity' } },
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'react-parity-browser-tooling',
+					include: ['test-utils/vitest-browser-collection.test.ts'],
+					environment: 'node',
+					testTimeout: 30_000,
+				},
+			},
 			{
 				test: {
 					name: 'octane',
 					include: ['packages/octane/tests/**/*.test.tsrx', 'packages/octane/tests/**/*.test.ts'],
 					exclude: [
 						...configDefaults.exclude,
+						...signalsRuntimeTests,
+						...signalsMutationTests,
 						'packages/octane/tests/profiling-runtime.test.tsrx',
 						'packages/octane/tests/devtools-runtime.test.tsrx',
 						'packages/octane/tests/devtools-transitions.test.tsrx',
 						'packages/octane/tests/browser/**/*.test.ts',
+						'packages/octane/tests/react-compat-spike/**',
+						'packages/octane/tests/react-compat/**',
+						'packages/octane/tests/react-compat-ssr.test.ts',
 					],
 					environment: 'jsdom',
 					// Precompiles every fixture through @tsrx/react + esbuild before any
@@ -584,7 +1058,7 @@ export default defineConfig({
 								object: {
 									module: 'octane/universal',
 									text: 'host',
-									capabilities: ['visibility'],
+									capabilities: ['visibility', 'signal-bindings'],
 								},
 							},
 							boundaries: {
@@ -635,6 +1109,8 @@ export default defineConfig({
 					include: ['packages/octane/tests/**/*.test.tsrx', 'packages/octane/tests/**/*.test.ts'],
 					exclude: [
 						...configDefaults.exclude,
+						...signalsRuntimeTests,
+						...signalsMutationTests,
 						// tests/compiler/ holds the suites that never mount a component: they
 						// hand the compiler a source string and their own options, so the
 						// plugin config and OCTANE_TEST_COMPILE_MODE above cannot reach them
@@ -645,6 +1121,9 @@ export default defineConfig({
 						'packages/octane/tests/devtools-runtime.test.tsrx',
 						'packages/octane/tests/devtools-transitions.test.tsrx',
 						'packages/octane/tests/browser/**/*.test.ts',
+						'packages/octane/tests/react-compat-spike/**',
+						'packages/octane/tests/react-compat/**',
+						'packages/octane/tests/react-compat-ssr.test.ts',
 					],
 					environment: 'jsdom',
 					globalSetup: ['packages/octane/tests/differential/_setup.ts'],
@@ -665,7 +1144,7 @@ export default defineConfig({
 								object: {
 									module: 'octane/universal',
 									text: 'host',
-									capabilities: ['visibility'],
+									capabilities: ['visibility', 'signal-bindings'],
 								},
 							},
 							boundaries: {
@@ -706,6 +1185,18 @@ export default defineConfig({
 				test: {
 					name: 'octane-events-browser',
 					include: ['packages/octane/tests/browser/**/*.test.ts'],
+					exclude: [...configDefaults.exclude, ...signalsBrowserTests, ...WORKER_BROWSER_TESTS],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium', 'firefox', 'webkit'] },
+				test: {
+					name: 'octane-worker-browser',
+					include: WORKER_BROWSER_TESTS,
 					environment: 'node',
 					globals: false,
 					testTimeout: 60_000,
@@ -731,6 +1222,7 @@ export default defineConfig({
 				},
 				plugins: [octane({ hmr: false, profile: true })],
 			},
+			...scopedSignalsProjects(octane, configDefaults.exclude),
 			{
 				// All zustand conformance (including the unstable-selector divergence)
 				// stays in ordinary shards; only differential parity.test.ts is
@@ -804,6 +1296,67 @@ export default defineConfig({
 						{
 							find: /^@octanejs\/rxjs\/utils$/,
 							replacement: resolve(import.meta.dirname, 'packages/rxjs/src/utils/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'better-auth',
+					include: ['packages/better-auth/tests/**/*.test.ts'],
+					exclude: [
+						'packages/better-auth/tests/differential/**/*.test.ts',
+						'packages/better-auth/tests/ssr/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/better-auth$/,
+							replacement: resolve(import.meta.dirname, 'packages/better-auth/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'better-auth-differential',
+					include: ['packages/better-auth/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globalSetup: ['packages/better-auth/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/better-auth$/,
+							replacement: resolve(import.meta.dirname, 'packages/better-auth/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'better-auth-ssr',
+					include: ['packages/better-auth/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					alias: [
+						{
+							find: /^octane$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^@octanejs\/better-auth$/,
+							replacement: resolve(import.meta.dirname, 'packages/better-auth/src/index.ts'),
 						},
 					],
 				},
@@ -1010,14 +1563,32 @@ export default defineConfig({
 				},
 			},
 			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'jotai-pristine',
+					include: ['packages/jotai/tests/upstream-original.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+			},
+			{
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/jotai/tests/upstream/**/*.test.{ts,tsx}'],
+				},
 				test: {
 					name: 'jotai',
-					include: ['packages/jotai/tests/**/*.test.ts'],
+					include: ['packages/jotai/tests/**/*.test.{ts,tsx}'],
 					environment: 'jsdom',
-					exclude: ['packages/jotai/tests/differential/**/*.test.ts'],
+					exclude: [
+						'packages/jotai/tests/differential/**/*.test.ts',
+						'packages/jotai/tests/upstream-original.test.ts',
+						'packages/jotai/tests/conformance/hydration.test.ts',
+					],
+					setupFiles: ['packages/jotai/tests/upstream/setup.ts'],
 					// Same differential precompile, but for jotai fixtures: also rewrites
 					// `@octanejs/jotai` → `jotai` so the React side runs real jotai.
-					globals: false,
+					globals: true,
 				},
 				plugins: [octane()],
 				// `@octanejs/jotai` is the package under test; alias the public name (and
@@ -1035,6 +1606,24 @@ export default defineConfig({
 						{
 							find: /^@octanejs\/jotai\/(.*)$/,
 							replacement: resolve(import.meta.dirname, 'packages/jotai/src') + '/$1.ts',
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'jotai-hydration',
+					include: ['packages/jotai/tests/conformance/hydration.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/jotai$/,
+							replacement: resolve(import.meta.dirname, 'packages/jotai/src/index.ts'),
 						},
 					],
 				},
@@ -1109,8 +1698,17 @@ export default defineConfig({
 				},
 			},
 			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'inertia-package-consumption',
+					include: ['packages/inertia/tests/package-consumption.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+			},
+			{
 				// Octane-only unpaired conformance for @octanejs/inertia.
-				// Parity-owned adapted / differential projects are separate.
+				// Parity-owned consumer / adapted / differential projects are separate.
 				test: {
 					name: 'inertia',
 					include: ['packages/inertia/tests/**/*.test.ts'],
@@ -1118,6 +1716,7 @@ export default defineConfig({
 						'packages/inertia/tests/ssr/**/*.test.ts',
 						'packages/inertia/tests/adapted/**/*.test.ts',
 						'packages/inertia/tests/differential/**/*.test.ts',
+						'packages/inertia/tests/package-consumption.test.ts',
 					],
 					environment: 'jsdom',
 					globals: false,
@@ -1361,16 +1960,6 @@ export default defineConfig({
 				},
 			},
 			{
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'tanstack-hotkeys-pristine',
-					include: ['packages/tanstack-hotkeys/tests/upstream-original.test.ts'],
-					environment: 'node',
-					sequence: { groupOrder: 1 },
-					globals: false,
-				},
-			},
-			{
 				test: {
 					name: 'animejs',
 					include: ['packages/animejs/tests/**/*.test.ts'],
@@ -1410,113 +1999,6 @@ export default defineConfig({
 						{
 							find: /^@octanejs\/animejs$/,
 							replacement: resolve(import.meta.dirname, 'packages/animejs/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				testExecution: {
-					group: 'react-parity',
-					include: [
-						'packages/tanstack-hotkeys/tests/upstream/**/*.test.ts',
-						'packages/tanstack-hotkeys/tests/upstream/**/*.test.tsx',
-					],
-				},
-				test: {
-					name: 'tanstack-hotkeys',
-					include: [
-						'packages/tanstack-hotkeys/tests/**/*.test.ts',
-						'packages/tanstack-hotkeys/tests/upstream/**/*.test.tsx',
-					],
-					exclude: [
-						'packages/tanstack-hotkeys/tests/upstream-original.test.ts',
-						'packages/tanstack-hotkeys/tests/differential/**/*.test.ts',
-						'packages/tanstack-hotkeys/tests/parity/**/*.test.ts',
-					],
-					environment: 'jsdom',
-					setupFiles: ['packages/tanstack-hotkeys/tests/_setup.ts'],
-					globals: false,
-				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-hotkeys$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-hotkeys/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src') + '/$1.ts',
-						},
-					],
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-hotkeys-differential',
-					include: ['packages/tanstack-hotkeys/tests/differential/**/*.test.ts'],
-					environment: 'jsdom',
-					globalSetup: ['packages/tanstack-hotkeys/tests/differential/_setup.ts'],
-					globals: false,
-				},
-				testExecution: { group: 'react-parity' },
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-hotkeys$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-hotkeys/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-hotkeys-parity-audit',
-					include: ['packages/tanstack-hotkeys/tests/parity/**/*.test.ts'],
-					environment: 'node',
-					globals: false,
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-pacer',
-					include: [
-						'packages/tanstack-pacer/tests/**/*.test.ts',
-						'!packages/tanstack-pacer/tests/adapted/**/*.test.ts',
-						'!packages/tanstack-pacer/tests/differential/**/*.test.ts',
-						'!packages/tanstack-pacer/tests/parity/**/*.test.ts',
-					],
-					environment: 'jsdom',
-					globals: false,
-				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-pacer$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-pacer/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-pacer\/(.*)$/,
-							replacement:
-								resolve(import.meta.dirname, 'packages/tanstack-pacer/src') + '/$1/index.ts',
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
 						},
 					],
 				},
@@ -1679,6 +2161,66 @@ export default defineConfig({
 				},
 			},
 			{
+				test: {
+					name: 'email',
+					include: ['packages/email/tests/**/*.test.ts'],
+					exclude: ['packages/email/tests/differential/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					alias: [
+						{
+							find: /^octane$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^octane\/server$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/email/tests/differential/parity.test.ts'],
+				},
+				test: {
+					name: 'email-differential',
+					include: ['packages/email/tests/differential/**/*.test.ts'],
+					environment: 'node',
+					globalSetup: ['packages/email/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					alias: [
+						{
+							find: /^octane$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^octane\/server$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^@octanejs\/email$/,
+							replacement: resolve(import.meta.dirname, 'packages/email/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'email-cli',
+					include: ['packages/email-cli/tests/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+			},
+			{
 				// SSR half: the whole graph compiles in SERVER mode and bare `octane`
 				// imports resolve to `octane/server`, so the package's plain-.ts hooks
 				// run against the server runtime the compiled components use.
@@ -1786,64 +2328,6 @@ export default defineConfig({
 				},
 			},
 			{
-				testExecution: {
-					group: 'react-parity',
-					include: ['packages/tanstack-store/tests/conformance/upstream-index.test.ts'],
-				},
-				test: {
-					name: 'tanstack-store',
-					include: [
-						'packages/tanstack-store/tests/conformance/**/*.test.ts',
-						'packages/tanstack-store/tests/differential/setup.test.ts',
-					],
-					exclude: [
-						...configDefaults.exclude,
-						'packages/tanstack-store/tests/upstream-original.test.ts',
-					],
-					environment: 'jsdom',
-					setupFiles: ['packages/tanstack-store/tests/conformance/test-setup.ts'],
-					globals: false,
-				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src') + '/$1.ts',
-						},
-					],
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-store-ssr',
-					include: ['packages/tanstack-store/tests/ssr/**/*.test.ts'],
-					environment: 'node',
-					globals: false,
-				},
-				plugins: [octane({ ssr: true })],
-				resolve: {
-					alias: [
-						{
-							find: /^octane$/,
-							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
 				// Octane-only conformance for the xstate-store binding: hook-slot
 				// independence across selector call sites, selector bail-out, and the
 				// stable-instance contracts for useStore/useAtomState. Parity-owned
@@ -1932,6 +2416,8 @@ export default defineConfig({
 					],
 					environment: 'jsdom',
 					setupFiles: ['packages/tanstack-form/tests/conformance/test-setup.ts'],
+					// The official TanStack Store adapter ships from npm; inline it so Vite compiles it.
+					server: { deps: { inline: [/@tanstack\/octane-/] } },
 					globals: false,
 				},
 				plugins: [octane()],
@@ -1957,6 +2443,8 @@ export default defineConfig({
 					name: 'tanstack-form-ssr',
 					include: ['packages/tanstack-form/tests/ssr/**/*.test.ts'],
 					environment: 'node',
+					// The official TanStack Store adapter ships from npm; inline it so Vite compiles it.
+					server: { deps: { inline: [/@tanstack\/octane-/] } },
 					globals: false,
 				},
 				plugins: [octane({ ssr: true })],
@@ -1974,25 +2462,97 @@ export default defineConfig({
 				},
 			},
 			{
-				// Package-authored TanStack AI contracts stay ordinary. Parity owns
-				// only the dedicated differential project below.
 				test: {
-					name: 'tanstack-ai',
-					include: [
-						'packages/tanstack-ai/tests/conformance/**/*.test.ts',
-						'packages/tanstack-ai/tests/conformance/**/*.test.tsx',
-					],
+					name: 'next-themes',
+					include: ['packages/next-themes/tests/*.test.ts'],
+					exclude: ['packages/next-themes/tests/upstream-original.test.ts'],
 					environment: 'jsdom',
-					setupFiles: ['packages/tanstack-ai/tests/conformance/test-setup.ts'],
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: { dedupe: ['octane'] },
+			},
+			{
+				test: {
+					name: 'pierre-diffs',
+					include: ['packages/pierre-diffs/tests/*.test.ts'],
+					exclude: ['packages/pierre-diffs/tests/upstream-original.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: { dedupe: ['octane', '@pierre/diffs'] },
+			},
+			{
+				test: {
+					name: 'pierre-diffs-ssr',
+					include: ['packages/pierre-diffs/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					dedupe: ['octane', '@pierre/diffs'],
+					alias: [
+						{
+							find: /^octane(?:\/server)?$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'effect-atom',
+					include: ['packages/effect-atom/tests/*.test.ts'],
+					exclude: ['packages/effect-atom/tests/upstream-original.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: { dedupe: ['octane', 'effect'] },
+			},
+			{
+				test: {
+					name: 'pierre-trees',
+					include: ['packages/pierre-trees/tests/*.test.ts'],
+					exclude: ['packages/pierre-trees/tests/upstream-original.test.ts'],
+					environment: 'jsdom',
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: { dedupe: ['octane', '@pierre/trees'] },
+			},
+			{
+				test: {
+					name: 'next-themes-ssr',
+					include: ['packages/next-themes/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					dedupe: ['octane'],
+					alias: [
+						{
+							find: /^octane(?:\/server)?$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'tanstack-query-devtools',
+					include: ['packages/tanstack-query-devtools/tests/conformance/**/*.test.ts'],
+					environment: 'jsdom',
+					setupFiles: ['packages/tanstack-query-devtools/tests/conformance/test-setup.ts'],
 					globals: false,
 				},
 				plugins: [octane()],
 				resolve: {
+					dedupe: ['octane', '@tanstack/query-core'],
 					alias: [
-						{
-							find: /^@octanejs\/tanstack-ai$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-ai/src/index.ts'),
-						},
 						{
 							find: /^@octanejs\/testing-library$/,
 							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
@@ -2006,21 +2566,18 @@ export default defineConfig({
 			},
 			{
 				test: {
-					name: 'tanstack-ai-ssr',
-					include: ['packages/tanstack-ai/tests/ssr/**/*.test.ts'],
+					name: 'tanstack-query-devtools-ssr',
+					include: ['packages/tanstack-query-devtools/tests/ssr/**/*.test.ts'],
 					environment: 'node',
 					globals: false,
 				},
 				plugins: [octane({ ssr: true })],
 				resolve: {
+					dedupe: ['octane', '@tanstack/query-core'],
 					alias: [
 						{
-							find: /^octane$/,
+							find: /^octane(?:\/server)?$/,
 							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-ai$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-ai/src/index.ts'),
 						},
 					],
 				},
@@ -2104,42 +2661,6 @@ export default defineConfig({
 				},
 			},
 			{
-				// Mixed project: conformance + package tests stay in ordinary shards;
-				// parity-legacy-api is owned by react-parity so it executes once via
-				// react-parity:check (same file-granular pattern as apollo-client/livestore).
-				testExecution: {
-					group: 'react-parity',
-					include: ['packages/tanstack-table/tests/conformance/parity-legacy-api.test.ts'],
-				},
-				test: {
-					name: 'tanstack-table',
-					include: ['packages/tanstack-table/tests/**/*.test.ts'],
-					environment: 'jsdom',
-					exclude: ['packages/tanstack-table/tests/differential/**/*.test.ts'],
-					// Same differential precompile, but for table fixtures: also rewrites
-					// `@octanejs/tanstack-table` → `@tanstack/react-table` so the React side
-					// runs the real react-table adapter over the SAME table-core.
-					globals: false,
-				},
-				plugins: [octane()],
-				// `@octanejs/tanstack-table` is the package under test; alias the public
-				// name (and subpaths) to source so fixtures import it exactly as a
-				// consumer would (and the differential React side rewrites the same
-				// specifiers to `@tanstack/react-table`).
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-table$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-table/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-table\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-table/src') + '/$1.ts',
-						},
-					],
-				},
-			},
-			{
 				test: {
 					name: 'remix-router',
 					include: ['packages/remix-router/tests/conformance/**/*.test.ts'],
@@ -2213,15 +2734,28 @@ export default defineConfig({
 				},
 			},
 			{
-				// Ordinary package suite: nested-flush and other Octane-only contracts
-				// stay here. Provenance is recorded-unverified, so nothing is
-				// react-parity-owned until a verified harness can execute it.
+				// Required conformance files run in parity CI; other package tests
+				// remain in the ordinary shards.
+				testExecution: {
+					group: 'react-parity',
+					include: [
+						'packages/tanstack-virtual/tests/conformance/core.test.ts',
+						'packages/tanstack-virtual/tests/conformance/dynamic.test.ts',
+						'packages/tanstack-virtual/tests/conformance/nested-flush.test.ts',
+						'packages/tanstack-virtual/tests/conformance/parity.test.ts',
+						'packages/tanstack-virtual/tests/conformance/window.test.ts',
+						'packages/tanstack-virtual/tests/ssr-hydration.test.ts',
+					],
+				},
 				test: {
 					name: 'tanstack-virtual',
 					include: ['packages/tanstack-virtual/tests/**/*.test.ts'],
 					environment: 'jsdom',
 					exclude: [
 						'packages/tanstack-virtual/tests/differential/**/*.test.ts',
+						'packages/tanstack-virtual/tests/upstream-original.test.ts',
+						'packages/tanstack-virtual/tests/browser-parity.test.ts',
+						'packages/tanstack-virtual/tests/browser-original.test.ts',
 						'packages/tanstack-virtual/tests/ssr/**/*.test.ts',
 					],
 					// jsdom affordances virtual-core needs (no-op ResizeObserver,
@@ -2397,6 +2931,20 @@ export default defineConfig({
 				},
 			},
 			{
+				testExecution: {
+					group: 'react-parity',
+					include: [
+						'packages/tanstack-query/tests/conformance/adapted-suspense.test.ts',
+						'packages/tanstack-query/tests/conformance/boundaries.test.ts',
+						'packages/tanstack-query/tests/conformance/exports.test.ts',
+						'packages/tanstack-query/tests/conformance/extra.test.ts',
+						'packages/tanstack-query/tests/conformance/followups.test.ts',
+						'packages/tanstack-query/tests/conformance/parity.test.ts',
+						'packages/tanstack-query/tests/conformance/query.test.ts',
+						'packages/tanstack-query/tests/conformance/suspense.test.ts',
+						'packages/tanstack-query/tests/conformance/transition-suspense.test.ts',
+					],
+				},
 				test: {
 					name: 'tanstack-query',
 					include: ['packages/tanstack-query/tests/conformance/**/*.test.ts'],
@@ -2607,7 +3155,10 @@ export default defineConfig({
 					name: 'redux',
 					include: ['packages/redux/tests/**/*.test.ts'],
 					environment: 'jsdom',
-					exclude: ['packages/redux/tests/differential/**/*.test.ts'],
+					exclude: [
+						'packages/redux/tests/differential/**/*.test.ts',
+						'packages/redux/tests/ssr/**/*.test.ts',
+					],
 					// Differential precompile: rewrites `@octanejs/redux` →
 					// `react-redux` so the React side runs the real binding.
 					globals: false,
@@ -2622,6 +3173,27 @@ export default defineConfig({
 						{
 							find: /^@octanejs\/redux\/(.*)$/,
 							replacement: resolve(import.meta.dirname, 'packages/redux/src') + '/$1.ts',
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'redux-ssr',
+					include: ['packages/redux/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					alias: [
+						{
+							find: /^octane$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^@octanejs\/redux$/,
+							replacement: resolve(import.meta.dirname, 'packages/redux/src/index.ts'),
 						},
 					],
 				},
@@ -3376,7 +3948,14 @@ export default defineConfig({
 					globals: false,
 					testTimeout: 60_000,
 					hookTimeout: 60_000,
-					server: { deps: { inline: ['@react-three/fiber'] } },
+					server: {
+						deps: {
+							inline: ['@react-three/fiber'],
+							// Execute production bundles with Node's native import semantics,
+							// including Rsbuild's file-URL requests for split server chunks.
+							external: [/\/octane-three-ssr-[^/]+\/dist-(?:vite|rsbuild)\/server\//],
+						},
+					},
 				},
 				plugins: [octane({ renderers: THREE_RENDERERS })],
 				resolve: { alias: THREE_ALIASES, dedupe: ['react', 'react-dom', 'three'] },
@@ -3569,12 +4148,14 @@ export default defineConfig({
 					include: ['packages/tanstack-router/tests/**/*.test.ts'],
 					environment: 'jsdom',
 					exclude: [
+						'packages/tanstack-router/tests/browser/**/*.test.ts',
 						'packages/tanstack-router/tests/differential/**/*.test.ts',
 						'packages/tanstack-router/tests/ssr/**/*.test.ts',
 					],
 					globals: false,
 				},
-				plugins: [octane()],
+				// `?octane-ssr` fixtures render server HTML for client hydration tests.
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
 				resolve: {
 					alias: [
 						{
@@ -3586,6 +4167,16 @@ export default defineConfig({
 							replacement: resolve(import.meta.dirname, 'packages/tanstack-router/src') + '/$1.ts',
 						},
 					],
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'tanstack-router-browser',
+					include: ['packages/tanstack-router/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
 				},
 			},
 			{
@@ -3674,7 +4265,7 @@ export default defineConfig({
 					environment: 'jsdom',
 					globals: false,
 				},
-				plugins: [octane()],
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
 				resolve: {
 					alias: [
 						{
@@ -3720,6 +4311,14 @@ export default defineConfig({
 				},
 			},
 			{
+				testExecution: {
+					group: 'heavy-browser',
+					include: [
+						'packages/motion/tests/conformance/layout-browser.test.ts',
+						'packages/motion/tests/conformance/layout-edge-browser.test.ts',
+						'packages/motion/tests/conformance/layout-shared-browser.test.ts',
+					],
+				},
 				test: {
 					name: 'motion',
 					include: ['packages/motion/tests/**/*.test.ts'],
@@ -3848,6 +4447,7 @@ export default defineConfig({
 					],
 				},
 			},
+			...DND_KIT_LEGACY_PACKAGES.flatMap(dndKitLegacyProjects),
 			{
 				test: {
 					name: 'lexical',
@@ -4032,6 +4632,15 @@ export default defineConfig({
 						'packages/floating-ui/tests/**/*.test.ts',
 						'packages/floating-ui/tests/**/*.test.tsx',
 					],
+					exclude: [
+						'packages/floating-ui/tests/browser/**/*.test.ts',
+						'packages/floating-ui/tests/differential/**/*.test.ts',
+						'packages/floating-ui/tests/upstream/**/*.test.ts',
+						'packages/floating-ui/tests/upstream/**/*.test.tsx',
+						'packages/floating-ui/tests/adapted-divergences.test.ts',
+						'packages/floating-ui/tests/adapted-original.test.ts',
+						'packages/floating-ui/tests/upstream-original.test.ts',
+					],
 					environment: 'jsdom',
 					globals: false,
 				},
@@ -4041,7 +4650,36 @@ export default defineConfig({
 				// trailing slot).
 				plugins: [octane()],
 				resolve: {
+					dedupe: ['react', 'react-dom'],
 					alias: [
+						{
+							find: /^react\/jsx-runtime$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react/jsx-runtime.js',
+							),
+						},
+						{
+							find: /^react-dom\/client$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react-dom/client.js',
+							),
+						},
+						{
+							find: /^react$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react/index.js',
+							),
+						},
+						{
+							find: /^react-dom$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react-dom/index.js',
+							),
+						},
 						{
 							find: /^@octanejs\/floating-ui$/,
 							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src/index.ts'),
@@ -4051,6 +4689,107 @@ export default defineConfig({
 							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src') + '/$1.ts',
 						},
 					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'floating-ui-pristine',
+					include: ['packages/floating-ui/tests/upstream-original.test.ts'],
+					environment: 'node',
+					globals: false,
+					sequence: { groupOrder: 1 },
+				},
+			},
+			{
+				testExecution: {
+					group: 'react-parity',
+					include: [
+						'packages/floating-ui/tests/adapted-divergences.test.ts',
+						'packages/floating-ui/tests/adapted-original.test.ts',
+					],
+				},
+				test: {
+					name: 'floating-ui-adapted',
+					include: [
+						'packages/floating-ui/tests/adapted-divergences.test.ts',
+						'packages/floating-ui/tests/adapted-original.test.ts',
+					],
+					environment: 'node',
+					globals: false,
+				},
+			},
+			{
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/floating-ui/tests/differential/parity.test.ts'],
+				},
+				test: {
+					name: 'floating-ui-differential',
+					include: ['packages/floating-ui/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globalSetup: ['packages/floating-ui/tests/differential/_setup.ts'],
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
+					globals: false,
+					server: { deps: { inline: ['@floating-ui/react'] } },
+				},
+				// floating-ui's `.ts` hooks forward the caller's slot via subSlot — its
+				// package.json declares manual hook slots, so the auto-slotting pass skips
+				// them (the `.tsx` fixtures that call them are full-compiled and inject the
+				// trailing slot).
+				plugins: [octane()],
+				resolve: {
+					dedupe: ['react', 'react-dom'],
+					alias: [
+						{
+							find: /^react\/jsx-runtime$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react/jsx-runtime.js',
+							),
+						},
+						{
+							find: /^react-dom\/client$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react-dom/client.js',
+							),
+						},
+						{
+							find: /^react$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react/index.js',
+							),
+						},
+						{
+							find: /^react-dom$/,
+							replacement: resolve(
+								import.meta.dirname,
+								'packages/octane/node_modules/react-dom/index.js',
+							),
+						},
+						{
+							find: /^@octanejs\/floating-ui$/,
+							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/floating-ui\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src') + '/$1.ts',
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser' },
+				test: {
+					name: 'floating-ui-browser',
+					include: ['packages/floating-ui/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
 				},
 			},
 			{
@@ -4123,13 +4862,14 @@ export default defineConfig({
 					],
 				},
 			},
-			{
+			...['shadcn-differential', 'shadcn-base-ui-differential'].map((name) => ({
 				testExecution: { group: 'react-parity' },
 				test: {
-					name: 'shadcn-differential',
+					name,
 					include: [
-						'packages/shadcn/tests/differential/**/*.test.ts',
-						'packages/shadcn/tests/differential/**/*.test.tsx',
+						name === 'shadcn-differential'
+							? 'packages/shadcn/tests/differential/parity.test.ts'
+							: 'packages/shadcn/tests/differential/base-ui-latest.test.ts',
 					],
 					environment: 'jsdom',
 					// Rewrites @octanejs/shadcn subpaths to the matching vendored,
@@ -4148,7 +4888,7 @@ export default defineConfig({
 						},
 					],
 				},
-			},
+			})),
 			{
 				// No react-parity lane owns `project: "shadcn-ssr"`, so leave this on ordinary
 				// shards rather than marking the package-authored SSR suite as parity-owned.
@@ -4176,6 +4916,8 @@ export default defineConfig({
 						'packages/aria/tests/**/*.test.tsx',
 						'!packages/aria/tests/ssr/**/*.test.ts',
 						'!packages/aria/tests/differential/**/*.test.ts',
+						'!packages/aria/tests/token-field-value.test.ts',
+						'!packages/aria/tests/browser/**/*.test.ts',
 					],
 					environment: 'jsdom',
 					globals: false,
@@ -4197,6 +4939,36 @@ export default defineConfig({
 						},
 					],
 				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'aria-browser',
+					include: ['packages/aria/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'aria-token-value-pristine',
+					include: ['packages/aria/upstream/react-stately/test/tokenfield/TokenFieldValue.test.ts'],
+					environment: 'node',
+					globals: true,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'aria-token-value-adapted',
+					include: ['packages/aria/tests/token-field-value.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane()],
 			},
 			{
 				test: {
@@ -4230,8 +5002,9 @@ export default defineConfig({
 						'packages/base-ui/tests/**/*.test.ts',
 						'packages/base-ui/tests/**/*.test.tsx',
 						'!packages/base-ui/tests/ssr/**/*.test.ts',
+						'!packages/base-ui/tests/browser/**',
 						'!packages/base-ui/tests/differential/**/*.test.ts',
-						'!packages/base-ui/tests/upstream/**/*.test.ts',
+						'!packages/base-ui/tests/upstream/**',
 					],
 					environment: 'jsdom',
 					// hydration.test.ts boots a real Vite server and SSR-compiles its fixture
@@ -4241,10 +5014,7 @@ export default defineConfig({
 					hookTimeout: 30_000,
 					globals: false,
 				},
-				// base-ui's `.ts` foundation forwards the caller's slot via subSlot (as does
-				// @octanejs/floating-ui, which base-ui's overlays build on) — both declare
-				// manual hook slots in their package.json, so the auto-slotting pass skips
-				// them.
+				// Compile Base UI components and transitive native hook helpers.
 				plugins: [octane()],
 				resolve: {
 					alias: [
@@ -4254,13 +5024,24 @@ export default defineConfig({
 						},
 						{
 							find: /^@octanejs\/base-ui\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1.ts',
+							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1',
 						},
 						{
 							find: /^@octanejs\/floating-ui$/,
 							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src/index.ts'),
 						},
 					],
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'base-ui-browser',
+					include: ['packages/base-ui/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
 				},
 			},
 			{
@@ -4283,7 +5064,7 @@ export default defineConfig({
 						},
 						{
 							find: /^@octanejs\/base-ui\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1.ts',
+							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1',
 						},
 						{
 							find: /^@octanejs\/floating-ui$/,
@@ -4430,6 +5211,77 @@ export default defineConfig({
 				},
 			},
 			{
+				// Package-authored react-hot-toast contracts stay ordinary. Parity owns
+				// the adapted upstream suite and the differential project below.
+				test: {
+					name: 'hot-toast',
+					include: ['packages/hot-toast/tests/conformance/**/*.test.ts'],
+					environment: 'jsdom',
+					setupFiles: ['packages/hot-toast/tests/setup.ts'],
+					globals: false,
+				},
+				// `?octane-ssr` fixtures render server HTML for the hydration test.
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/testing-library$/,
+							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/hot-toast$/,
+							replacement: resolve(import.meta.dirname, 'packages/hot-toast/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/hot-toast\/headless$/,
+							replacement: resolve(import.meta.dirname, 'packages/hot-toast/src/headless/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'hot-toast-differential',
+					include: ['packages/hot-toast/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					// Rewrites `@octanejs/hot-toast` to the published react-hot-toast@2.6.1.
+					globalSetup: ['packages/hot-toast/tests/differential/_setup.ts'],
+					setupFiles: ['packages/hot-toast/tests/setup.ts'],
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/hot-toast$/,
+							replacement: resolve(import.meta.dirname, 'packages/hot-toast/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				test: {
+					name: 'hot-toast-ssr',
+					include: ['packages/hot-toast/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				plugins: [octane({ ssr: true })],
+				resolve: {
+					alias: [
+						{
+							find: /^octane$/,
+							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^@octanejs\/hot-toast$/,
+							replacement: resolve(import.meta.dirname, 'packages/hot-toast/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
 				test: {
 					name: 'sonner-ssr',
 					include: ['packages/sonner/tests/ssr/**/*.test.ts'],
@@ -4485,6 +5337,112 @@ export default defineConfig({
 							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
 						},
 						...STREAMDOWN_ALIASES,
+					],
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'xyflow-package-consumption',
+					include: ['packages/xyflow/tests/package-consumption.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'xyflow',
+					include: ['packages/xyflow/tests/**/*.test.ts'],
+					setupFiles: ['packages/xyflow/tests/_setup.ts'],
+					exclude: [
+						...configDefaults.exclude,
+						'packages/xyflow/tests/browser/**/*.test.ts',
+						'packages/xyflow/tests/differential/**/*.test.ts',
+						'packages/xyflow/tests/package-consumption.test.ts',
+					],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/xyflow$/,
+							replacement: resolve(import.meta.dirname, 'packages/xyflow/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/xyflow\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/xyflow/src') + '/$1.ts',
+						},
+						{
+							find: /^@octanejs\/zustand$/,
+							replacement: resolve(import.meta.dirname, 'packages/zustand/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/zustand\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/zustand/src') + '/$1.ts',
+						},
+						{
+							find: /^@octanejs\/dnd-kit$/,
+							replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/dnd-kit\/hooks$/,
+							replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/hooks/index.ts'),
+						},
+						{
+							find: /^@octanejs\/dnd-kit\/sortable$/,
+							replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/sortable/index.ts'),
+						},
+						{
+							find: /^@octanejs\/dnd-kit\/utilities$/,
+							replacement: resolve(import.meta.dirname, 'packages/dnd-kit/src/utilities/index.ts'),
+						},
+						{
+							find: /^@octanejs\/lucide$/,
+							replacement: resolve(import.meta.dirname, 'packages/lucide/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/lucide\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/lucide/src') + '/$1.ts',
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'xyflow-browser',
+					include: ['packages/xyflow/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'xyflow-differential',
+					include: ['packages/xyflow/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					globalSetup: ['packages/xyflow/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/xyflow$/,
+							replacement: resolve(import.meta.dirname, 'packages/xyflow/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/xyflow\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/xyflow/src') + '/$1.ts',
+						},
 					],
 				},
 			},
@@ -4656,30 +5614,11 @@ export default defineConfig({
 					environment: 'jsdom',
 					globals: false,
 				},
-				// octaneMdx() owns `.mdx`/`.md` (it runs the FULL pipeline — @mdx-js/mdx →
-				// octane compile — and returns final JS); octane() compiles the `.tsrx`
-				// fixtures embedded in documents and the test files. The binding's own
-				// `.ts` sources call hooks with EXPLICIT slot symbols (as does
-				// @octanejs/testing-library, which the tests mount through) — both declare
-				// manual hook slots in their package.json, so the auto-slotting pass skips
-				// them.
-				plugins: [octaneMdx(), octane()],
+				// Documents own their MDX pipeline; the provider graph and embedded
+				// fixtures need the matching client or server Octane codegen.
+				plugins: [octaneServerFixtures(import.meta.dirname), octaneMdx(), octane()],
 				resolve: {
 					alias: [
-						{
-							find: /^@octanejs\/mdx$/,
-							replacement: resolve(import.meta.dirname, 'packages/mdx/src/index.ts'),
-						},
-						{
-							// `compile`/`vite` are Node-loadable `.js` (see packages/mdx/src/vite.js);
-							// the runtime entries (`server`, …) stay `.ts`.
-							find: /^@octanejs\/mdx\/(compile|vite)$/,
-							replacement: resolve(import.meta.dirname, 'packages/mdx/src') + '/$1.js',
-						},
-						{
-							find: /^@octanejs\/mdx\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/mdx/src') + '/$1.ts',
-						},
 						{
 							find: /^@octanejs\/testing-library$/,
 							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
@@ -4692,7 +5631,7 @@ export default defineConfig({
 				},
 			},
 			{
-				plugins: [octane()],
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
 				test: {
 					name: 'docusaurus',
 					include: [
@@ -4794,11 +5733,35 @@ export default defineConfig({
 				},
 			},
 			{
+				// The agent driver against a real Vite dev server in Chromium.
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'octane-mcp-server-browser',
+					include: ['packages/octane-mcp-server/tests/browser/**/*.test.js'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+				},
+			},
+			{
 				test: {
 					name: 'cli',
 					include: ['packages/cli/tests/**/*.test.js'],
 					environment: 'node',
 					globals: false,
+				},
+			},
+			{
+				test: {
+					name: 'codemod',
+					globalSetup: ['packages/codemod/tests/build.js'],
+					include: ['packages/codemod/tests/**/*.test.js'],
+					environment: 'node',
+					globals: false,
+					// Most cases migrate a whole fixture project and type it with TypeScript,
+					// some through the CLI in a child process; on a shared CI runner they
+					// take several times their local time.
+					testTimeout: 30_000,
 				},
 			},
 			{
@@ -4848,9 +5811,23 @@ export default defineConfig({
 			{
 				test: {
 					name: 'app-core',
-					include: ['packages/app-core/tests/**/*.test.ts'],
+					include: [
+						'packages/app-core/tests/**/*.test.ts',
+						'!packages/app-core/tests/browser/**/*.test.ts',
+					],
 					environment: 'node',
 					globals: false,
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium'] },
+				test: {
+					name: 'app-core-browser',
+					include: ['packages/app-core/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
 				},
 			},
 			{
@@ -4945,6 +5922,11 @@ export default defineConfig({
 					include: ['packages/rsbuild-plugin-octane/tests/**/*.test.ts'],
 					environment: 'node',
 					globals: false,
+					// Execute production artifacts with Node's native ESM loader. Vite's
+					// module runner rewrites Rspack's file-URL chunk imports as root paths.
+					server: {
+						deps: { external: [/\/octane-rsbuild-[^/]+\/(?:dist|build)\/server\//] },
+					},
 				},
 			},
 			{
@@ -4997,6 +5979,7 @@ export default defineConfig({
 					exclude: [
 						'website/tests/ssr-smoke.test.ts',
 						'website/tests/ssr-hydration.e2e.test.ts',
+						'website/tests/a11y.e2e.test.ts',
 						...(process.env.OCTANE_EXCLUDE_WEBSITE_DOCS === '1'
 							? ['website/tests/core-apis-docs.test.ts']
 							: []),
@@ -5016,7 +5999,11 @@ export default defineConfig({
 			{
 				test: {
 					name: 'website-integration',
-					include: ['website/tests/ssr-smoke.test.ts', 'website/tests/ssr-hydration.e2e.test.ts'],
+					include: [
+						'website/tests/ssr-smoke.test.ts',
+						'website/tests/ssr-hydration.e2e.test.ts',
+						'website/tests/a11y.e2e.test.ts',
+					],
 					// One production build and one preview server for both specs; see
 					// the file header for why they no longer build for themselves.
 					globalSetup: ['./website/tests/setup/production-server.ts'],
@@ -5045,6 +6032,39 @@ export default defineConfig({
 					fileParallelism: false,
 				},
 				plugins: [octaneMdx(websiteMdxOptions), octane()],
+			},
+			{
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/octane-is/tests/adapted.test.ts'],
+				},
+				test: {
+					name: 'octane-is',
+					include: [
+						'packages/octane-is/tests/contract.test.ts',
+						'packages/octane-is/tests/adapted.test.ts',
+					],
+					environment: 'jsdom',
+				},
+				plugins: [octane()],
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'octane-is-pristine',
+					include: ['packages/octane-is/tests/pristine-entry.test.ts'],
+					environment: 'jsdom',
+				},
+				plugins: [octane()],
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'octane-is-differential',
+					include: ['packages/octane-is/tests/differential.test.ts'],
+					environment: 'jsdom',
+				},
+				plugins: [octane()],
 			},
 			{
 				test: {
@@ -5661,6 +6681,9 @@ export default defineConfig({
 						instances: [{ browser: 'chromium' }],
 					},
 				},
+				// Discovering this nested runtime dependency after the test starts
+				// reloads the browser and can abort the test module import.
+				optimizeDeps: { include: ['octane > devalue'] },
 				plugins: [octane()],
 				resolve: {
 					alias: [
@@ -5869,6 +6892,102 @@ export default defineConfig({
 						{
 							find: /^octane$/,
 							replacement: resolve(import.meta.dirname, 'packages/octane/src/server/index.ts'),
+						},
+						{
+							find: /^@octanejs\/transition-group$/,
+							replacement: resolve(import.meta.dirname, 'packages/transition-group/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				// Octane-only SSR/verifier/crosswalk coverage stays in the ordinary
+				// shards. Browser and React-parity suites use their dedicated lanes.
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/select/tests/upstream/**/*.test.ts'],
+				},
+				test: {
+					name: 'select',
+					include: [
+						'packages/select/tests/**/*.test.ts',
+						'packages/select/tests/**/*.test.mjs',
+						'!packages/select/tests/browser/**/*.test.ts',
+						'!packages/select/tests/async.test.ts',
+						'!packages/select/tests/creatable.test.ts',
+						'!packages/select/tests/default-styles.test.ts',
+						'!packages/select/tests/leaf-components.test.ts',
+						'!packages/select/tests/select-ssr.test.ts',
+						'!packages/select/tests/state-manager.test.ts',
+					],
+					environment: 'node',
+					globals: false,
+					fileParallelism: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/testing-library$/,
+							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/select$/,
+							replacement: resolve(import.meta.dirname, 'packages/select/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/select\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/select/src') + '/$1',
+						},
+						{
+							find: /^@octanejs\/transition-group$/,
+							replacement: resolve(import.meta.dirname, 'packages/transition-group/src/index.ts'),
+						},
+					],
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser' },
+				test: {
+					name: 'select-browser',
+					include: ['packages/select/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					fileParallelism: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				testExecution: { group: 'react-parity' },
+				test: {
+					name: 'select-differential',
+					include: [
+						'packages/select/tests/async.test.ts',
+						'packages/select/tests/creatable.test.ts',
+						'packages/select/tests/default-styles.test.ts',
+						'packages/select/tests/leaf-components.test.ts',
+						'packages/select/tests/select-ssr.test.ts',
+						'packages/select/tests/state-manager.test.ts',
+					],
+					environment: 'node',
+					globals: false,
+					fileParallelism: false,
+				},
+				plugins: [octane()],
+				resolve: {
+					alias: [
+						{
+							find: /^@octanejs\/testing-library$/,
+							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/select$/,
+							replacement: resolve(import.meta.dirname, 'packages/select/src/index.ts'),
+						},
+						{
+							find: /^@octanejs\/select\/(.*)$/,
+							replacement: resolve(import.meta.dirname, 'packages/select/src') + '/$1',
 						},
 						{
 							find: /^@octanejs\/transition-group$/,
@@ -6151,33 +7270,6 @@ export default defineConfig({
 				},
 			},
 			{
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'tanstack-ai-differential',
-					include: ['packages/tanstack-ai/tests/differential/**/*.test.ts'],
-					environment: 'jsdom',
-					globalSetup: ['packages/tanstack-ai/tests/differential/_setup.ts'],
-					globals: false,
-				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-ai$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-ai/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/testing-library\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/testing-library/src') + '/$1.ts',
-						},
-					],
-				},
-			},
-			{
 				test: {
 					name: 'doom',
 					include: ['playground/octane/src/demos/doom/**/*.test.ts'],
@@ -6311,6 +7403,8 @@ export default defineConfig({
 					include: ['packages/tanstack-form/tests/differential/**/*.test.ts'],
 					environment: 'jsdom',
 					globalSetup: ['packages/tanstack-form/tests/differential/_setup.ts'],
+					// The official TanStack Store adapter ships from npm; inline it so Vite compiles it.
+					server: { deps: { inline: [/@tanstack\/octane-/] } },
 					globals: false,
 				},
 				plugins: [octane()],
@@ -6332,8 +7426,11 @@ export default defineConfig({
 				},
 			},
 			{
-				// This lane remains optional while its provenance is unverified, so ordinary
-				// shards must retain it until the manifest promotes it to required evidence.
+				// Required Query differential lane.
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/tanstack-query/tests/differential/parity.test.ts'],
+				},
 				test: {
 					name: 'tanstack-query-differential',
 					include: ['packages/tanstack-query/tests/differential/**/*.test.ts'],
@@ -6359,6 +7456,10 @@ export default defineConfig({
 				},
 			},
 			{
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/tanstack-query/tests/ssr/server.test.ts'],
+				},
 				test: {
 					name: 'tanstack-query-ssr',
 					include: ['packages/tanstack-query/tests/ssr/**/*.test.ts'],
@@ -6432,16 +7533,6 @@ export default defineConfig({
 				},
 			},
 			{
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'tanstack-store-pristine',
-					include: ['packages/tanstack-store/tests/upstream-original.test.ts'],
-					environment: 'node',
-					globals: false,
-					sequence: { groupOrder: 1 },
-				},
-			},
-			{
 				// Spawns the vendored @xstate/react@6.1.0 suite in a child Vitest run
 				// against real React, after re-hashing every vendored byte. The wrapper
 				// asserts the child's passing identities against the recorded inventory.
@@ -6512,64 +7603,11 @@ export default defineConfig({
 				},
 			},
 			{
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'tanstack-store-differential',
-					include: ['packages/tanstack-store/tests/differential/parity.test.ts'],
-					environment: 'jsdom',
-					globalSetup: ['packages/tanstack-store/tests/differential/_setup.ts'],
-					globals: false,
+				// Required Octane SSR conformance lane.
+				testExecution: {
+					group: 'react-parity',
+					include: ['packages/tanstack-virtual/tests/ssr/server.test.ts'],
 				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						// The shared differential rig lives under packages/octane, whose
-						// React dependency can differ from this package's pinned oracle.
-						// Resolve the renderer and compiled fixture to one React instance.
-						...TANSTACK_STORE_REACT_ALIASES,
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				// Isolated differential ownership: react-parity:check runs this lane
-				// via selectHarnessAction while ordinary Vitest shards omit it.
-				// recorded-unverified provenance still blocks a verified parity claim.
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'tanstack-table-differential',
-					include: ['packages/tanstack-table/tests/differential/**/*.test.ts'],
-					environment: 'jsdom',
-					// Same differential precompile, but for table fixtures: also rewrites
-					// `@octanejs/tanstack-table` → `@tanstack/react-table` so the React side
-					// runs the real react-table adapter over the SAME table-core.
-					globalSetup: ['packages/tanstack-table/tests/differential/_setup.ts'],
-					globals: false,
-				},
-				plugins: [octane()],
-				// `@octanejs/tanstack-table` is the package under test; alias the public
-				// name (and subpaths) to source so fixtures import it exactly as a
-				// consumer would (and the differential React side rewrites the same
-				// specifiers to `@tanstack/react-table`).
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-table$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-table/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-table\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-table/src') + '/$1.ts',
-						},
-					],
-				},
-			},
-			{
-				// Octane-only SSR contract — no React SSR counterpart, so it stays in
-				// ordinary shards rather than react-parity ownership.
 				test: {
 					name: 'tanstack-virtual-ssr',
 					include: ['packages/tanstack-virtual/tests/ssr/**/*.test.ts'],
@@ -7170,41 +8208,14 @@ export default defineConfig({
 				plugins: [octane()],
 				resolve: {
 					alias: [
+						...BASE_UI_REACT_ALIASES,
 						{
 							find: /^@octanejs\/base-ui$/,
 							replacement: resolve(import.meta.dirname, 'packages/base-ui/src/index.ts'),
 						},
 						{
 							find: /^@octanejs\/base-ui\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1.ts',
-						},
-						{
-							find: /^@octanejs\/floating-ui$/,
-							replacement: resolve(import.meta.dirname, 'packages/floating-ui/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				testExecution: { group: 'react-parity' },
-				test: {
-					name: 'base-ui-upstream-adapted',
-					include: ['packages/base-ui/tests/upstream/**/*.test.ts'],
-					environment: 'jsdom',
-					testTimeout: 30_000,
-					hookTimeout: 30_000,
-					globals: false,
-				},
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/base-ui$/,
-							replacement: resolve(import.meta.dirname, 'packages/base-ui/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/base-ui\/(.*)$/,
-							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1.ts',
+							replacement: resolve(import.meta.dirname, 'packages/base-ui/src') + '/$1',
 						},
 						{
 							find: /^@octanejs\/floating-ui$/,
@@ -7285,69 +8296,6 @@ export default defineConfig({
 				test: {
 					name: 'radix-parity-audit',
 					include: ['packages/radix/tests/parity/**/*.test.ts'],
-					environment: 'node',
-					globals: false,
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-pacer-adapted',
-					include: ['packages/tanstack-pacer/tests/adapted/**/*.test.ts'],
-					environment: 'jsdom',
-					globals: false,
-				},
-				testExecution: { group: 'react-parity' },
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-pacer$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-pacer/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-pacer\/(.*)$/,
-							replacement:
-								resolve(import.meta.dirname, 'packages/tanstack-pacer/src') + '/$1/index.ts',
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-pacer-differential',
-					include: ['packages/tanstack-pacer/tests/differential/**/*.test.ts'],
-					environment: 'jsdom',
-					globalSetup: ['packages/tanstack-pacer/tests/differential/_setup.ts'],
-					globals: false,
-				},
-				testExecution: { group: 'react-parity' },
-				plugins: [octane()],
-				resolve: {
-					alias: [
-						{
-							find: /^@octanejs\/tanstack-pacer$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-pacer/src/index.ts'),
-						},
-						{
-							find: /^@octanejs\/tanstack-pacer\/(.*)$/,
-							replacement:
-								resolve(import.meta.dirname, 'packages/tanstack-pacer/src') + '/$1/index.ts',
-						},
-						{
-							find: /^@octanejs\/tanstack-store$/,
-							replacement: resolve(import.meta.dirname, 'packages/tanstack-store/src/index.ts'),
-						},
-					],
-				},
-			},
-			{
-				test: {
-					name: 'tanstack-pacer-parity-audit',
-					include: ['packages/tanstack-pacer/tests/parity/**/*.test.ts'],
 					environment: 'node',
 					globals: false,
 				},
@@ -8486,6 +9434,195 @@ export default defineConfig({
 					],
 				},
 			})),
+			octaneSourceTestProject({
+				test: {
+					name: 'portabletext',
+					include: [
+						'packages/portabletext/tests/**/*.test.ts',
+						'!packages/portabletext/tests/ssr/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globalSetup: ['packages/portabletext/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				aliases: PORTABLETEXT_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'portabletext-ssr',
+					include: ['packages/portabletext/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				aliases: PORTABLETEXT_SOURCE_ALIASES,
+				ssr: true,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-icons',
+					include: [
+						'packages/sanity-icons/tests/**/*.test.ts',
+						'!packages/sanity-icons/tests/ssr/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globalSetup: ['packages/sanity-icons/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				aliases: SANITY_ICONS_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-icons-ssr',
+					include: ['packages/sanity-icons/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				aliases: SANITY_ICONS_SOURCE_ALIASES,
+				ssr: true,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-logos',
+					include: [
+						'packages/sanity-logos/tests/**/*.test.ts',
+						'!packages/sanity-logos/tests/ssr/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globalSetup: ['packages/sanity-logos/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				aliases: SANITY_LOGOS_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-logos-ssr',
+					include: ['packages/sanity-logos/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				aliases: SANITY_LOGOS_SOURCE_ALIASES,
+				ssr: true,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-loader',
+					include: [
+						'packages/sanity-loader/tests/**/*.test.ts',
+						'!packages/sanity-loader/tests/ssr/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globalSetup: ['packages/sanity-loader/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				aliases: SANITY_LOADER_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'sanity-loader-ssr',
+					include: ['packages/sanity-loader/tests/ssr/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+				},
+				aliases: SANITY_LOADER_SOURCE_ALIASES,
+				ssr: true,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'thinking-orbs',
+					include: ['packages/thinking-orbs/tests/**/*.test.ts'],
+					exclude: [
+						...configDefaults.exclude,
+						'packages/thinking-orbs/tests/differential/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					globals: false,
+				},
+				aliases: THINKING_ORBS_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'thinking-orbs-differential',
+					include: ['packages/thinking-orbs/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					globalSetup: ['packages/thinking-orbs/tests/differential/_setup.ts'],
+					globals: false,
+				},
+				aliases: THINKING_ORBS_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'puck',
+					include: ['packages/puck/tests/**/*.test.ts'],
+					exclude: [...configDefaults.exclude, 'packages/puck/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					setupFiles: ['packages/puck/tests/_setup.ts'],
+					// The official pacer adapter ships from npm; inline it so Vite compiles it.
+					server: { deps: { inline: [/@tanstack\/octane-/] } },
+					globals: false,
+				},
+				aliases: PUCK_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'puck-differential',
+					include: ['packages/puck/tests/differential/**/*.test.ts'],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					globalSetup: ['packages/puck/tests/differential/_setup.ts'],
+					// The official pacer adapter ships from npm; inline it so Vite compiles it.
+					server: { deps: { inline: [/@tanstack\/octane-/] } },
+					globals: false,
+				},
+				aliases: PUCK_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'blocknote',
+					include: [
+						'packages/blocknote/tests/**/*.test.ts',
+						'!packages/blocknote/tests/ssr/**/*.test.ts',
+						'!packages/blocknote/tests/browser/**/*.test.ts',
+					],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					globals: false,
+				},
+				aliases: BLOCKNOTE_SOURCE_ALIASES,
+			}),
+			octaneSourceTestProject({
+				test: {
+					name: 'blocknote-ssr',
+					include: ['packages/blocknote/tests/ssr/server.test.ts'],
+					environment: 'node',
+					testTimeout: 30_000,
+					globals: false,
+				},
+				aliases: BLOCKNOTE_SOURCE_ALIASES,
+				ssr: true,
+			}),
+			{
+				test: {
+					name: 'blocknote-hydration',
+					include: ['packages/blocknote/tests/ssr/hydration.test.ts'],
+					environment: 'jsdom',
+					testTimeout: 30_000,
+					globals: false,
+				},
+				plugins: [octaneServerFixtures(import.meta.dirname), octane()],
+				resolve: { alias: BLOCKNOTE_SOURCE_ALIASES },
+			},
+			{
+				testExecution: { group: 'heavy-browser' },
+				test: {
+					name: 'blocknote-browser',
+					include: ['packages/blocknote/tests/browser/**/*.test.ts'],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
 		],
 	},
 });

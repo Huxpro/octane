@@ -1,3 +1,5 @@
+'use strong';
+
 // Self-contained Octane-branded stylesheet for the DevTools panel. The panel is
 // portaled into the TanStack DevTools host, so the website's `:root` custom
 // properties are not reliably in scope — we inject our own tokens + rules once,
@@ -179,11 +181,6 @@ export const OCTANE_DEVTOOLS_CSS = `
 .odt-kind-root {
 	color: var(--odt-on-accent);
 	background: var(--odt-accent);
-}
-.odt-child {
-	margin-left: 12px;
-	border-left: 1px solid var(--odt-border);
-	padding-left: 4px;
 }
 /* Inspector */
 .odt-node-name {

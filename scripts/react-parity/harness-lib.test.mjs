@@ -91,7 +91,7 @@ function manifest(overrides = {}) {
 				node: '>=22',
 				platform: 'any',
 				arch: 'any',
-				packageManager: 'pnpm@11.15.1',
+				packageManager: 'pnpm@12.9.1',
 				lockfile: 'pnpm-lock.yaml',
 				lockfileSha256: sha256('lockfile'),
 			},
@@ -201,6 +201,50 @@ function verifiedManifest() {
 	return value;
 }
 
+test('loaded imported surface manifests use focused integration and public types while legacy manifests retain full suites', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'parity-imported-surface-'));
+	await mkdir(join(root, 'audit'));
+	await mkdir(join(root, 'src'));
+	await writeFile(
+		join(root, 'package.json'),
+		JSON.stringify({ exports: './src/index.ts', dependencies: { widget: '1.0.0' } }),
+	);
+	await writeFile(join(root, 'src/index.ts'), "export * from 'widget';\n");
+	await writeFile(join(root, 'consumer.test.ts'), 'export const evidence = true;');
+	await writeFile(
+		join(root, 'status.json'),
+		JSON.stringify({
+			surfaces: [
+				{
+					entrypoint: '.',
+					exports: ['*'],
+					ownership: 'imported',
+					files: ['src/index.ts'],
+					dependency: { package: 'widget', version: '1.0.0' },
+					evidence: ['consumer.test.ts'],
+				},
+			],
+		}),
+	);
+	const value = verifiedManifest();
+	value.lanes = [
+		differentialLane(),
+		{ ...typeLane('adapted-types'), evidenceOrigin: 'repo-authored' },
+	];
+	assert.throws(() => validateManifest(structuredClone(value)), /full pristine-upstream/);
+	await writeFile(join(root, 'audit/react-parity.json'), JSON.stringify(value));
+	assert.deepEqual(
+		(await loadManifest(join(root, 'audit/react-parity.json'))).lanes.map((lane) => lane.type),
+		['differential', 'adapted-types'],
+	);
+	value.lanes.pop();
+	await writeFile(join(root, 'audit/react-parity.json'), JSON.stringify(value));
+	await assert.rejects(
+		() => loadManifest(join(root, 'audit/react-parity.json')),
+		/public type evidence/,
+	);
+});
+
 test('accepts distinct lane types and builds deterministic argv without a shell', () => {
 	const value = manifest();
 	assert.deepEqual(validateManifest(value), value);
@@ -252,6 +296,31 @@ test('validates exact focused Vitest identities from the execution report', () =
 		() => verifyLaneRunResult(lane, result([declared, declared]), '/repo'),
 		/did not execute every declared test identity exactly once/,
 	);
+});
+
+test('accepts Vite port retries while retaining strict Vitest report validation', () => {
+	const lane = manifest().lanes[0];
+	const report = (status) =>
+		JSON.stringify({
+			testResults: [
+				{
+					name: '/repo/packages/hook-form/tests/upstream/example.test.ts',
+					assertionResults: [{ fullName: 'example suite does the thing', status }],
+				},
+			],
+		});
+	const retries =
+		'Port 63315 is in use, trying another one...\nPort 63316 is in use, trying another one...\r\n';
+	assert.equal(verifyLaneRunResult(lane, retries + report('passed'), '/repo'), true);
+	assert.throws(
+		() => verifyLaneRunResult(lane, retries + report('failed'), '/repo'),
+		/did not execute every declared test identity exactly once/,
+	);
+	assert.throws(
+		() => verifyLaneRunResult(lane, 'unknown preamble\n' + report('passed'), '/repo'),
+		SyntaxError,
+	);
+	assert.throws(() => verifyLaneRunResult(lane, retries + '{broken', '/repo'), SyntaxError);
 });
 
 test('selects every available required lane for recorded-unverified aggregate execution', () => {
@@ -478,7 +547,6 @@ test('uses Node package entrypoints for every TypeScript compiler', () => {
 	};
 	const entrypoints = {
 		tsc: 'node_modules/typescript/bin/tsc',
-		tsgo: 'node_modules/@typescript/native-preview/bin/tsgo',
 		'tsrx-tsc': 'node_modules/@tsrx/typescript-plugin/dist/tsc.js',
 	};
 
@@ -726,7 +794,7 @@ test('accepts standard TypeScript for plain adapted type suites', () => {
 	assert.doesNotThrow(() => validateManifest(manifest({ lanes: [lane] })));
 });
 
-test('rejects adapted type evidence that bypasses a supported TypeScript compiler', () => {
+test('rejects TypeScript execution through an unsupported compiler', () => {
 	const lane = {
 		...manifest().lanes[0],
 		id: 'adapted-types',
@@ -740,7 +808,7 @@ test('rejects adapted type evidence that bypasses a supported TypeScript compile
 	};
 	assert.throws(
 		() => validateManifest(manifest({ lanes: [lane] })),
-		/adapted-types execution must use tsc or tsrx-tsc/,
+		/adapted-types execution compiler is unsupported/,
 	);
 });
 
@@ -774,7 +842,11 @@ test('jotai exact selection fails closed when a declared case is renamed', async
 	await assert.doesNotReject(() => verifyManifestTestSelections(value, process.cwd()));
 
 	const renamed = structuredClone(value);
-	renamed.lanes[0].files[0].cases[0].fullName += ' renamed';
+	const lane = renamed.lanes.find((lane) => lane.id === 'jotai-runtime-differential');
+	assert.ok(lane, 'Jotai retains its differential lane');
+	const declaredCase = lane.files.flatMap((file) => file.cases ?? [])[0];
+	assert.ok(declaredCase, 'The differential lane declares a selectable case');
+	declaredCase.fullName += ' renamed';
 	await assert.rejects(
 		() => verifyManifestTestSelections(renamed, process.cwd()),
 		/fullName must match exactly one collected Vitest test/,
@@ -816,6 +888,25 @@ test('rejects broad file patterns, regex skips, and raw shell commands', () => {
 	const value = manifest();
 	value.lanes[0].command = 'pnpm test && echo passed';
 	assert.throws(() => validateManifest(value), /unknown key "command"/);
+});
+
+test('rejects root Vitest config hashes as support evidence', () => {
+	for (const path of ['vitest.config.js', './vitest.config.js']) {
+		const value = manifest();
+		value.lanes[0].files.push({ path, role: 'support', sha256: sha256('config') });
+		assert.throws(
+			() => validateManifest(value),
+			/cannot hash root vitest\.config\.js as support evidence/,
+		);
+	}
+
+	const supported = manifest();
+	supported.lanes[0].files.push({
+		path: 'packages/example/vitest.setup.ts',
+		role: 'support',
+		sha256: sha256('setup'),
+	});
+	assert.doesNotThrow(() => validateManifest(supported));
 });
 
 test('requires complete immutable provenance and environment identity', () => {
@@ -1005,9 +1096,9 @@ test('requires explicit type evidence origins and supported compilers', () => {
 		wrongCompiler.lanes[0].execution.compiler = type === 'pristine-types' ? 'tsrx-tsc' : 'tsgo';
 		assert.throws(
 			() => validateManifest(wrongCompiler),
-			new RegExp(
-				`${type} execution must use ${type === 'pristine-types' ? 'tsc' : 'tsc or tsrx-tsc'}`,
-			),
+			type === 'pristine-types'
+				? /pristine-types execution must use tsc/
+				: /execution compiler is unsupported/,
 		);
 	}
 
@@ -1377,7 +1468,7 @@ test('rejects environment drift during validation', async () => {
 	const value = manifest();
 	await writeFile(join(root, 'pnpm-lock.yaml'), 'changed lockfile');
 	await assert.rejects(
-		() => verifyLaneEnvironment(value, value.lanes[0], root, '11.15.1'),
+		() => verifyLaneEnvironment(value, value.lanes[0], root, '12.9.1'),
 		/lockfile integrity mismatch/,
 	);
 });

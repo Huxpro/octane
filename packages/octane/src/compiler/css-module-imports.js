@@ -1,8 +1,15 @@
 import { parseModule } from '@tsrx/core';
 import { createLexicalAnalysis } from './compile-universal.js';
 
-const CSS_MODULE_REQUEST = /\.module\.(?:css|less|sass|scss|styl|stylus|pcss|postcss)(?:$|[?#])/;
-const PLAIN_CSS_MODULE_ID = /\.module\.(?:css|less|sass|scss|styl|stylus|pcss|postcss)$/;
+const STYLE_EXTENSION = String.raw`\.(?:css|less|sass|scss|styl|stylus|pcss|postcss)`;
+const CSS_REQUEST = new RegExp(`${STYLE_EXTENSION}(?:$|[?#])`);
+const CSS_MODULE_REQUEST = new RegExp(String.raw`\.module${STYLE_EXTENSION}(?:$|[?#])`);
+const PLAIN_CSS_MODULE_ID = new RegExp(String.raw`\.module${STYLE_EXTENSION}$`);
+
+/** Does `source` request a stylesheet, with any query? */
+export function isCssRequest(source) {
+	return CSS_REQUEST.test(source);
+}
 
 export function isPlainCssModuleId(id) {
 	return typeof id === 'string' && !id.startsWith('\0') && PLAIN_CSS_MODULE_ID.test(id);
@@ -10,12 +17,16 @@ export function isPlainCssModuleId(id) {
 
 /** Only authored CSS-module imports can ask the host for this narrow proof. */
 export function findCssModuleImportRequests(source, id) {
-	if (typeof source !== 'string' || !source.includes('.module.')) return [];
 	let ast;
-	try {
-		ast = parseModule(source, id);
-	} catch {
-		return [];
+	if (source && typeof source === 'object' && source.type === 'Program') {
+		ast = source;
+	} else {
+		if (typeof source !== 'string' || !source.includes('.module.')) return [];
+		try {
+			ast = parseModule(source, id);
+		} catch {
+			return [];
+		}
 	}
 	const requests = new Set();
 	for (const statement of ast.body ?? []) {

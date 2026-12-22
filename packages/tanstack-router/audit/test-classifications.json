@@ -2,9 +2,24 @@
   "schemaVersion": 1,
   "tests": [
     {
+      "path": "packages/tanstack-router/tests/browser/history-state.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks browser-entry state preservation when initializing Octane router history; it has no React runtime oracle."
+    },
+    {
       "path": "packages/tanstack-router/tests/conformance/blocker.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks Octane navigation-blocker integration; it is not same-scenario React execution."
+    },
+    {
+      "path": "packages/tanstack-router/tests/conformance/compiled-router-hydration.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks SSR, DOM adoption, interactivity, and navigation for the opt-in Octane compiled router; it has no React oracle."
+    },
+    {
+      "path": "packages/tanstack-router/tests/conformance/compiled-router.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks the Octane compiled provider, outlet, shell context, code and file-route hooks, Link callback timing, pending/error/not-found boundaries, and rejected renderables; it has no React oracle."
     },
     {
       "path": "packages/tanstack-router/tests/conformance/concurrent-navigation.test.ts",
@@ -47,6 +62,11 @@
       "reason": "Checks Octane Link matching and navigation contracts; documented divergences live in parity-link-divergences.test.ts."
     },
     {
+      "path": "packages/tanstack-router/tests/conformance/match-suspension.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks Octane Suspense retries for route matches across hydration force-pending and redirects; it is not same-scenario React execution."
+    },
+    {
       "path": "packages/tanstack-router/tests/conformance/not-found.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks Octane not-found rendering; it is not same-scenario React execution."
@@ -62,6 +82,11 @@
       "reason": "Checks adapted Router wiring; it is not a pristine or differential React suite."
     },
     {
+      "path": "packages/tanstack-router/tests/conformance/router-client.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks RouterClient hydration through Octane createRoot and hydrateRoot of Octane server HTML; it is not same-scenario React execution."
+    },
+    {
       "path": "packages/tanstack-router/tests/conformance/router.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks the broader Octane Router contract; it is not same-scenario React execution."
@@ -70,6 +95,11 @@
       "path": "packages/tanstack-router/tests/conformance/same-route-search.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks Octane same-route search updates; it is not same-scenario React execution."
+    },
+    {
+      "path": "packages/tanstack-router/tests/conformance/scroll-restoration-hydration.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks hydrateRoot adoption and removal of the server scroll restoration script against router-core's browser build; React's script removes itself before hydration, so there is no same-scenario React execution."
     },
     {
       "path": "packages/tanstack-router/tests/differential/parity.test.ts",
@@ -82,9 +112,29 @@
       "reason": "Checks fail-closed React fixture compilation for the parity harness itself."
     },
     {
+      "path": "packages/tanstack-router/tests/headless-entry.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks the Octane headless router entry through a consumer build and route load; it has no React runtime oracle."
+    },
+    {
+      "path": "packages/tanstack-router/tests/navigation-bundle.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks whether Octane's navigation build option removes its transition scheduler from the browser bundle."
+    },
+    {
+      "path": "packages/tanstack-router/tests/server-document.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks that browser builds resolve the compiled document's server-only components to a stub; React has no compiled document module to compare."
+    },
+    {
       "path": "packages/tanstack-router/tests/ssr/ssr.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks the retained Octane adapter SSR behavior cited to TanStack Router PR #7847; it is not a React SSR oracle."
+    },
+    {
+      "path": "packages/tanstack-router/typetests/compiled-api.test-d.ts",
+      "disposition": "octane-only-type-conformance",
+      "reason": "Checks compiled entry route factories, file-route identities, route-bound accessors, and Link inference against the public binding types; it is not a React type oracle."
     },
     {
       "path": "packages/tanstack-router/typetests/public-api.test-d.ts",

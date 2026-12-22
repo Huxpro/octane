@@ -1,0 +1,353 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "packageName": "@tanstack/react-virtual",
+    "version": "3.14.26",
+    "repository": {
+      "owner": "TanStack",
+      "repo": "virtual",
+      "subdirectory": "packages/react-virtual"
+    },
+    "commit": "11b48e4ab8b08d483c8fe29a31ef11261ffbda04",
+    "integrity": "sha512-HUDlfsrYH6ko5xH56L62Mcl/uzT+AGVNMHFuDNqDJMdZWc1AQa2oeVKNUvZ/RWBZQ4TYtyQerFrNvLnp39h65A=="
+  },
+  "license": {
+    "spdx": "MIT",
+    "declaration": "manifest",
+    "evidence": [
+      {
+        "path": "LICENSE",
+        "sha256": "a405ee70c632bb938acb7ac5f210e814409b3760ea9d2329d8ed8ffcfd11a0e7"
+      }
+    ],
+    "notices": []
+  },
+  "scopes": [],
+  "adaptedMappings": [
+    {
+      "fromRoot": "tests",
+      "toRoot": "tests/upstream/unit"
+    },
+    {
+      "fromRoot": "e2e/app",
+      "toRoot": "tests/upstream/browser"
+    }
+  ],
+  "adaptedRewrites": [
+    {
+      "find": "'react'",
+      "replace": "'octane'"
+    },
+    {
+      "find": "import React from 'octane'",
+      "replace": "import * as React from 'octane'"
+    },
+    {
+      "find": "'@testing-library/react'",
+      "replace": "'@octanejs/testing-library'"
+    },
+    {
+      "find": "'react-dom/client'",
+      "replace": "'octane'"
+    },
+    {
+      "find": "'react-dom'",
+      "replace": "'octane'"
+    },
+    {
+      "find": "import ReactDOM from 'octane'",
+      "replace": "import * as ReactDOM from 'octane'"
+    },
+    {
+      "find": "'@tanstack/react-virtual'",
+      "replace": "'@octanejs/tanstack-virtual'"
+    },
+    {
+      "find": "'../src/index'",
+      "replace": "'../../../src/index'"
+    }
+  ],
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "gitBlob": "dc15988157f0ea8a26caaa79ba731a0176806bb2",
+      "size": 17324
+    },
+    {
+      "path": "e2e/app/cached-measurements/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/cached-measurements/main.tsx",
+      "gitBlob": "9fe215bcb9ca3b9e02856d47901581e350885750",
+      "size": 2800
+    },
+    {
+      "path": "e2e/app/chat-resize/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/chat-resize/main.tsx",
+      "gitBlob": "2eb5dcbaafcca6bc08b701ff91b4351431c295a2",
+      "size": 2636
+    },
+    {
+      "path": "e2e/app/chat/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/chat/main.tsx",
+      "gitBlob": "e30fe0d757bbade821ad06d5c3411bd84a921c8e",
+      "size": 3931
+    },
+    {
+      "path": "e2e/app/command-retire/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/command-retire/main.tsx",
+      "gitBlob": "e037bf05ffa321a26882df3fbdc0895b1ca900ae",
+      "size": 2451
+    },
+    {
+      "path": "e2e/app/direct-dom-updates/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/direct-dom-updates/main.tsx",
+      "gitBlob": "79c8b84a680906ac7f094ccd1060be582314a7a3",
+      "size": 2188
+    },
+    {
+      "path": "e2e/app/ios-deferral/index.html",
+      "gitBlob": "d47577ab63328692b505d2177e588ae823ac5a6c",
+      "size": 262
+    },
+    {
+      "path": "e2e/app/ios-deferral/main.tsx",
+      "gitBlob": "75068541da78376e3e585600d7f41a29cf07a79d",
+      "size": 10349
+    },
+    {
+      "path": "e2e/app/lanes-change/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/lanes-change/main.tsx",
+      "gitBlob": "37adc028c56367c57cbf8da7e92d6b99a65d650e",
+      "size": 2286
+    },
+    {
+      "path": "e2e/app/measure-element/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/measure-element/main.tsx",
+      "gitBlob": "6775b39fc35ebd91924b5eda1d41b2cc7d6e26da",
+      "size": 3235
+    },
+    {
+      "path": "e2e/app/react-compiler-vite.config.ts",
+      "gitBlob": "59ec35a0446f6a0ab1ef39bfe75b585c4b13d752",
+      "size": 717
+    },
+    {
+      "path": "e2e/app/react-compiler/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/react-compiler/main.tsx",
+      "gitBlob": "3c8f7d3bcb586651a454c67aa76134211f94c62b",
+      "size": 2665
+    },
+    {
+      "path": "e2e/app/resize-delivery/index.html",
+      "gitBlob": "935d2619b317087544ee838ce33fba45abef857e",
+      "size": 525
+    },
+    {
+      "path": "e2e/app/resize-delivery/main.tsx",
+      "gitBlob": "b1b42f6855b4686d311a76ed88f869e691512391",
+      "size": 1101
+    },
+    {
+      "path": "e2e/app/scroll-anchor/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/scroll-anchor/main.tsx",
+      "gitBlob": "5fb4f6884ad920922bdb6c634fa70ae5991cf9c8",
+      "size": 1750
+    },
+    {
+      "path": "e2e/app/scroll/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/scroll/main.tsx",
+      "gitBlob": "b7823891a3ea75f683f0b262119bfb65e5a4f7e0",
+      "size": 2432
+    },
+    {
+      "path": "e2e/app/smooth-prepend/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/smooth-prepend/main.tsx",
+      "gitBlob": "f4a4d7b470d316fb52f8f518c6af36f2ed4cf17f",
+      "size": 3400
+    },
+    {
+      "path": "e2e/app/smooth-scroll/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/smooth-scroll/main.tsx",
+      "gitBlob": "a23d4980e32f6da12151f66895a2f99c95e3214e",
+      "size": 3439
+    },
+    {
+      "path": "e2e/app/stale-index/index.html",
+      "gitBlob": "56f418f6160aa7a0cb6ef6787e809856f902964a",
+      "size": 187
+    },
+    {
+      "path": "e2e/app/stale-index/main.tsx",
+      "gitBlob": "13fe85e19d128ddbe5560ef76a16a6d66ec92b28",
+      "size": 2727
+    },
+    {
+      "path": "e2e/app/test/cached-measurements.spec.ts",
+      "gitBlob": "84d06a4c95a060b0f1945022d943c993f813261c",
+      "size": 2247
+    },
+    {
+      "path": "e2e/app/test/chat.spec.ts",
+      "gitBlob": "ed2075a39d9c7245006eb3ebd5a777536c08bd53",
+      "size": 5743
+    },
+    {
+      "path": "e2e/app/test/command-retire.spec.ts",
+      "gitBlob": "262175100ac6b179ff547c8c705c2eb2885b2418",
+      "size": 1918
+    },
+    {
+      "path": "e2e/app/test/direct-dom-updates.spec.ts",
+      "gitBlob": "71b7f8dcd8117c5731b74fffa6bcc066399de11c",
+      "size": 4617
+    },
+    {
+      "path": "e2e/app/test/ios-programmatic-landing.spec.ts",
+      "gitBlob": "9145ad4fc88dffdb305e73be85111fa124d2b851",
+      "size": 2356
+    },
+    {
+      "path": "e2e/app/test/lanes-change.spec.ts",
+      "gitBlob": "4e6bdd0397b9f49fd497fb4a7efa1eff2f1b59ea",
+      "size": 2170
+    },
+    {
+      "path": "e2e/app/test/measure-element.spec.ts",
+      "gitBlob": "6973fdbb557a3d2ae15c615a66cda6a7fdfc28b4",
+      "size": 1670
+    },
+    {
+      "path": "e2e/app/test/react-compiler.spec.ts",
+      "gitBlob": "4d861174c4b8349e2cf9db21b65434ef8f4ffdef",
+      "size": 2899
+    },
+    {
+      "path": "e2e/app/test/resize-delivery.spec.ts",
+      "gitBlob": "387b1789b3a1fda3c01e6c01d54da44652131d13",
+      "size": 3501
+    },
+    {
+      "path": "e2e/app/test/scroll-anchor.spec.ts",
+      "gitBlob": "2b87b1fadfbdf7b3246beb263f7356b8b945c6f9",
+      "size": 4289
+    },
+    {
+      "path": "e2e/app/test/scroll.spec.ts",
+      "gitBlob": "4e0506c4d53db89a2930d53695e22ec5f071bae6",
+      "size": 4336
+    },
+    {
+      "path": "e2e/app/test/smooth-prepend.spec.ts",
+      "gitBlob": "5c12cacfbd6b85da99e92aa4631d9c3d8909118b",
+      "size": 2287
+    },
+    {
+      "path": "e2e/app/test/smooth-scroll.spec.ts",
+      "gitBlob": "a893dc958bb1ab868621fdc423dfbaa2595b8916",
+      "size": 5120
+    },
+    {
+      "path": "e2e/app/test/stale-index.spec.ts",
+      "gitBlob": "fcf7d93e89a0672e219480fdf8cb79a2cc4513c9",
+      "size": 1274
+    },
+    {
+      "path": "e2e/app/tsconfig.json",
+      "gitBlob": "ad08d6c2bc3e0921fabb54c8322566b0eccbbbd8",
+      "size": 303
+    },
+    {
+      "path": "e2e/app/vite.config.ts",
+      "gitBlob": "788359cfbc8940402773d4f5742e4b18414e15fb",
+      "size": 1683
+    },
+    {
+      "path": "eslint.config.js",
+      "gitBlob": "8ce6ad05fcd0e480793cdacb88feb5a82cf02c41",
+      "size": 94
+    },
+    {
+      "path": "package.json",
+      "gitBlob": "bf87b6cbc281b7e5840e69d6029552161cda7ab6",
+      "size": 1890
+    },
+    {
+      "path": "playwright.config.ts",
+      "gitBlob": "8ee2fb7cd38ceda63b5ecac6b8d6cf9cb7a309ad",
+      "size": 1229
+    },
+    {
+      "path": "src/index.tsx",
+      "gitBlob": "e4082c0f58ba086b717b52b8b5884f28326732b0",
+      "size": 12004
+    },
+    {
+      "path": "tests/index.test.tsx",
+      "gitBlob": "d2a3caecd72bf2c5c65efd4657af4e5a7f040523",
+      "size": 10795
+    },
+    {
+      "path": "tests/test-setup.ts",
+      "gitBlob": "8355c2e495f9352fbaa251920e4d97643b395a14",
+      "size": 318
+    },
+    {
+      "path": "tsconfig.json",
+      "gitBlob": "81932e76996ffbd3e400ff47b093e86e650ff99c",
+      "size": 150
+    },
+    {
+      "path": "vite.config.ts",
+      "gitBlob": "be9dae208282e450c923215540e303ef98b468a2",
+      "size": 526
+    }
+  ],
+  "fingerprint": "b634c1dc157013d4bae663da022b1897c65f06e6645cd7020d7c28d845699ae7"
+}

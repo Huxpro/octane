@@ -1,7 +1,7 @@
 // The "why" section: the two questions that frame the evidence below — why adopt
-// Octane today, and why it isn't signal-powered — closing on the trade the
+// Octane today, and what Strong mode adds — closing on the performance case the
 // benchmarks back up. Sits between the proven stats and the interactive explorer,
-// so the coda's "suites below" points straight at the measured comparison.
+// so the coda's "benchmarks below" points straight at the measured comparison.
 //
 // Layout: a centered title over a two-column question/answer grid (the question
 // labels the left rail, its prose fills the right), collapsing to a single stacked
@@ -9,84 +9,12 @@
 // rail of ported-library marks (./library-icons.ts) fills the space to the right
 // of the prose. Each mark links to its binding on GitHub; the rail disappears
 // below the two-column breakpoint.
-import { Link } from '@octanejs/tanstack-router';
-import { bindingRepositoryHref } from '../../../content/bindings.ts';
+import { Link } from '@octanejs/tanstack-router/compiled';
+import { ecosystemPackageGuideHref } from '../../../lib/ecosystem-presentation.ts';
 import { LIBRARY_ICONS } from './library-icons.ts';
 
 export function Why() @{
-	<section class="why" aria-labelledby="why-heading">
-		<h2 id="why-heading" class="why-title">
-			{'Your app should feel fast. '}
-			<span class="why-accent">Your code should still feel familiar.</span>
-		</h2>
-
-		<div class="why-body">
-			<div class="why-main">
-				<div class="why-grid">
-					<div class="why-row">
-						<h3 class="why-question">What does moving a React app to Octane look like?</h3>
-						<div class="why-answers">
-							<p class="why-answer">
-								{'An Octane component is still a plain function with props, hooks and context. ' +
-									'State lives where you expect it to, and data still flows from parent to ' +
-									'child. If you know React, most of Octane will already make sense.'}
-							</p>
-							<p class="why-answer">
-								{'Keep your existing TSX and convert components to TSRX as you go. The ' +
-									'component model stays the same, so the migration does not require a ' +
-									'redesign. The work is easy to review, whether you do it by hand or with a ' +
-									'coding agent.'}
-							</p>
-						</div>
-					</div>
-
-					<div class="why-row">
-						<h3 class="why-question">Why not build Octane on signals?</h3>
-						<div class="why-answers">
-							<p class="why-answer">
-								{'Signals are useful, and you can use them in an Octane app when they fit. ' +
-									'Octane does not make them the foundation because that would change how ' +
-									'every component reads state. Components stay as plain functions that run ' +
-									'from top to bottom. The compiler handles the bookkeeping.'}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<blockquote class="why-coda">
-					<strong>The benchmarks show the trade-off.</strong>
-					{' Signal-based frameworks lead in workloads designed around signals. Across ' +
-						'the suites below, Octane stays competitive without changing the way you ' +
-						'structure components. '}
-					<Link to="/docs/$slug" params={{ slug: 'tsrx-vs-tsx' }}>
-						See what TSRX adds →
-					</Link>
-				</blockquote>
-			</div>
-
-			<div class="why-rail">
-				<div class="why-rail-inner">
-					<div class="why-rail-grid">
-						@for (const lib of LIBRARY_ICONS; key lib.slug) {
-							<a
-								class="why-rail-tile"
-								href={bindingRepositoryHref(lib.packageName)}
-								target="_blank"
-								rel="noopener noreferrer"
-								aria-label={`View the ${lib.name} binding on GitHub`}
-								title={lib.name}
-							>
-								<svg viewBox="0 0 24 24" fill="currentColor">
-									<path d={lib.path} />
-								</svg>
-							</a>
-						}
-					</div>
-					<p class="why-rail-caption">The libraries you already use, ported.</p>
-				</div>
-			</div>
-		</div>
-
+	<>
 		<style>
 			/* Shares the hairline top border the other lower sections use. */
 			.why {
@@ -139,6 +67,18 @@ export function Why() @{
 			}
 			.why-answer + .why-answer {
 				margin-top: 0.85rem;
+			}
+			.why-answer code {
+				font-family: ui-monospace, Menlo, Consolas, monospace;
+				font-size: 0.9em;
+				color: var(--text);
+			}
+			.why-answer :global(a) {
+				display: inline-block;
+				white-space: nowrap;
+				color: var(--accent-text);
+				text-decoration: underline;
+				text-underline-offset: 0.16em;
 			}
 			/* The ported-library rail only exists on wide screens, where the 48rem
 			   prose column leaves an empty gutter inside the 1420px page frame. It is
@@ -244,5 +184,93 @@ export function Why() @{
 				}
 			}
 		</style>
-	</section>
+		<section class="why" aria-labelledby="why-heading">
+			<h2 id="why-heading" class="why-title">
+				{'Your app should feel fast. '}
+				<span class="why-accent">Your code should still feel familiar.</span>
+			</h2>
+
+			<div class="why-body">
+				<div class="why-main">
+					<div class="why-grid">
+						<div class="why-row">
+							<h3 class="why-question">What does moving a React app to Octane look like?</h3>
+							<div class="why-answers">
+								<p class="why-answer">
+									{'An Octane component is still a plain function with props, hooks and context. ' +
+										'State lives where you expect it to, and data still flows from parent to ' +
+										'child. If you know React, most of Octane will already make sense.'}
+								</p>
+								<p class="why-answer">
+									{'Keep your existing TSX and convert components to TSRX as you go. The ' +
+										'component model stays the same, so the migration does not require a ' +
+										'redesign. The work is easy to review, whether you do it by hand or with a ' +
+										'coding agent.'}
+								</p>
+							</div>
+						</div>
+
+						<div class="why-row">
+							<h3 class="why-question">What does Strong mode add?</h3>
+							<div class="why-answers">
+								<p class="why-answer">
+									{'Add '}
+									<code>"use strong"</code>
+									{' to a module, or enable it in '}
+									<code>octane.config.ts</code>
+									{', to opt into compiler-checked pure rendering. Strong mode catches ' +
+										'render-time state updates, '}
+									<code>ref.current</code>
+									{' reads and writes, effect-driven state cascades, and unkeyed list ' +
+										'anti-patterns at compile time — and lets production builds memoize ' +
+										'user-authored render work automatically.'}
+								</p>
+								<p class="why-answer">
+									{'Adopt it one file at a time with '}
+									<code>octane analyze --strong-preview</code>
+									{' and '}
+									<code>--fix</code>
+									{', with no rewrite required up front. '}
+									<Link to="/docs/$slug" params={{ slug: 'strong-mode' }}>
+										Read the Strong mode guide →
+									</Link>
+								</p>
+							</div>
+						</div>
+					</div>
+
+					<blockquote class="why-coda">
+						<strong>Built to stay fast as apps grow.</strong>
+						{' Across the benchmarks below, Octane pairs compiled templates and ' +
+							'fine-grained updates with the component model you already know. '}
+						<Link to="/docs/$slug" params={{ slug: 'tsrx-vs-tsx' }}>
+							See what TSRX adds →
+						</Link>
+					</blockquote>
+				</div>
+
+				<div class="why-rail">
+					<div class="why-rail-inner">
+						<div class="why-rail-grid">
+							@for (const lib of LIBRARY_ICONS; key lib.slug) {
+								<a
+									class="why-rail-tile"
+									href={ecosystemPackageGuideHref(lib.packageName)}
+									target="_blank"
+									rel="noopener noreferrer"
+									aria-label={`View the ${lib.name} binding on GitHub`}
+									title={lib.name}
+								>
+									<svg viewBox="0 0 24 24" fill="currentColor">
+										<path d={lib.path} />
+									</svg>
+								</a>
+							}
+						</div>
+						<p class="why-rail-caption">The libraries you already use, ported.</p>
+					</div>
+				</div>
+			</div>
+		</section>
+	</>
 }

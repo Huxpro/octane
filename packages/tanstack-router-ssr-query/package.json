@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-router-ssr-query",
-  "version": "0.0.36",
+  "version": "0.1.40",
   "description": "Octane port of @tanstack/react-router-ssr-query — TanStack Router ⇄ Query SSR integration.",
   "type": "module",
   "main": "src/index.tsrx",
@@ -13,22 +13,24 @@
   },
   "scripts": {
     "test": "vitest run --project tanstack-router-ssr-query",
-    "typecheck": "tsrx-tsc --noEmit -p tsconfig.octane.json"
+    "typecheck": "octane-tsc -p tsconfig.octane.json"
   },
   "dependencies": {
-    "@tanstack/router-ssr-query-core": "1.169.1"
+    "@tanstack/router-ssr-query-core": "1.169.3"
   },
   "peerDependencies": {
     "@octanejs/tanstack-query": "workspace:*",
     "@octanejs/tanstack-router": "workspace:*",
-    "octane": "workspace:*"
+    "@tanstack/query-core": "^5.102.8",
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/tanstack-query": "workspace:*",
     "@octanejs/tanstack-router": "workspace:*",
+    "@tanstack/query-core": "catalog:default",
     "@tanstack/react-query": "catalog:default",
     "@tanstack/react-router": "catalog:default",
-    "@tanstack/react-router-ssr-query": "1.167.1",
+    "@tanstack/react-router-ssr-query": "1.167.3",
     "@tsrx/react": "catalog:default",
     "@types/react": "catalog:default",
     "@types/react-dom": "catalog:default",

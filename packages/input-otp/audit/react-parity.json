@@ -37,9 +37,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -69,17 +69,17 @@
         {
           "path": "packages/input-otp/audit/pristine-runtime-crosswalk.json",
           "role": "support",
-          "sha256": "79e436f2f9415119037b98b63d7a6ffb308d623b055e89f427e69816588e43a3"
+          "sha256": "ebbea7a868bbe0ed11ee16273bb26f4587d0311b9a1fc5ea37e4b7662777ac01"
         },
         {
           "path": "packages/input-otp/audit/pristine-adaptation-ledger.json",
           "role": "support",
-          "sha256": "7bf59feb3860ef6a035a98e238eb287a09c47551c0d3efa409557642440e22fc"
+          "sha256": "b9f312f914dd1bfd05a8d4be2a8d626740d17717d8f5303306ccf68a759fc711"
         },
         {
           "path": "packages/input-otp/tests/pristine/upstream.browser.test.ts",
           "role": "support",
-          "sha256": "f9257765451998e0b6103c0b014f39680dce85ec9637411126ba3bf17a671f3a"
+          "sha256": "0ec8c6d61e522ba8e6ecba9ec06428dae893391cb2a60598f17c0f012888fade"
         },
         {
           "path": "packages/input-otp/upstream/apps/playground/src/tests/base.delete-word.spec.ts",
@@ -184,7 +184,7 @@
         {
           "path": "packages/input-otp/audit/adapted-runtime-browser.json",
           "role": "support",
-          "sha256": "752861cc4de3f4ea5c4e255c6169dbea9d7d4087ae16943c57690012bbb9d319"
+          "sha256": "c22a8cabc71b7f6a61074754ff1df098eeae0d0605303d15fec67d4adbadad60"
         }
       ]
     },
@@ -282,7 +282,7 @@
         {
           "path": "packages/input-otp/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "8576907e90b92f96e9714a27549ec16e3161e04fdd66907de6446b3709f20d32"
+          "sha256": "fd45b07fd3eb2c4c4a915b59540c6d7b4988f090edebf86847f5615be2739952"
         }
       ]
     }

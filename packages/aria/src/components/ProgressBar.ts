@@ -83,8 +83,16 @@ export function ProgressBar(props: ProgressBarProps): any {
 	);
 
 	// Calculate the width of the progress bar as a percentage
-	let percentage = isIndeterminate ? undefined : ((value - minValue) / (maxValue - minValue)) * 100;
-
+	let range = maxValue - minValue;
+	// Calculate the width of the progress bar as a percentage
+	let percentage: number | undefined = undefined;
+	if (!isIndeterminate) {
+		if (range === 0) {
+			percentage = 0;
+		} else {
+			percentage = ((value - minValue) / range) * 100;
+		}
+	}
 	let renderProps = useRenderProps(
 		{
 			...props,
@@ -104,7 +112,7 @@ export function ProgressBar(props: ProgressBarProps): any {
 		...mergeProps(DOMProps, renderProps, progressBarProps),
 		ref,
 		slot: props.slot || undefined,
-		children: createElement(LabelContext.Provider, {
+		children: createElement(LabelContext, {
 			value: { ...labelProps, ref: labelRef, elementType: 'span' },
 			children: renderProps.children,
 		}),

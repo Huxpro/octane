@@ -1,6 +1,4 @@
 ---
-'@octanejs/lynx': patch
-'@octanejs/rspeedy-plugin': patch
 'octane': patch
 ---
 

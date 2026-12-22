@@ -16,7 +16,9 @@ function NativeListRow(props: { readonly item: NativeListItem }) @{
 	<list-item item-key={item.id} reuse-identifier="release-candidate-row">
 		<view class={[styles.card, 'native-list-row']}>
 			<image src={badge} mode="aspectFill" />
-			<text bindtap={() => setTaps((value) => value + 1)}>{item.label + ':' + taps as string}</text>
+			<text bindtap={() => setTaps((value) => value + 1)}>
+				{(item.label + ':' + taps) as string}
+			</text>
 		</view>
 	</list-item>
 }

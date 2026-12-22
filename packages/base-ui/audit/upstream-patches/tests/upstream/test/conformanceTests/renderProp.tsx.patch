@@ -1,0 +1,99 @@
+diff --git a/tests/upstream/test/conformanceTests/renderProp.tsx b/tests/upstream/test/conformanceTests/renderProp.tsx
+--- a/tests/upstream/test/conformanceTests/renderProp.tsx
++++ b/tests/upstream/test/conformanceTests/renderProp.tsx
+@@ -7,6 +7,8 @@ import type {
+   BaseUiConformanceTestsOptions,
+ } from '../describeConformance';
+ import { throwMissingPropError } from './utils';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
++import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
+ 
+ export function testRenderProp(
+   element: React.ReactElement<ConformantComponentProps>,
+@@ -25,8 +27,8 @@ export function testRenderProp(
+ 
+   const nativeButton = Element === 'button';
+ 
+-  const Wrapper = React.forwardRef<any, { children?: React.ReactNode }>(
+-    function Wrapper(props, forwardedRef) {
++  const Wrapper = function Wrapper(props: ({ children?: React.OctaneNode }) & { ref?: React.Ref<any> }) {
++  const forwardedRef = props.ref ?? null;
+       return wrappingAllowed ? (
+         <div data-testid="base-ui-wrapper">
+           <Element ref={forwardedRef} {...props} data-testid="wrapped" />
+@@ -35,8 +37,7 @@ export function testRenderProp(
+         /* @ts-expect-error complex type */
+         <Element ref={forwardedRef} {...props} data-testid="wrapped" />
+       );
+-    },
+-  );
++    };
+ 
+   describe('prop: render', () => {
+     it('renders a customized root element with a function', async () => {
+@@ -64,7 +65,7 @@ export function testRenderProp(
+ 
+       await render(
+         React.cloneElement(element, {
+-          render: <Wrapper data-test-value={testValue} />,
++          render: (props) => <Wrapper {...props} data-test-value={testValue} />,
+           ...(button && { nativeButton }),
+         }),
+       );
+@@ -79,7 +80,7 @@ export function testRenderProp(
+     it('renders a customized root element with an element', async () => {
+       await render(
+         React.cloneElement(element, {
+-          render: <Wrapper />,
++          render: (props) => <Wrapper {...props} />,
+           ...(button && { nativeButton: Element === 'button' }),
+         }),
+       );
+@@ -116,19 +117,22 @@ export function testRenderProp(
+     it('should merge the rendering element ref with the custom component ref', async () => {
+       let refA = null;
+       let refB = null;
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the rendered component merges its own ref
++      // with the one Base UI passes, so the merged ref stays stable across renders.
++      const setRefB = (el: HTMLElement | null) => {
++        refB = el;
++      };
++      const OwnRefWrapper = function OwnRefWrapper(props: any) {
++        const ref = useMergedRefs(props.ref, setRefB);
++        return <Wrapper {...props} ref={ref} />;
++      };
+ 
+       function Test() {
+         return React.cloneElement(element, {
+           ref: (el: HTMLElement | null) => {
+             refA = el;
+           },
+-          render: (
+-            <Wrapper
+-              ref={(el: HTMLElement | null) => {
+-                refB = el;
+-              }}
+-            />
+-          ),
++          render: (props: any) => <OwnRefWrapper {...props} />,
+           'data-testid': 'wrapped',
+           ...(button && { nativeButton }),
+         });
+@@ -148,7 +152,7 @@ export function testRenderProp(
+       function Test() {
+         return React.cloneElement(element, {
+           className: 'component-classname',
+-          render: <Element className="render-prop-classname" />,
++          render: (props) => <Element {...mergeProps(props, { className: "render-prop-classname" })} />,
+           'data-testid': 'test-component',
+           ...(button && { nativeButton }),
+         });
+@@ -165,7 +169,7 @@ export function testRenderProp(
+       function Test() {
+         return React.cloneElement(element, {
+           className: () => 'conditional-component-classname',
+-          render: <Element className="render-prop-classname" />,
++          render: (props) => <Element {...mergeProps(props, { className: "render-prop-classname" })} />,
+           'data-testid': 'test-component',
+           ...(button && { nativeButton }),
+         });

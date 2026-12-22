@@ -11,16 +11,9 @@
     "integrity": "sha256:a0ac35e67812c71b10b834a64704a2aace7e12e4ef0f2bbaea2dd3fe9fee6fe9",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/testing-library/src"],
-      "include": ["\\.ts$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/testing-library/src"], "include": ["\\.ts$"], "exclude": [] },
     "tests": {
       "roots": ["packages/testing-library/tests"],
       "include": ["\\.test\\.ts$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -56,7 +49,7 @@
         {
           "path": "packages/testing-library/tests/differential.test.ts",
           "role": "test",
-          "sha256": "a0650df559a647973b533d297434003820f6d6ebad01bb3cb4c077c9bbf5ff05",
+          "sha256": "ae91781d3e714024334ed9bf3ba52d30b99d045e56ab8f5e1a3aa4da35549954",
           "cases": [
             {
               "id": "differential:testing-library-render-click",
@@ -68,7 +61,7 @@
         {
           "path": "packages/testing-library/tests/_fixtures/counter.tsrx",
           "role": "support",
-          "sha256": "ace84a1bb889308d7c3b0797603b757c2f45dba68cee4ef466b057905ac05d19"
+          "sha256": "eba315051ba1858f14a325824061a484f3a75e51ac15f12e2b7765f4a40f8b44"
         }
       ]
     }

@@ -9,4 +9,4 @@ export {
 export { deriveLynxStructuralElementTemplateProgram as deriveLynxElementTemplateProgram } from './compiler/index.js';
 
 export const elementTemplate = true as const;
-export const signature = 'lynx-main-thread-program/36+element-template-flat-keyed/1';
+export const signature = 'lynx-main-thread-program/37+element-template-flat-keyed/1';

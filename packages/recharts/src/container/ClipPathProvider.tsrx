@@ -8,9 +8,7 @@ import { usePlotArea } from '../hooks';
 
 const ClipPathIdContext = createContext<string | undefined>(undefined);
 
-export function ClipPathProvider(props: {
-	children: OctaneNode;
-}) @{
+export function ClipPathProvider(props: { children: OctaneNode }) @{
 	const { children } = props;
 	const [clipPathId] = useState(uniqueId('recharts') + '-clip');
 	const plotArea = usePlotArea();
@@ -18,14 +16,14 @@ export function ClipPathProvider(props: {
 		return null;
 	}
 	const { x, y, width, height } = plotArea;
-	<ClipPathIdContext.Provider value={clipPathId}>
+	<ClipPathIdContext value={clipPathId}>
 		<defs>
 			<clipPath id={clipPathId}>
 				<rect x={x} y={y} height={height} width={width} />
 			</clipPath>
 		</defs>
 		{children}
-	</ClipPathIdContext.Provider>
+	</ClipPathIdContext>
 }
 
 export const useClipPathId = () => {

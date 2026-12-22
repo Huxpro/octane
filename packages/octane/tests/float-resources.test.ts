@@ -8,8 +8,10 @@
 // contract — Octane documents that as out of scope.
 // Links WITHOUT precedence keep the existing per-site head-element behavior.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { act, createRoot, flushSync, hydrateRoot, resetFloatResourceState } from '../src/index.js';
+import { act, createRoot, flushSync, hydrateRoot } from '../src/index.js';
+import { resetFloatResourceState } from '../src/internal/client.js';
 import * as Server from 'octane/server';
+import * as ServerInternal from 'octane/internal/server';
 import { loadServerFixture } from './_server-fixture.js';
 import {
 	activateStreamedMarkup,
@@ -38,6 +40,9 @@ import {
 	ToggleHost,
 	setSheetVisible,
 } from './_fixtures/float-resources.tsrx';
+import { FloatSibling } from './_fixtures/style-scopes.tsrx';
+import { theme } from './_fixtures/style-theme.tsrx';
+import { SelfClosedApply } from './_fixtures/style-theme-consumer.tsrx';
 import {
 	ParentChild,
 	LateArmAfterSibling,
@@ -127,6 +132,9 @@ describe('Float resources — client', () => {
 		expect(styles[0].getAttribute('data-precedence')).toBe('default');
 		expect(styles[0].textContent).toContain('.tokens');
 		expect(styles[0].textContent).toContain('teal');
+		const rule = (styles[0] as HTMLStyleElement).sheet!.cssRules[0] as CSSStyleRule;
+		expect(rule.selectorText).toBe('.tokens');
+		expect(rule.style.color).toBe('teal');
 		// Unscoped: the CSS ships verbatim-by-meaning, no component hash class.
 		expect(styles[0].textContent).not.toMatch(/\.tokens\.[a-z0-9]/i);
 		// Group order: default (link then style, discovery order) then high.
@@ -155,6 +163,39 @@ describe('Float resources — client', () => {
 		const injected = document.head.querySelector('style[data-octane]');
 		expect(injected).not.toBeNull();
 		expect(injected!.textContent).toContain('.scoped.');
+	});
+
+	it('a scoped block beside a Float style resource: the resource hoists, the block stays scoped', async () => {
+		await act(() => mountInto(FloatSibling));
+		const resource = document.head.querySelector('style[data-href="scope-sibling-tokens"]');
+		expect(resource).not.toBeNull();
+		expect(resource!.getAttribute('data-precedence')).toBe('default');
+		expect(resource!.textContent).toContain('.fs-tokens');
+		// Resources sit outside the scope model: no hash in the sheet.
+		expect(resource!.textContent).not.toContain('tsrx-');
+		const host = document.querySelector('#fs-host')!;
+		const hash = Array.from(host.classList).find((c) => c.startsWith('tsrx-'));
+		expect(hash).toBeTruthy();
+		const scoped = document.head.querySelector(`style[data-octane="${hash}"]`);
+		expect(scoped).not.toBeNull();
+		expect(scoped!.textContent).toContain(`.fs-scoped.${hash}`);
+		expect(scoped!.textContent).not.toContain('.fs-tokens');
+		expect(scoped!.hasAttribute('data-href')).toBe(false);
+		expect(scoped!.hasAttribute('data-precedence')).toBe(false);
+		expect(document.body.querySelector('style')).toBeNull();
+	});
+
+	it('<style apply={theme} /> is a scope stamp, not a Float resource', async () => {
+		await act(() => mountInto(SelfClosedApply));
+		expect(document.head.querySelector('style[data-href]')).toBeNull();
+		expect(document.head.querySelector('[data-precedence]')).toBeNull();
+		expect(document.body.querySelector('style')).toBeNull();
+		const host = document.querySelector('#sca-host')!;
+		// No block of its own: the element carries only the applied theme.
+		expect(host.className).toBe(`sca ${theme.$class}`);
+		for (const hash of theme.$class.split(' ')) {
+			expect(document.head.querySelector(`style[data-octane="${hash}"]`)).not.toBeNull();
+		}
 	});
 
 	it('return-position (value-body) trees classify resources like @{} bodies', async () => {
@@ -256,6 +297,19 @@ describe('Float resources — SSR + hydration dedupe', () => {
 		const r = await Server.renderToString(App as any);
 		expect(r.html.match(/data-href="inline-tokens"/g) || []).toHaveLength(1);
 		expect(r.html).toContain('.tokens');
+		const parsed = document.createElement('div');
+		parsed.innerHTML = r.html;
+		const serverStyle = parsed.querySelector<HTMLStyleElement>('style[data-href="inline-tokens"]')!;
+		const style = document.createElement('style');
+		style.textContent = serverStyle.textContent;
+		document.head.appendChild(style);
+		try {
+			const rule = style.sheet!.cssRules[0] as CSSStyleRule;
+			expect(rule.selectorText).toBe('.tokens');
+			expect(rule.style.color).toBe('teal');
+		} finally {
+			style.remove();
+		}
 		// Same default group, discovery order: the link precedes the style tag.
 		expect(r.html.indexOf('/base.css')).toBeLessThan(r.html.indexOf('inline-tokens'));
 
@@ -274,7 +328,7 @@ describe('Float resources — SSR + hydration dedupe', () => {
 		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		try {
 			const App = () => {
-				Server.ssrStyleResource(
+				ServerInternal.ssrStyleResource(
 					{ href: 'evil', precedence: 'default' },
 					'.x{}</style><script>alert(1)</script>',
 				);
@@ -678,10 +732,10 @@ describe('Float resources — precedence group discovery order', () => {
 		expect(sheetHrefs()).toEqual(['/x-first.css', '/second-static.css']);
 	});
 
-	it('an arm that fails while rendering a child keeps its already-registered sheet', async () => {
-		// Resources are page-global and never removed; registration precedes
-		// child evaluation on the server too, so client and server agree that a
-		// failed arm's sheet stays.
+	it('an arm that fails while rendering a child leaves its preload, not its sheet', async () => {
+		// As in React DOM, the sheet's preload starts as the render discovers it
+		// (getResource), but only a committed resource inserts the sheet itself
+		// (acquireResource). The failed arm never commits.
 		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		try {
 			await act(() => mountInto(FailingArm, { arm: true }));
@@ -689,6 +743,9 @@ describe('Float resources — precedence group discovery order', () => {
 			errSpy.mockRestore();
 		}
 		expect(document.body.textContent).toContain('caught');
-		expect(sheetHrefs()).toEqual(['/doomed.css']);
+		expect(sheetHrefs()).toEqual([]);
+		expect(
+			document.head.querySelector('link[rel="preload"][as="style"][href="/doomed.css"]'),
+		).not.toBeNull();
 	});
 });

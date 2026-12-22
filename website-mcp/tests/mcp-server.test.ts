@@ -6,9 +6,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../src/mcp/create-server.ts';
+import { BINDING_CATEGORIES, BINDING_STATUSES } from '../src/content/bindings.ts';
+import { COMMUNITY_BINDING_GROUPS } from '../../website/src/content/community-bindings.ts';
+import { explainStrong, STRONG_CATALOG } from '@octanejs/mcp-server/strong';
 
 let client: Client;
 let cleanup: () => Promise<void>;
+const communitySearchNames = new Set(
+	COMMUNITY_BINDING_GROUPS.flatMap((group) => group.entries.flatMap((entry) => entry.searchNames)),
+);
 
 beforeEach(async () => {
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -42,6 +48,79 @@ describe('remote MCP server', () => {
 			'octane_docs_read',
 			'octane_docs_search',
 			'octane_skill',
+			'octane_strong_explain',
+		]);
+	});
+
+	it('octane_strong_explain serves the same text as the stdio server', async () => {
+		const { tools } = await client.listTools();
+		const tool = tools.find((entry) => entry.name === 'octane_strong_explain');
+		expect(tool?.description).toContain('OCTANE_STRONG_');
+		expect(tool?.annotations?.readOnlyHint).toBe(true);
+
+		for (const args of [{}, { code: 'RENDER_REF_READ' }, { recipe: 'layout-measurement' }]) {
+			const result = await client.callTool({ name: 'octane_strong_explain', arguments: args });
+			expect(result.isError).toBeFalsy();
+			expect(firstText(result)).toBe(explainStrong(args).text);
+		}
+		const entry = firstText(
+			await client.callTool({
+				name: 'octane_strong_explain',
+				arguments: { code: 'octane_strong_render_ref_read' },
+			}),
+		);
+		expect(entry).toMatch(/^# OCTANE_STRONG_RENDER_REF_READ\n/);
+		expect(entry).toContain('https://octanejs.dev/docs/strong-mode#octane-strong-render-ref-read');
+		expect(entry).toContain('useLazyRef(() => new Store())');
+
+		for (const { code } of STRONG_CATALOG.diagnostics) {
+			const result = await client.callTool({ name: 'octane_strong_explain', arguments: { code } });
+			expect(firstText(result).startsWith(`# ${code}\n`)).toBe(true);
+		}
+
+		const unknown = await client.callTool({
+			name: 'octane_strong_explain',
+			arguments: { code: 'RENDER_REF_RAED' },
+		});
+		expect(unknown.isError).toBe(true);
+		expect(firstText(unknown)).toContain('`OCTANE_STRONG_RENDER_REF_READ`');
+	});
+
+	it('octane_compile reports every Strong finding with docs links', async () => {
+		const { tools } = await client.listTools();
+		const compile = tools.find((tool) => tool.name === 'octane_compile');
+		expect(Object.keys(compile?.inputSchema.properties ?? {})).toContain('strong');
+
+		const result = await client.callTool({
+			name: 'octane_compile',
+			arguments: {
+				filename: 'input.tsrx',
+				strong: true,
+				source: `export function Stamp() {
+	const now = Date.now();
+	const roll = Math.random();
+	return <span>{String(now + roll)}</span>;
+}
+`,
+			},
+		});
+		const payload = JSON.parse(firstText(result));
+		expect(payload.ok).toBe(false);
+		expect(payload.error.code).toBe('OCTANE_STRONG_RENDER_IMPURE_CALL');
+		expect(
+			payload.diagnostics.map((finding: { code: string; url: string }) => [
+				finding.code,
+				finding.url,
+			]),
+		).toEqual([
+			[
+				'OCTANE_STRONG_RENDER_IMPURE_CALL',
+				'https://octanejs.dev/docs/strong-mode#octane-strong-render-impure-call',
+			],
+			[
+				'OCTANE_STRONG_RENDER_IMPURE_CALL',
+				'https://octanejs.dev/docs/strong-mode#octane-strong-render-impure-call',
+			],
 		]);
 	});
 
@@ -53,8 +132,43 @@ describe('remote MCP server', () => {
 		const payload = JSON.parse(firstText(result));
 		expect(payload.results.length).toBeGreaterThan(0);
 		const hit = payload.results[0];
+		expect(hit.kind).toBe('doc');
 		expect(hit.url).toMatch(/^https:\/\//);
 		expect(hit.lines.length).toBeGreaterThan(0);
+	});
+
+	it('octane_docs_search returns packages as exact outbound destinations', async () => {
+		const result = await client.callTool({
+			name: 'octane_docs_search',
+			arguments: { query: '@distilled.cloud/octane' },
+		});
+		const payload = JSON.parse(firstText(result));
+		expect(payload.results).toHaveLength(1);
+		expect(payload.results[0]).toEqual({
+			kind: 'package',
+			title: 'Alchemy',
+			matchedName: '@distilled.cloud/octane',
+			purpose: 'Build and deployment integration for Octane on Cloudflare, AWS, and Node.',
+			owner: 'Alchemy',
+			url: 'https://github.com/alchemy-run/alchemy/tree/main/packages/frontend-frameworks/src/octane',
+			score: expect.any(Number),
+		});
+	});
+
+	it('octane_docs_search explains document follow-up and package destinations', async () => {
+		const { tools } = await client.listTools();
+		const description = tools.find((tool) => tool.name === 'octane_docs_search')?.description;
+		expect(description).toContain('octane_docs_read');
+		expect(description).toMatch(/package hits?.*outbound/i);
+
+		const result = await client.callTool({
+			name: 'octane_docs_search',
+			arguments: { query: 'zz-no-octane-result-9f4c' },
+		});
+		expect(JSON.parse(firstText(result))).toEqual({
+			query: 'zz-no-octane-result-9f4c',
+			results: [],
+		});
 	});
 
 	it('octane_docs_read returns the document with provenance', async () => {
@@ -124,6 +238,32 @@ describe('remote MCP server', () => {
 		expect(payload.statuses).toHaveLength(1);
 		expect(payload.statuses[0].package).toBe('@octanejs/tanstack-query');
 		expect(payload.statuses[0].upstream.package).toBe('@tanstack/react-query');
+	});
+
+	it('keeps community projects out of official binding tools and resources', async () => {
+		const [bindingsResult, statusesResult, resourceResult] = await Promise.all([
+			client.callTool({ name: 'octane_bindings', arguments: {} }),
+			client.callTool({ name: 'octane_bindings_status', arguments: {} }),
+			client.readResource({ uri: 'octane://bindings' }),
+		]);
+		const bindings = JSON.parse(firstText(bindingsResult));
+		const statuses = JSON.parse(firstText(statusesResult));
+		const resource = JSON.parse((resourceResult.contents[0] as { text?: string }).text ?? '{}');
+		const expectedPackages = BINDING_CATEGORIES.flatMap((category) => category.packages);
+		const expectedStatuses = BINDING_STATUSES.map((status) => status.package);
+
+		expect(bindings.count).toBe(BINDING_STATUSES.length);
+		expect(bindings.categories).toEqual(BINDING_CATEGORIES);
+		expect(statuses.statuses.map((status: { package: string }) => status.package)).toEqual(
+			expectedStatuses,
+		);
+		expect(resource.categories).toEqual(BINDING_CATEGORIES);
+		expect(resource.statuses.map((status: { package: string }) => status.package)).toEqual(
+			expectedStatuses,
+		);
+		for (const packageName of [...expectedPackages, ...expectedStatuses]) {
+			expect(communitySearchNames.has(packageName)).toBe(false);
+		}
 	});
 
 	it('lists and reads docs resources', async () => {

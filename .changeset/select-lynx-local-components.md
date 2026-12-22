@@ -1,7 +1,6 @@
 ---
 'octane': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Select immutable same-module component boundaries and inline render props for production Lynx Block applications.

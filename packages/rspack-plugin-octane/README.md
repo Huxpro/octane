@@ -7,7 +7,7 @@ integration lives in `@octanejs/rsbuild-plugin`.
 ## Install
 
 ```sh
-pnpm add octane
+pnpm add octane @tsrx/oxc@0.24.0
 pnpm add -D @rspack/core @octanejs/rspack-plugin
 ```
 
@@ -70,17 +70,21 @@ the shared IR for both compiles.
 Set `strong: true` to opt application code into Strong mode's immutable
 render-snapshot and pure-render contract. The compiler rejects detectable state,
 ref, Effect Event, snapshot-mutation, and nondeterministic-render violations;
-production client builds may also reuse eligible statically named receiver
-methods while their snapshot inputs remain unchanged:
+production client builds condition memoization on the author's assertion that
+every user-authored render operation is pure for its witnessed inputs. Callee
+shape and `use*` spelling do not disable that optimization:
 
 ```js
 new OctaneRspackPlugin({ strong: true });
 ```
 
-Dependencies keep their existing compatibility behavior. Any module can opt in
-on its own by putting `"use strong"` before its imports. Strong analysis is
-bounded: imported live accessors do not become immutable just because their
-caller opts in.
+Strong compiles `.tsrx`, `.ts`, and `.js` modules, so convert application
+`.tsx` and `.jsx` modules to `.tsrx` first; the build reports
+`OCTANE_STRONG_TSX_MODULE` for any it reaches. Dependencies keep their existing
+compatibility behavior. Any `.tsrx`, `.ts`, or `.js` module can opt in on its
+own by putting `"use strong"` before its imports. Strong analysis is
+bounded: unknown calls are assumed pure, so live accessors must remain in a
+compatibility-mode consumer or receive an actual snapshot.
 
 The experimental `renderers` option accepts the same declarative registry,
 filename rules, and module/export boundary metadata as `compiler.renderers` in
@@ -114,6 +118,19 @@ module cache; other modules keep normal caching. The option is disabled by
 default and does not change development, HMR, or watch output. See
 [CSS-module constants](../../docs/compiler-css-module-constants.md) for the
 provider contract and stylesheet-ownership rules.
+
+One-shot production client builds also specialize imported components whose
+body never returns a value, as the Vite plugin does. A `createRoot` or
+`hydrateRoot` root and a `<Component />` call over such an import skip the
+generic return-value path, so a small app can tree-shake that path out of its
+bundle. An import is proven only when Octane compiled it as a void export and
+the provider's final JavaScript, after SWC and every later loader, still cannot
+return a value. The importer's final code must also still bind it to the same
+module and export. An importer that uses a proof is compiled once more and is
+not stored in the persistent module cache. A proven module that changes after
+that fails the build. Watch, development, HMR and profiling builds, and builds
+with a custom `runtime`, `universalRuntime` or `layerSpecializations`, keep the
+generic paths.
 
 Rspack layers can compile the same authored module against distinct universal
 renderer graphs. Configure the background graph at the top level, then key
@@ -168,6 +185,10 @@ export default {
 };
 ```
 
+For an SSR build, the class plugin resolves `octane/react` to the selected
+Octane package's server implementation. Use `octane/react/server` explicitly
+when a server externalizes the compatibility entry or uses the loader alone.
+
 With the loader-only form, configure `.tsrx` resolution, TypeScript stripping,
 and exact `octane$` / `octane/profiling$` aliases to the app's Octane package
 yourself. The profiling alias keeps compiler metadata and runtime recording on
@@ -206,6 +227,18 @@ export default {
 ```
 
 The class plugin is recommended unless another integration owns those concerns.
+
+## Scoped CSS
+
+Scoped `<style>` blocks compile to `injectStyle(hash, css)` calls — one per
+style scope, in lexical order — emitted as module-level statements in client
+compilations and inside the component body per request in server
+compilations, where the render collects them into the response's
+`<style data-octane>` tags. A theme (`export const theme = <style>…</style>`)
+is an ordinary module value, so importing it injects its sheet ahead of the
+importer's own scopes. There is no virtual CSS module and no CSS HMR path:
+editing a block re-evaluates the module like any other source change. Neither
+the plugin nor the loader needs a CSS rule for this.
 
 ## App-level metadata
 

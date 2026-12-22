@@ -21,6 +21,9 @@ title: Differences from React
 	</p>
 </aside>
 
+[Best practices](/docs/best-practices#how-to-read-this-guide) turns these differences into
+everyday rules, and records which React practices carry over.
+
 <h2 id="hooks">Hooks fit the code</h2>
 
 Octane tracks a hook by its source location, not the order in which hooks run. A hook
@@ -35,6 +38,12 @@ export function Profile(props) {
 	return <button onClick={() => setEditing(!editing)}>Edit profile</button>;
 }
 ```
+
+A skipped hook keeps its state. The early return only skips the rest of that render,
+so `editing` holds its value while `props.user` is missing, for as long as `Profile`
+stays mounted. Effects follow the current render instead: one that a render returns
+before reaching is cleaned up, and runs again once a render reaches it. The same holds
+for `return;` or `continue;` in a directive arm, such as an `@for` row.
 
 The exception is a slot-based hook inside a plain JavaScript loop. Every iteration
 would share one source location, so the compiler reports an error. Use keyed `@for` or
@@ -100,39 +109,105 @@ valid.
 Strong mode opts into immutable render snapshots and helps catch detectable
 state, ref, and purity violations. Enable it for a single module with `"use strong"` before its
 imports, or across your application with `compiler: { strong: true }` in
-`octane.config.ts`.
+`octane.config.ts`. The [Strong mode guide](/docs/strong-mode) covers adoption,
+replacements for the React idioms it rejects, and every diagnostic. Strong
+compiles `.tsrx`, `.ts`, and `.js` modules; a `.tsx` or `.jsx` module it reaches
+is a compile error (`OCTANE_STRONG_TSX_MODULE`), because that JSX lowers to
+element descriptors instead of compiled templates.
 
 The compiler rejects state updates during render, synchronous state updates
-while an effect is being set up, and writes to `ref.current` during render. It
-follows provable calls through `useCallback`, `useEffectEvent`, and functions
-returned by analyzable `useMemo` factories. Calling a statically known Effect
-Event during render or including it in explicit hook dependencies is also an
-error. These hooks remain supported, and other explicit dependency lists retain
-their existing meaning.
+while an effect is being set up or in a callback ref (including deferred-setup wrappers
+such as `startTransition`, `queueMicrotask`, `setTimeout`, and `requestAnimationFrame`),
+writes inside `derived$`, post-render reassignment of component-local `let`/`var`
+bindings, and reads and writes of `ref.current` during render. It follows provable calls
+through local helpers, `useEffectEvent`, and same-project modules that alias built-in
+hooks. Calling a statically known Effect Event during render or including it in explicit
+hook dependencies is also an error. Strong caches eligible declarations.
+For effects, imperative handles, and `useTrackedLayoutSnapshot`, an explicit
+dependency list that differs from the inferred inputs is an error; an equivalent
+one is a hint. Use `useMemo` or `useCallback` for manual dependency control.
+Both accept explicit lists, omitted or `undefined` lists for inference, and
+`null` to recompute the memo or refresh the callback every render; an explicit `useMemo`
+list that omits a captured reactive value reports `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`.
+Memo factories and callbacks called during render still follow the render-purity rules.
 
-Use `useLinkedState` when editable state should follow a changing prop. Event
-handlers, genuinely deferred callbacks, effect cleanup, effects that synchronize
-external systems, and normal DOM or timer refs remain supported. Installed
-dependencies keep their existing behavior unless they opt in themselves.
+In `.tsrx`, Strong also enforces template and render safety: keyed `@for` instead of
+`.map()` JSX (with stable keys and no static `id` rendered in every row), `@if` instead
+of `{cond && <JSX>}` in template children, `@try`/`@catch` instead of JS `try`/`catch`
+around JSX, no nested component definitions during render, and hooks imported from the
+matching renderer (`octane` vs `react`/`react-dom`).
 
-Strong also rejects render-time mutations of provable state snapshots and
+Use `useInitialValue` to capture an initial render value, `useLinkedState` when editable
+state should follow a changing prop, `useLazyRef` to create a ref's value once, and
+`useLayoutSnapshot` to render from a DOM measurement, or `useTrackedLayoutSnapshot` to
+measure only when its inputs change. Event handlers, genuinely deferred callbacks,
+`flushSync` in event/subscription/timer/promise callbacks, effect cleanup, effects that
+synchronize external systems, and normal DOM or timer refs remain supported. Installed
+dependencies keep their existing behavior unless they opt in with `"use strong"` or
+`"octane": { "strong": true | [...] }`; applications can enforce Strong dependencies
+with `compiler.strongDependencies` in `octane.config.ts`.
+
+Strong also rejects render-time mutations of provable state snapshots and props, and
 direct reads of known clocks or random sources, such as `Date.now()` and
-`Math.random()`. Events, effects, and lazy state initializers may obtain these
-values. The checks follow supported aliases and synchronous helpers, but cannot
-prove arbitrary imported code pure.
+`Math.random()`. Events, effects, lazy state initializers, and `useLazyRef`
+factories may obtain these values. The checks follow supported aliases and synchronous
+helpers — including array methods, `Array.from`, and `replace`/`replaceAll` with a
+RegExp pattern — but cannot prove arbitrary imported code pure.
 
 Default compatibility mode conservatively reevaluates method calls: a stable
 receiver can hide changing state. React Compiler also identifies APIs with
 interior mutability, including TanStack Table v8, as
 [incompatible with memoization](https://react.dev/reference/eslint-plugin-react-hooks/lints/incompatible-library).
+React Compiler lint results and option-sensitive transforms are comparison
+evidence, not Octane controls. Outlining options, debug hooks, and React's memo
+directives do not change Octane's compatibility/Strong contract.
 
-In a Strong module, statically named render methods such as `item.format(prefix)`
-assert that unchanged receivers and inputs produce the same value. Production
-client builds can then reuse eligible regions and keyed rows. Hooks, ref-backed
-reads, dynamic methods, and opaque callback arguments remain conservative. Keep
-live library accessors in a compatibility-mode consumer, or pass an actual
-snapshot into a separate Strong component; opting in does not make a library's
-live objects immutable.
+In a Strong module, the author asserts that all rendering is referentially
+transparent: the same witnessed inputs produce the same result and render work
+has no application-visible side effects. Production client builds apply that
+assertion to every user-authored render operation—local, imported, static or
+computed member, call-produced, callback-bearing, constructed, or tagged—and can
+then reuse eligible regions and keyed rows. An eligible expression in a host
+hole, host attribute, or component prop is cached as if a `const` in setup named
+it; one in a directive arm or component children still evaluates only when it
+renders. A `use*` name is not a purity oracle
+and does not reintroduce Rules of Hooks; actual hook calls stay in normal
+component or custom-hook setup and use compiler-assigned slots. Built-ins are
+recognized by import provenance, including optional calls, and same-module
+custom-hook declarations or function-valued module bindings are resolved by
+lexical binding to a transitive fixed point, so aliases and cycles retain
+context, state, suspension, and effect lifecycle behavior. Projection guards
+witness a method/callable, its receiver, and its explicit arguments; derived
+receivers are witnessed through the
+operations and inputs that produce them rather than transient result identities.
+Component and ordinary-list projection witnesses use `Object.is`, distinguishing
+signed zero while stabilizing `NaN`; a certified keyed-selection operand retains
+authored strict equality.
+
+Strong diagnostics catch violations the compiler can prove. The analysis is
+bounded, so an unknown call is assumed pure rather than making memoization fall
+back. A call that hides ref contents, a state getter, a mutable module or global,
+a live external store, a clock, randomness, mutation, or any other changing
+source violates the contract. Keep live accessors in a compatibility-mode
+consumer, or pass an actual snapshot into a separate Strong component; opting in
+does not make a library's live objects immutable.
+
+Compatibility keeps a live method call reevaluating only when its containing
+subscribed render scope runs; it creates no subscription and does not make the
+same live object safe across an unchanged child, `memo`, or Strong boundary. A
+compatibility consumer should subscribe, select a primitive or immutable value,
+and pass that value into the Strong component. Passing the same row/header,
+shallow-copying its live methods, or forcing an unrelated render without reading
+the selected value is not a snapshot handoff.
+
+Fresh local mutation that completes during ordinary setup remains valid—for
+example, filling a new array in a plain JavaScript loop before rendering it. A
+keyed `@for` row is independently retained, so Strong rejects writes from that
+row to an outer binding with `OCTANE_STRONG_RETAINED_ROW_MUTATION`. Keep scratch
+data inside one row, build the full result before `@for`, or use
+`@for (...; index position; key item.id)`. Compatibility accepts cross-row
+writes but does not promise retained-row evaluation order, so rendered output
+must not depend on them.
 
 Keys preserve surviving DOM nodes, not an exact evaluation count. A diagnostic
 `console.log` no longer disqualifies an otherwise eligible Strong row, but a
@@ -217,15 +292,34 @@ without another helper:
 React turns `['a', 'b']` into `"a,b"`; Octane produces `"a b"` on both client and
 server.
 
-<h2 id="async-work">Transitions without time slicing</h2>
+<h2 id="async-work">Two priorities and interruptible transitions</h2>
 
-Octane batches updates in a microtask, then runs each render to completion. There are
-urgent and transition updates, but no lanes, yield points, CPU time slicing, or
-selective hydration.
+Octane batches urgent updates in a microtask and runs them synchronously to completion.
+Transition and `useDeferredValue` updates run in a later host task and cooperatively
+time-slice across components, `@for` items, dynamic branches, and `<Suspense>`,
+`<ErrorBoundary>`, and `<Activity>` boundaries (~5 ms frame slices, or
+when the browser reports pending input), committing atomically only once the full pass
+finishes. If an urgent update, controlled input, `flushSync`, or newer transition arrives
+for the same root, Octane rolls back the paused transaction cleanly so urgent work commits
+immediately before resuming or restarting the transition. There are still only two
+priorities — no expiration lanes or selective hydration, and a single atomic component
+body (or a hydration / hidden-reveal replay) runs to completion within its slice.
 
-The useful transition behavior remains: when a slower replacement suspends, the
-current screen can stay visible and `isPending` can explain the wait. `flushSync`
-drains the full update queue, while passive effects still run after paint.
+The useful transition behavior remains. `isPending` commits first, with the previous
+state, so the browser can paint it before the transition renders, and it falls in
+the render that commits the transition, as in React. When a slower
+replacement suspends, the current screen can stay visible while `isPending` explains
+the wait. `flushSync` drains the full update queue, while passive effects still run
+after paint.
+
+The browser delivers native `ResizeObserver` entries after animation frame
+callbacks and before paint. Update state directly in the observer callback
+when the UI needs to reflect the new size in that frame. An urgent update can
+commit in a microtask during the resize loop. A transition or a separate task
+can leave stale geometry on screen for a frame. If the update resizes the
+observed element, the browser may report
+`ResizeObserver loop completed with undelivered notifications`. Where possible,
+observe a container whose size is independent of the content you update.
 
 Octane always applies its compiler transform for avoidable `use()` waterfalls.
 Requests it can prove independent can start together; a request that needs an
@@ -243,8 +337,15 @@ declaration, keyed on its real inputs, and that includes local promise chains:
 ```tsrx
 const userPromise = fetchUser(id);
 const thumbnailPromise = userPromise.then((user) => user.thumbnail());
-<Avatar thumbnail={use(thumbnailPromise)} />
+<Avatar thumbnail={use(thumbnailPromise)} />;
 ```
+
+To share a result across components, wrap the loader once at module scope
+with `const getProduct = cache(loadProduct)`. Two components that call
+`use(getProduct(id))` with the same ID can then share one request, even
+across DOM roots in the same batch. Universal roots can share results in
+a transition and reuse them when Suspense retries. On the server, each
+render gets its own cache. None of these require Server Components.
 
 <h2 id="errors-and-server">Errors and server rendering</h2>
 
@@ -259,8 +360,11 @@ function-based `ErrorBoundary` component:
 };
 ```
 
-An uncaught error is reported through `console.error` rather than React's
-`onUncaughtError` callback.
+`createRoot` and `hydrateRoot` support React 19's `onCaughtError`, `onUncaughtError`,
+and `onRecoverableError` root options. Each callback receives only `(error)` — there
+is no second `errorInfo` or `componentStack` argument, because owner stacks are not
+part of Octane's API. Without `onUncaughtError`, unclaimed render errors rethrow out
+of the flush and effect-channel errors log via `console.error`.
 
 Framework-authored errors in the core DOM client and server runtimes retain their
 complete messages in development. Optimized production builds replace those messages
@@ -268,10 +372,16 @@ with Octane-owned, append-only codes and a link to the [error decoder](/errors);
 Octane does not reuse React's error numbers. User-thrown errors and compiler
 diagnostics keep their original messages and codes.
 
-Buffered server rendering returns `{ html, css }`; the extra `css` field contains
-Octane's scoped styles. Streaming still reveals Suspense content as it becomes ready.
-During hydration, value mismatches are patched and structural mismatches are rebuilt
-in place with a warning instead of being thrown to a boundary.
+Buffered server rendering returns `{ html, css }`; the extra `css` field carries the
+[sibling-scoped `<style>` blocks and themes](/docs/styling) (a block styles its siblings
+and everything below them) of the components that rendered, collected per request inside each component body rather than at module
+load, deduplicated by hash. Streaming flushes each scoped `<style>` inline with the
+content that uses it and still reveals Suspense content as it becomes ready.
+During hydration, mismatches match React 19: nothing is repaired in place. A
+structural or text mismatch makes the nearest fallback boundary (`Suspense`, `@try`,
+`<Hydrate>`, or the root) discard its server DOM and render on the client, reporting
+via `onRecoverableError`. Attributes are never patched (development logs one warning
+per hydration pass; production compares nothing).
 
 <details className="deep-dive">
 	<summary>Less common observable differences</summary>
@@ -308,12 +418,13 @@ Octane is built around function components, hooks, and the DOM. It intentionally
 not include:
 
 - Class components, legacy roots, or class error-boundary lifecycles.
-- Server Components, RSC/Flight, or `cache()`.
+- Server Components and the Flight protocol.
 - `StrictMode` double-invocation, `Profiler`, or `SuspenseList`.
 - `forwardRef` or `createRef`. Refs are ordinary props, including callback refs,
   object refs, and arrays of refs.
-- Most `React.Children` utilities. Keyed `@for` is the normal collection API.
 
-`useDebugValue` exists for library compatibility but has no visible runtime effect.
+`Children` (`forEach`, `map`, `count`, `toArray`, `only`) is exported for library
+compatibility, though keyed `@for` is the normal collection API and Strong mode
+rejects `Children`. `useDebugValue` exists for library compatibility but has no visible runtime effect.
 Resource hints such as `preload`, `preinit`, `preconnect`, and `prefetchDNS` are
 supported.

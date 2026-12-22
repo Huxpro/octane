@@ -1,3 +1,5 @@
+declare const process: { env: { NODE_ENV?: string } };
+
 /**
  * Host-agnostic pieces shared by the `octane/react` client controller and the
  * `octane/react/server` hosted renderer: the public prop/facade types and the
@@ -7,7 +9,18 @@
 import * as React from 'react';
 import type { ComponentBody } from '../index.js';
 
-export interface OctaneCompatProps {
+interface OctaneCompatHostPresentation {
+	/** React class name on the host element. */
+	hostClassName?: string;
+	/** React style on the host element, replacing the default `display: contents`. */
+	hostStyle?: React.CSSProperties;
+	/** Accessibility role on the React-owned host element. */
+	hostRole?: React.HTMLAttributes<HTMLElement>['role'];
+	/** Accessible name on the React-owned host element. */
+	hostAriaLabel?: React.AriaAttributes['aria-label'];
+}
+
+export interface OctaneCompatProps extends OctaneCompatHostPresentation {
 	/** Exactly one compiled Octane component element. */
 	children: React.ReactElement;
 	component?: undefined;
@@ -48,7 +61,8 @@ export type OctaneCompatComponentProps<P> = {
 	/** The compiled Octane component to host — octane invokes it, never React. */
 	component: OctaneHostedComponent<P>;
 	children?: never;
-} & ({} extends P ? { props?: NoInfer<P> } : { props: NoInfer<P> });
+} & OctaneCompatHostPresentation &
+	({} extends P ? { props?: NoInfer<P> } : { props: NoInfer<P> });
 
 declare const OCTANE_RENDERED: unique symbol;
 
@@ -70,14 +84,20 @@ export type OctaneRenderedNode = React.ReactElement & {
  */
 export type OctaneReactComponent<P = Record<string, never>> = (props: P) => OctaneRenderedNode;
 
-/** React 19 context objects carry $$typeof: Symbol.for('react.context'). */
-export const REACT_CONTEXT_TAG = Symbol.for('react.context');
+export { REACT_CONTEXT_TAG } from '../runtime-tags.js';
 
 /** The client's stable opaque-host sentinel; the server writes real island HTML. */
 export const OPAQUE_HOST_SENTINEL_COMMENT = 'octane-compat-island';
 export const OPAQUE_HOST_SENTINEL = Object.freeze({
 	__html: `<!--${OPAQUE_HOST_SENTINEL_COMMENT}-->`,
 });
+
+/**
+ * Like the ReactCompat host, the island host adds no layout box: the island's
+ * own root element is the parent's flex or grid item (octanejs/octane#2305).
+ * The client and server hosts share it so hydration sees the same style.
+ */
+export const OCTANE_COMPAT_HOST_STYLE = Object.freeze({ display: 'contents' as const });
 
 export interface TransportedChild {
 	type: ComponentBody;

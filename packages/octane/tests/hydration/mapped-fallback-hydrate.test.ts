@@ -1,8 +1,9 @@
+import { loadCompiledFixtureSource } from '../_server-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compile } from 'octane/compiler';
-import { hydrateRoot, flushSync } from '../../src/index.js';
+import { createRoot, hydrateRoot, flushSync } from '../../src/index.js';
 import * as ServerRT from 'octane/server';
 import { MappedFallbackList } from './_fixtures/mapped-fallback-list.tsx';
 
@@ -22,17 +23,13 @@ const FIXTURE = join(
 );
 
 function serverModule(): Record<string, any> {
-	let { code } = compile(readFileSync(FIXTURE, 'utf8'), 'mapped-fallback-list.tsx', {
+	return loadCompiledFixtureSource(readFileSync(FIXTURE, 'utf8'), {
+		id: 'mapped-fallback-list.tsx',
 		mode: 'server',
+		compileOptions: {
+			mode: 'server',
+		},
 	});
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export function (\w+)/g, '__exports.$1 = function $1');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(ServerRT, {});
 }
 
 // An array the native-map guard must reject: one index is an accessor, so the
@@ -86,10 +83,111 @@ describe('hydrateRoot — mapped-fallback keyed list', () => {
 		flushSync(() => {});
 
 		// Adopted, not rebuilt: the same element instances are still in place.
-		expect([...container.querySelectorAll('li.fallback-row')]).toEqual(rows);
+		const adopted = [...container.querySelectorAll('li.fallback-row')];
+		expect(adopted).toHaveLength(rows.length);
+		for (let index = 0; index < rows.length; index++) expect(adopted[index]).toBe(rows[index]);
 		expect(rows.map((row) => row.textContent)).toEqual(['a', 'b', 'c']);
 		root.unmount();
 	});
+
+	it('calls a custom map without inspecting its receiver during SSR and hydration', () => {
+		const receivers: unknown[] = [];
+		const items = new Proxy(
+			Object.assign([...ITEMS], {
+				map(this: typeof ITEMS, callback: Parameters<(typeof ITEMS)['map']>[0]) {
+					receivers.push(this);
+					return Array.prototype.map.call([...this].reverse(), callback);
+				},
+			}),
+			{
+				getPrototypeOf() {
+					throw new Error('unexpected prototype read');
+				},
+			},
+		);
+		container.innerHTML = ServerRT.renderToString(server['MappedFallbackList'], { items }).html;
+		const served = [...container.querySelectorAll('li.fallback-row')];
+		expect(served.map((row) => row.textContent)).toEqual(['c', 'b', 'a']);
+
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			MappedFallbackList,
+			{ items },
+			{ onRecoverableError: (error) => errors.push(error) },
+		);
+		try {
+			flushSync(() => {});
+			const adopted = [...container.querySelectorAll('li.fallback-row')];
+			expect(adopted).toHaveLength(served.length);
+			for (const [index, row] of adopted.entries()) expect(row).toBe(served[index]);
+			expect(receivers.length).toBe(2);
+			for (const receiver of receivers) expect(receiver).toBe(items);
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([false, true])(
+		'renders custom map results without probing their indexes (dev=%s)',
+		(dev) => {
+			const items = {
+				map<T>(callback: (item: (typeof ITEMS)[number], index: number) => T): T[] {
+					const first = callback(ITEMS[0]!, 0);
+					const second = callback(ITEMS[1]!, 1);
+					return new Proxy([second, first], {
+						has(target, key) {
+							if (key === '0' || key === '1') throw new Error('unexpected map result index probe');
+							return Reflect.has(target, key);
+						},
+					});
+				},
+			};
+			const source = readFileSync(FIXTURE, 'utf8');
+			const options = { id: 'mapped-fallback-list.tsx', compileOptions: { dev, hmr: false } };
+			const { MappedFallbackList: serverList } = loadCompiledFixtureSource(source, {
+				...options,
+				mode: 'server',
+			});
+			const { MappedFallbackList: clientList } = loadCompiledFixtureSource(source, {
+				...options,
+				mode: 'client',
+			});
+			const rows = (host: HTMLElement) => [...host.querySelectorAll('li.fallback-row')];
+			const expected = ['b', 'a'];
+			const mounted = document.createElement('div');
+			const clientRoot = createRoot(mounted);
+			try {
+				clientRoot.render(clientList, { items });
+				expect(rows(mounted).map((row) => row.textContent)).toEqual(expected);
+			} finally {
+				clientRoot.unmount();
+			}
+
+			container.innerHTML = ServerRT.renderToString(serverList, { items }).html;
+			const served = rows(container);
+			expect(served.map((row) => row.textContent)).toEqual(expected);
+			const errors: unknown[] = [];
+			const hydrated = hydrateRoot(
+				container,
+				clientList,
+				{ items },
+				{
+					onRecoverableError: (error) => errors.push(error),
+				},
+			);
+			try {
+				flushSync(() => {});
+				const adopted = rows(container);
+				expect(adopted.map((row) => row.textContent)).toEqual(expected);
+				for (const [index, row] of adopted.entries()) expect(row).toBe(served[index]);
+				expect(errors).toEqual([]);
+			} finally {
+				hydrated.unmount();
+			}
+		},
+	);
 
 	it('stays keyed across a post-hydration reorder on the fallback path', () => {
 		const { html } = ServerRT.renderToString(server.MappedFallbackList, { items: ITEMS });
@@ -107,8 +205,51 @@ describe('hydrateRoot — mapped-fallback keyed list', () => {
 		const reordered = [...container.querySelectorAll('li.fallback-row')];
 		expect(reordered.map((row) => row.getAttribute('data-id'))).toEqual(['3', '1', '2']);
 		// Survivors keep their identity — the same three nodes, reordered.
-		expect(new Set(reordered)).toEqual(new Set(rows));
-		expect(reordered[0]).toBe(rows[2]);
+		for (const [index, previous] of [2, 0, 1].entries())
+			expect(reordered[index]).toBe(rows[previous]);
+		// A later plain array can re-enter the compiled arm without remounting
+		// the rows that were adopted through the custom-array fallback.
+		flushSync(() => root.render(MappedFallbackList, { items: ITEMS }));
+		const compiled = [...container.querySelectorAll('li.fallback-row')];
+		expect(compiled).toHaveLength(rows.length);
+		for (let index = 0; index < rows.length; index++) expect(compiled[index]).toBe(rows[index]);
+		expect(compiled.map((row) => row.textContent)).toEqual(['a', 'b', 'c']);
 		root.unmount();
+	});
+
+	it.each([true, false])('adopts a shared list at mapped and ordinary sites (dev=%s)', (dev) => {
+		const source = `
+			function Row() { return <input defaultValue="server" />; }
+			export function App() {
+				const rows = [<Row key="row" />];
+				const receiver = { map() { return rows; } };
+				return <main><section>{receiver.map((item) => <Row key={item.id} />)}</section><section>{rows}</section></main>;
+			}
+		`;
+		const options = { id: 'shared-mapped-rows.tsx', compileOptions: { dev, hmr: false } };
+		const server = loadCompiledFixtureSource(source, { ...options, mode: 'server' });
+		const client = loadCompiledFixtureSource(source, { ...options, mode: 'client' });
+		container.innerHTML = ServerRT.renderToString(server.App).html;
+		const served = [...container.querySelectorAll('input')];
+		expect(served).toHaveLength(2);
+		served[0]!.value = 'mapped edit';
+		served[1]!.value = 'ordinary edit';
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			client.App,
+			{},
+			{ onRecoverableError: (error) => errors.push(error) },
+		);
+		try {
+			flushSync(() => {});
+			const adopted = [...container.querySelectorAll('input')];
+			expect(adopted[0]).toBe(served[0]);
+			expect(adopted[1]).toBe(served[1]);
+			expect(adopted.map((input) => input.value)).toEqual(['mapped edit', 'ordinary edit']);
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+		}
 	});
 });

@@ -10,6 +10,13 @@ framework features, commands, browser journeys, and deterministic fault
 scenarios. See the [product examples roadmap](../docs/examples-roadmap.md) for
 the delivery waves and the distinct regression responsibility of each app.
 
+Harbor demonstrates React hosting Octane through `OctaneCompat`. For smaller
+examples of both directions, open the [Playground](https://octanejs.dev/playground)
+and choose **OctaneCompat in React (multi-file)** or
+**ReactCompat in Octane (multi-file)**. The
+[React compatibility guide](https://octanejs.dev/docs/react-compat) explains
+which renderer owns each subtree and how to configure their compilers.
+
 ## Current applications
 
 | Application | Purpose | Validation |
@@ -26,6 +33,10 @@ the delivery waves and the distinct regression responsibility of each app.
 | [Pagecraft](pagecraft) | A document workspace using Lexical, contenteditable selection, deep links, and overlapping autosaves | Strict TypeScript support code, production TSRX build, and selection, formatting, navigation, autosave, and recovery Playwright journeys |
 | [Pulseboard](pulseboard) | An analytics console using Visx, TanStack Table, live measurement, and virtualized operational logs | Strict TypeScript support code, production TSRX build, and chart, measurement, table, virtualization, and recovery Playwright journeys |
 | [Relay](relay) | A team workspace using a real SSE boundary, optimistic messages, reconnect replay, anchored history, and portaled threads | Strict TypeScript support code, production TSRX build, deterministic event service, and realtime, identity, keyboard, and recovery Playwright journeys |
+| [Shelf](shelf) | A reading list on `octane/data`: one set of contracts and one server, with server-rendered Octane and React pages that hydrate from the server's data, and an Octane page hosting a React island that shares its store | Strict TypeScript for every page and the server, production client and server builds, and SSR/hydration, optimistic, refusal, lost-reply, offline, account-isolation, and cross-renderer Playwright journeys |
+| [Signal Chat](signal-chat) | A ChatGPT-style lab using streaming SSR signals, independent panels, deferred adoption, cancellation, and reproducible captures | Production client/server builds, strict TSRX typechecking, HTTP captures, and early-input, catch-up, fault, and cancellation Playwright journeys |
+| [Slicelab](slicelab) | An interactive responsiveness lab comparing blocking renders, preempt-only time-slicing, and Octane cooperative time-slicing with paused-work reuse | Strict TSRX typechecking, production TSRX build, and 3-mode comparison, Suspense hidden-reveal reuse, and mid-slice error-recovery Playwright journeys |
+| [Storybook](storybook) | A client-rendered React Storybook workbench hosting native Octane components through OctaneCompat | Strict TSRX and React story typechecking, static Storybook build, and Controls, native interaction, scoped style, and lifecycle Playwright journeys in development and static modes |
 | [Streambox](streambox) | A video platform using native media events, a persistent player node, and TanStack Virtual comments | Strict TypeScript support code, production TSRX build, local seekable media, and playback, identity, virtualization, navigation, and recovery Playwright journeys |
 | [Threadline](threadline) | A social timeline using Zustand, optimistic mutations, keyed prepends, and live composer state | Strict TypeScript support code, production TSRX build, and navigation, identity, rapid-interleaving, and rollback Playwright journeys |
 | [Wayfinder](wayfinder) | A streaming travel planner using parallel `use()`, out-of-order Suspense reveals, request aborts, and CSP-safe hydration | Strict TypeScript support code, production client/server builds, and SSR adoption, streaming, abort, CSP, and recovery Playwright journeys |
@@ -39,14 +50,16 @@ pnpm examples:catalog        # regenerate examples/catalog.json
 pnpm examples:catalog:check  # validate manifests and catalog freshness
 pnpm examples:catalog:test   # exercise invalid manifest contracts
 pnpm examples:runner:test    # exercise sharding, timing, and failure propagation
-pnpm examples:typecheck      # run every example's strict TypeScript gate
 pnpm examples:shared:test    # exercise shared process lifecycle helpers
 pnpm examples:build          # build every example for production
 pnpm examples:e2e            # run every Playwright journey with per-app timing
 pnpm examples:e2e -- --shard=1/3 # run one deterministic CI shard
 pnpm examples:static:check   # catalog + orchestration + shared-helper tests
-pnpm examples:check          # catalog + types + helper tests + production builds
+pnpm examples:check          # catalog + helper tests + production builds
 ```
+
+Every example's strict TypeScript gate is part of the root `pnpm typecheck`.
+`pnpm typecheck:files examples/<app>/tsconfig.json` checks one application.
 
 The browser-launch scripts currently target a POSIX shell, matching the Ubuntu
 CI gate and local macOS/Linux workflows. The ordinary application `dev`,

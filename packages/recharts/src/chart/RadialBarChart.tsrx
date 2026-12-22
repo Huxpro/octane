@@ -1,7 +1,7 @@
 import type { Ref } from '../util/OctaneTypes.ts';
 
 import { arrayTooltipSearcher } from '../state/optionsSlice';
-import { PolarChartProps, TooltipEventType } from '../util/types';
+import type { PolarChartProps, TooltipEventType } from '../util/types';
 import { resolveDefaultProps } from '../util/resolveDefaultProps';
 import { defaultPolarChartProps, PolarChart } from './PolarChart.tsrx';
 
@@ -19,17 +19,21 @@ export const defaultRadialBarChartProps = {
  * @provides PolarViewBoxContext
  * @provides PolarChartContext
  */
-export function RadialBarChart<DataPointType = unknown>(props: PolarChartProps<DataPointType> & {
-	ref?: Ref<SVGSVGElement>;
-}) {
+export function RadialBarChart<DataPointType = unknown>(
+	props: PolarChartProps<DataPointType> & {
+		ref?: Ref<SVGSVGElement>;
+	},
+) {
 	const { ref, ...rest } = props;
 	const propsWithDefaults = resolveDefaultProps(rest, defaultRadialBarChartProps);
-	return <PolarChart
-		chartName="RadialBarChart"
-		defaultTooltipEventType="axis"
-		validateTooltipEventTypes={allowedTooltipTypes}
-		tooltipPayloadSearcher={arrayTooltipSearcher}
-		categoricalChartProps={propsWithDefaults}
-		ref={ref}
-	/>;
+	return (
+		<PolarChart
+			chartName="RadialBarChart"
+			defaultTooltipEventType="axis"
+			validateTooltipEventTypes={allowedTooltipTypes}
+			tooltipPayloadSearcher={arrayTooltipSearcher}
+			categoricalChartProps={propsWithDefaults}
+			ref={ref}
+		/>
+	);
 }

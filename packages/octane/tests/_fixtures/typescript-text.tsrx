@@ -12,15 +12,13 @@ function uppercase(value: string): string {
 	return value.toUpperCase();
 }
 
-export function TextScene(props: {
-	label: string;
-	maybe: string | null;
-	child: OctaneNode;
-}) @{
+export function TextScene(props: { label: string; maybe: string | null; child: OctaneNode }) @{
 	const [count, setCount] = useState(0);
 	const { label } = props;
 	<main>
-		<button id="text-bump" onClick={() => setCount(count + 1)}>increment</button>
+		<button id="text-bump" onClick={() => setCount(count + 1)}>
+			increment
+		</button>
 		<section id="text-siblings">
 			<Before />
 			{label}
@@ -29,6 +27,12 @@ export function TextScene(props: {
 		<span id="text-member">{props.label}</span>
 		<span id="text-return">{uppercase(props.label)}</span>
 		<span id="text-count">{String(count)}</span>
+		<span id="text-typed-count">{count}</span>
+		<section id="text-number-siblings">
+			<Before />
+			{count}
+			<After />
+		</section>
 		<span id="text-nullable">{props.maybe}</span>
 		<div id="text-renderable">{props.child}</div>
 	</main>

@@ -1,6 +1,9 @@
 import {
 	ErrorBoundary,
 	Hydrate,
+	type HydrateProps,
+	type HydrationPrefetchFunction,
+	ViewTransition,
 	use,
 	useEffect,
 	useLayoutEffect,
@@ -8,7 +11,9 @@ import {
 } from 'octane';
 
 function ContractButton(props) @{
-	<button id={props.id} onClick={props.onClick}>{props.label as string}</button>
+	<button id={props.id} onClick={props.onClick}>
+		{props.label as string}
+	</button>
 }
 
 export function EarlyInteractionHydration(props) @{
@@ -25,7 +30,9 @@ export function ProceduralPrefetchHydration(props) @{
 
 function ActivationSuspendingChild(props) @{
 	if (props.suspend) use(props.promise);
-	<button id="activation-content" onClick={props.onClick}>{'Server reviews'}</button>
+	<button id="activation-content" onClick={props.onClick}>
+		{'Server reviews'}
+	</button>
 }
 
 export function ActivationSuspendingHydration(props) @{
@@ -97,7 +104,9 @@ function PartiallyAdoptedEditor(props) @{
 
 function PartiallyAdoptedSuffix(props) @{
 	if (props.suspend) use(props.promise);
-	<button id="partial-suspended-suffix" onClick={props.onClick}>{'Resolved suffix'}</button>
+	<button id="partial-suspended-suffix" onClick={props.onClick}>
+		{'Resolved suffix'}
+	</button>
 }
 
 export function PartiallyAdoptedSuspendingHydration(props) @{
@@ -153,4 +162,37 @@ export function ErrorCatchingPartiallyAdoptedSuspendingHydration(props) @{
 			onClick={props.onClick}
 		/>
 	</ErrorBoundary>
+}
+
+function TransitionHydrationSuffix(props: {
+	suspend: boolean;
+	promise: Promise<void>;
+	label: string;
+}) @{
+	if (props.suspend) use(props.promise);
+	<span id="transition-hydration-suffix">{props.label as string}</span>
+}
+
+export function TransitionHydration(props: {
+	show: boolean;
+	when: HydrateProps['when'];
+	prefetch?: HydrationPrefetchFunction;
+	suspend: boolean;
+	promise: Promise<void>;
+	label: string;
+}) @{
+	<ViewTransition>
+		<main>
+			@if (props.show) {
+				<Hydrate when={props.when} prefetch={props.prefetch} split={false}>
+					<button id="transition-hydration-child">{'Dormant server content'}</button>
+				</Hydrate>
+			}
+			<TransitionHydrationSuffix
+				suspend={props.suspend}
+				promise={props.promise}
+				label={props.label}
+			/>
+		</main>
+	</ViewTransition>
 }

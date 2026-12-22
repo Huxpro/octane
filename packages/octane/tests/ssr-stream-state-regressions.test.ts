@@ -1,18 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { compile } from 'octane/compiler';
 import * as ServerRuntime from 'octane/server';
 import { prerender } from 'octane/static';
 import { resetStreamRuntimeGlobals } from './_server-stream.js';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 
 function evalServer(source: string, filename: string): Record<string, any> {
-	let code = compile(source, filename, { mode: 'server' }).code;
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane(?:\/server)?['"];?/g,
-		(_match, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export function (\w+)/g, '__exports.$1 = function $1');
-	return new Function('__rt', '__exports', code + '\nreturn __exports;')(ServerRuntime, {});
+	return loadCompiledFixtureSource(source, {
+		id: filename,
+		mode: 'server',
+		compileOptions: { mode: 'server' },
+	});
 }
 
 function deferred<T>() {
@@ -58,9 +55,227 @@ function activateChunks(chunks: string[]): HTMLElement {
 	return container;
 }
 
+it.each([
+	'<!-- data-oct-b=" -->',
+	`<!-- data-oct-b="unknown" data-oct-b="unknown" data-oct-b='single' data-oct-b=" -->`,
+])('reveals nested children beside marker-like raw comments: %s', async (comment) => {
+	const parent = deferred<string>();
+	const children = deferred<string>();
+	const output = collector();
+	const errors: unknown[] = [];
+	const { createElement: h, Suspense, use, renderToPipeableStream } = ServerRuntime;
+	const Child = ({ id }: { id: number }) => h('b', { 'data-row': id }, use(children.promise) + id);
+	const child = (id: number) =>
+		h(Suspense, { fallback: h('i', null, 'child waiting') }, h(Child, { id }));
+	const Group = () => {
+		use(parent.promise);
+		return h(
+			'section',
+			null,
+			child(0),
+			h('span', { dangerouslySetInnerHTML: { __html: comment } }),
+			child(1),
+		);
+	};
+	const App = () =>
+		h('main', null, h(Suspense, { fallback: h('p', null, 'parent waiting') }, h(Group)));
+	const stream = renderToPipeableStream(h(App), undefined, {
+		timeoutMs: 1000,
+		onError: (error) => errors.push(error),
+	});
+	stream.pipe({
+		write(chunk) {
+			output.chunks.push(chunk);
+			if (output.chunks.length === 1) parent.resolve('ready');
+			if (output.chunks.length === 2) children.resolve('row:');
+			return true;
+		},
+		end: output.destination.end,
+	});
+	try {
+		await output.ended;
+		expect(errors).toEqual([]);
+		const container = activateChunks(output.chunks);
+		try {
+			expect(Array.from(container.querySelectorAll('b'), (row) => row.textContent)).toEqual([
+				'row:0',
+				'row:1',
+			]);
+			expect(container.querySelector('i, p')).toBeNull();
+		} finally {
+			container.remove();
+		}
+	} finally {
+		stream.abort();
+		resetStreamRuntimeGlobals();
+	}
+});
+
+it('retires fallback descendants below a non-suspending owner after a sibling render retry', async () => {
+	const parent = deferred<string>();
+	const never = new Promise<string>(() => {});
+	const output = collector();
+	const errors: unknown[] = [];
+	const { createElement: h, Suspense, use, useState, renderToPipeableStream } = ServerRuntime;
+	const Child = () => h('b', null, use(never));
+	const fallback = h(
+		Suspense,
+		{ fallback: h('i', null, 'unused') },
+		h('section', null, h(Suspense, { fallback: h('i', null, 'child waiting') }, h(Child))),
+	);
+	const Ready = () => h('strong', null, use(parent.promise));
+	const RetryingSibling = () => {
+		const [phase, setPhase] = useState(0);
+		if (phase === 0) setPhase(1);
+		return h('span', null, 'sibling ' + phase);
+	};
+	const App = () => h('main', null, h(Suspense, { fallback }, h(Ready)), h(RetryingSibling));
+	const stream = renderToPipeableStream(h(App), undefined, {
+		timeoutMs: 1000,
+		onError: (error) => errors.push(error),
+	});
+	stream.pipe({
+		write(chunk) {
+			output.chunks.push(chunk);
+			if (output.chunks.length === 1) parent.resolve('parent ready');
+			return true;
+		},
+		end: output.destination.end,
+	});
+	try {
+		await output.ended;
+		expect(errors).toEqual([]);
+		const container = activateChunks(output.chunks);
+		try {
+			expect(container.querySelector('main')?.textContent).toBe('parent readysibling 1');
+			expect(container.querySelector('i, section')).toBeNull();
+		} finally {
+			container.remove();
+		}
+	} finally {
+		stream.abort();
+		resetStreamRuntimeGlobals();
+	}
+});
+
+it('keeps a later boundary streaming after an earlier sibling has completed', async () => {
+	const first = deferred<string>();
+	const last = deferred<string>();
+	const output = collector();
+	const errors: unknown[] = [];
+	const { createElement: h, Suspense, use, renderToPipeableStream } = ServerRuntime;
+	const Child = ({ promise }: { promise: Promise<string> }) => h('b', null, use(promise));
+	const App = () =>
+		h(
+			'main',
+			null,
+			h(
+				Suspense,
+				{ fallback: h('i', null, 'first waiting') },
+				h(Child, { promise: first.promise }),
+			),
+			h(Suspense, { fallback: h('i', null, 'last waiting') }, h(Child, { promise: last.promise })),
+		);
+	let ended = false;
+	void output.ended.then(() => {
+		ended = true;
+	});
+	const stream = renderToPipeableStream(App, undefined, { onError: (error) => errors.push(error) });
+	stream.pipe(output.destination);
+	try {
+		await vi.waitFor(() => expect(output.chunks.join('')).toContain('last waiting'));
+		first.resolve('first ready');
+		await vi.waitFor(() => expect(output.chunks.join('')).toContain('first ready'));
+		expect(ended).toBe(false);
+		last.resolve('last ready');
+		await output.ended;
+		expect(errors).toEqual([]);
+		const container = activateChunks(output.chunks);
+		try {
+			expect(container.querySelector('main')?.textContent).toBe('first readylast ready');
+			expect(container.querySelector('i')).toBeNull();
+		} finally {
+			container.remove();
+		}
+	} finally {
+		stream.abort();
+		resetStreamRuntimeGlobals();
+	}
+});
+
+it('keeps revealed resources while repeatedly discarding a completed boundary fallback', async () => {
+	const fixture = loadCompiledFixtureSource(
+		`
+		import { use, useId, preload, preinit } from 'octane';
+		function Prefix() @{
+			preload('/established-replay.css', {as:'style',integrity:'established'});
+			<span class="prefix"><style>:global(.prefix) { --established-replay: 1; }</style>prefix</span>
+		}
+		function Ready(p) @{
+			const id=useId();
+			preload('/accepted-replay.css', {as:'style'});
+			<b class="ready" id={id}><style>:global(.ready) { --accepted-replay: 1; }</style>{p.value as string}</b>
+		}
+		function Discarded() @{
+			preinit('/established-replay.css', {as:'style',precedence:'discarded'});
+			preload('/discarded-replay.js', {as:'script'});
+			<i class="discarded"><style>:global(.discarded) { --discarded-replay: 1; }</style>discarded</i>
+		}
+		function Boundary(p) @{
+			@try { const value=use(p.promise); <Ready value={value} /> }
+			@pending { @if(p.late()) { <Discarded /> } @else { <i>waiting</i> } }
+		}
+		export function App(p) @{
+			<main><Prefix /><Boundary promise={p.first} late={p.late} /><Boundary promise={p.second} late={() => false} /><Boundary promise={p.third} late={() => false} /></main>
+		}
+	`,
+		{ id: 'ssr-repeated-fallback-resources.tsrx', mode: 'server' },
+	);
+	const first = deferred<string>(),
+		second = deferred<string>(),
+		third = deferred<string>();
+	const output = collector();
+	const errors: unknown[] = [];
+	let late = false;
+	const stream = ServerRuntime.renderToPipeableStream(
+		fixture.App,
+		{ first: first.promise, second: second.promise, third: third.promise, late: () => late },
+		{ onError: (error) => errors.push(error) },
+	);
+	stream.pipe(output.destination);
+	try {
+		await vi.waitFor(() => expect(output.chunks.join('')).toContain('--established-replay'));
+		late = true;
+		first.resolve('first ready');
+		await vi.waitFor(() => expect(output.chunks.join('')).toContain('first ready'));
+		expect(output.chunks.join('')).toContain('--accepted-replay');
+		second.resolve('second ready');
+		await vi.waitFor(() => expect(output.chunks.join('')).toContain('second ready'));
+		third.resolve('third ready');
+		await output.ended;
+		expect(errors).toEqual([]);
+		expect(output.chunks.join('')).not.toContain('--discarded-replay');
+		expect(output.chunks.join('')).not.toContain('/discarded-replay.js');
+		const container = activateChunks(output.chunks);
+		try {
+			expect(container.querySelector('main')?.textContent).toBe(
+				'prefixfirst readysecond readythird ready',
+			);
+			const ids = Array.from(container.querySelectorAll('b'), (node) => node.id);
+			expect(ids.every(Boolean)).toBe(true);
+			expect(new Set(ids).size).toBe(ids.length);
+		} finally {
+			container.remove();
+		}
+	} finally {
+		stream.abort();
+		resetStreamRuntimeGlobals();
+	}
+});
+
 const mod = evalServer(
 	`
-    import { use, useId, useState } from 'octane';
+    import { Suspense, use, useId, useState } from 'octane';
 
     export function DiscardedBoundary(props) @{
       const [settled, setSettled] = useState(false);
@@ -151,6 +366,11 @@ const mod = evalServer(
 			} @pending {
 				<i data-waiting={props.label}>{props.label + ':waiting' as string}</i>
 			}
+		}
+		function SharedRecoveringBoundary(props) @{
+			<Suspense fallback={<i data-waiting={props.label}>{props.label + ':waiting' as string}</i>}>
+				<SharedValue label={props.label} promise={props.promise} />
+			</Suspense>
 		}
 		export function PendingFallbackWithSibling(props) @{
 			<main>
@@ -321,7 +541,7 @@ const mod = evalServer(
 					<strong class="replayed-discarded">{value as string}</strong>
 				}
 			} @pending {
-				<SharedBoundary label="fallback" promise={props.fallback} />
+				<SharedRecoveringBoundary label="fallback" promise={props.fallback} />
 			}
 		}
 
@@ -337,7 +557,7 @@ const mod = evalServer(
 				/>
 				<SharedBoundary label="trigger" promise={props.trigger} />
 				@if (props.trailing) {
-					<SharedBoundary label="trailing" promise={props.trailing} />
+					<SharedRecoveringBoundary label="trailing" promise={props.trailing} />
 				}
 			</main>
 		}
@@ -578,7 +798,7 @@ describe('SSR stream state regressions', () => {
 		resetStreamRuntimeGlobals();
 	});
 
-	it('retires unresolved content descendants omitted by an outer catch segment', async () => {
+	it('retires unresolved content descendants of an errored outer boundary', async () => {
 		const outer = deferred<string>();
 		const inner = deferred<string>();
 		const output = collector();
@@ -589,10 +809,13 @@ describe('SSR stream state regressions', () => {
 			{ timeoutMs: 80, onError },
 		).pipe(output.destination);
 
+		// The outer content errors while an inner boundary in it is still pending.
+		// The outer catch replaces its content, so the inner boundary is unreachable
+		// and the stream ends without waiting for its data.
 		outer.reject(new Error('outer failed'));
 		await output.ended;
 		const container = activateChunks(output.chunks);
-		expect(container.querySelector('.outer-catch')!.textContent).toBe('outer failed');
+		expect(container.querySelector('.outer-catch')?.textContent).toBe('outer failed');
 		expect(container.querySelector('.outer-pending')).toBeNull();
 		expect(container.querySelector('.content-inner-pending')).toBeNull();
 		expect(onError).not.toHaveBeenCalled();
@@ -781,7 +1004,7 @@ describe('SSR stream state regressions', () => {
 		resetStreamRuntimeGlobals();
 	});
 
-	it('keeps a late content error inside its already-flushed Suspense boundary', async () => {
+	it('reveals an outer catch after an inner pending-only boundary rejects', async () => {
 		const inner = deferred<string>();
 		const output = collector();
 		const onError = vi.fn();
@@ -790,17 +1013,199 @@ describe('SSR stream state regressions', () => {
 			{ inner: inner.promise },
 			{ onError, timeoutMs: 100 },
 		).pipe(output.destination);
+		const shell = document.createElement('div');
+		shell.innerHTML = output.chunks.join('');
+		expect(shell.querySelector('.late-pending')?.textContent).toBe('waiting');
 
 		const error = new Error('inner failed');
 		inner.reject(error);
 		await output.ended;
-		expect(onError).toHaveBeenCalledTimes(1);
-		expect(onError).toHaveBeenCalledWith(error);
+		expect(onError).not.toHaveBeenCalled();
 
 		const container = activateChunks(output.chunks);
-		expect(container.querySelector('.late-pending')?.textContent).toBe('waiting');
-		expect(container.querySelector('.late-catch')).toBeNull();
+		expect(container.querySelector('.late-pending')).toBeNull();
+		expect(container.querySelector('.late-catch')?.textContent).toBe('inner failed');
 		container.remove();
 		resetStreamRuntimeGlobals();
+	});
+
+	it('emits boundary seed scripts as direct carrier siblings and stashes them on swap', async () => {
+		const first = deferred<string>();
+		const output = collector();
+		ServerRuntime.renderToPipeableStream(mod.LongKeyedBoundaries, {
+			items: [{ key: 'k0', label: 'a', promise: first.promise }],
+		}).pipe(output.destination);
+
+		first.resolve('VALUE-"quoted"');
+		await output.ended;
+
+		const segmentHtml = output.chunks.slice(1).join('');
+		const raw = document.createElement('div');
+		raw.innerHTML = segmentHtml;
+		const carrier = raw.querySelector('[data-oct-s]')!;
+		const scripts = carrier.querySelectorAll(':scope > script[type="application/json"]');
+		expect(scripts).toHaveLength(2);
+		expect(scripts[0].hasAttribute('data-octane-stream')).toBe(true);
+		expect(scripts[1].hasAttribute('data-oct-seed')).toBe(true);
+		expect(JSON.parse(scripts[1].textContent!)).toEqual(['VALUE-"quoted"']);
+
+		const container = activateChunks(output.chunks);
+		const [id] = boundaryIds(output.chunks[0]);
+		expect(container.querySelector('[data-label="a"]')?.textContent).toBe('a:VALUE-"quoted"');
+		expect(JSON.parse((window as any).$OCTS[id])).toEqual(['VALUE-"quoted"']);
+		container.remove();
+		resetStreamRuntimeGlobals();
+	});
+
+	it('direct pipe flushes the shell after onShellReady and reports synchronous destination write errors', async () => {
+		const events: string[] = [];
+		const pending = deferred<string>();
+		const onError = vi.fn();
+		const writeError = new Error('dest write failed');
+
+		const stream = ServerRuntime.renderToPipeableStream(
+			mod.LongKeyedBoundaries,
+			{ items: [{ key: 'k0', label: 'a', promise: pending.promise }] },
+			{
+				onShellReady() {
+					events.push('shellReady');
+				},
+				onError,
+			},
+		);
+		let ended = false;
+		stream.pipe({
+			write() {
+				events.push('write');
+				throw writeError;
+			},
+			end() {
+				ended = true;
+			},
+		});
+
+		await vi.waitFor(() => {
+			expect(onError).toHaveBeenCalledWith(writeError);
+		});
+		expect(events).toEqual(['shellReady', 'write']);
+		expect(ended).toBe(false);
+	});
+
+	it('direct pipe reports synchronous destination write errors on zero-pending sync streams', async () => {
+		const onError = vi.fn();
+		const writeError = new Error('sync dest write failed');
+		let ended = false;
+
+		ServerRuntime.renderToPipeableStream(() => '<div>sync</div>', {}, { onError }).pipe({
+			write() {
+				throw writeError;
+			},
+			end() {
+				ended = true;
+			},
+		});
+
+		expect(ended).toBe(false);
+		expect(onError).toHaveBeenCalledWith(writeError);
+	});
+
+	it('skips re-executing flat still-pending fallbacks on post-shell waves', async () => {
+		const compiled = evalServer(
+			`
+			import { use } from 'octane';
+
+			function Read(props: { promise: Promise<string> }) @{
+				const value = use(props.promise);
+				<span>{value as string}</span>
+			}
+
+			function SlowFallback(props: { onRender: () => void }) @{
+				props.onRender();
+				<p>{'slow-loading'}</p>
+			}
+
+			export function App(props: {
+				fast: Promise<string>;
+				slow: Promise<string>;
+				onSlowFallback: () => void;
+			}) @{
+				<div>
+					@try {
+						<Read promise={props.fast} />
+					} @pending {
+						<p>{'fast-loading'}</p>
+					}
+					@try {
+						<Read promise={props.slow} />
+					} @pending {
+						<SlowFallback onRender={props.onSlowFallback} />
+					}
+				</div>
+			}
+			`,
+			'flat-pending-fallback-skip.tsrx',
+		);
+
+		const fast = deferred<string>();
+		const slow = deferred<string>();
+		let slowFallbackRuns = 0;
+
+		const output = collector();
+		ServerRuntime.renderToPipeableStream(compiled.App, {
+			fast: fast.promise,
+			slow: slow.promise,
+			onSlowFallback: () => {
+				slowFallbackRuns++;
+			},
+		}).pipe(output.destination);
+		expect(slowFallbackRuns).toBe(1);
+
+		fast.resolve('FAST');
+		await vi.waitFor(() => {
+			expect(output.chunks.some((chunk) => chunk.includes('FAST'))).toBe(true);
+		});
+		// Resolving the fast sibling re-runs a post-shell wave while slow is still
+		// pending, without re-rendering slow's already-flushed flat fallback.
+		expect(slowFallbackRuns).toBe(1);
+
+		slow.resolve('SLOW');
+		await output.ended;
+		expect(slowFallbackRuns).toBe(1);
+
+		const container = activateChunks(output.chunks);
+		expect(container.textContent).toBe('FASTSLOW');
+		container.remove();
+		resetStreamRuntimeGlobals();
+	});
+
+	it('refreshes per-pass dev checks when NODE_ENV changes between renders', () => {
+		const compiled = evalServer(
+			`
+			export function BadAria(props: { val: string }) @{
+				<div aria-bad-toggle-test={props.val}></div>
+			}
+			`,
+			'pass-dev-toggle.tsrx',
+		);
+		const original = process.env.NODE_ENV;
+		const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			process.env.NODE_ENV = 'production';
+			const prod = ServerRuntime.renderToString(compiled.BadAria, { val: 'x' });
+			expect(prod.html).toContain('aria-bad-toggle-test="x"');
+			expect(warn).not.toHaveBeenCalled();
+
+			process.env.NODE_ENV = 'development';
+			const dev = ServerRuntime.renderToString(compiled.BadAria, { val: 'x' });
+			expect(dev.html).toContain('aria-bad-toggle-test="x"');
+			// In the non-folded dev Vitest project, restoring NODE_ENV to development
+			// re-enables the SSR attribute warning on the next render pass.
+			if (original !== 'production') {
+				expect(warn).toHaveBeenCalledTimes(1);
+			}
+		} finally {
+			warn.mockRestore();
+			process.env.NODE_ENV = original;
+		}
 	});
 });

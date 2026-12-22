@@ -25,6 +25,27 @@ describe('Strong mode configuration', () => {
 	});
 });
 
+describe('proxy trust configuration', () => {
+	it('keeps proxy trust opt-in by default', () => {
+		expect(resolveOctaneConfig({}).server.trustProxy).toBe(false);
+	});
+
+	it.each([true, false])('preserves server.trustProxy=%s', (trustProxy) => {
+		expect(resolveOctaneConfig({ server: { trustProxy } }).server.trustProxy).toBe(trustProxy);
+	});
+
+	it.each(['false', 'true', 1, null])('rejects non-boolean server.trustProxy=%j', (trustProxy) => {
+		expect(() =>
+			resolveOctaneConfig({
+				server: {
+					// @ts-expect-error JavaScript configuration still receives runtime validation.
+					trustProxy,
+				},
+			}),
+		).toThrow('[octane] server.trustProxy must be a boolean when provided.');
+	});
+});
+
 describe('adapter server targets', () => {
 	it('accepts the node server target without custom runtime primitives', () => {
 		const adapter = { serverTarget: 'node' as const };
@@ -74,6 +95,26 @@ describe('adapter server targets', () => {
 });
 
 describe('server-function security configuration', () => {
+	it('keeps explicit streamed-response budgets separate from the request limit', () => {
+		const resultLimits = { maxFrameBytes: 2_000_000, maxTotalBytes: 8_000_000, timeoutMs: 5000 };
+		expect(resolveOctaneConfig({ server: { rpc: { resultLimits } } }).server.rpc).toEqual({
+			allowedOrigins: [],
+			maxBodyBytes: 1_048_576,
+			resultLimits,
+		});
+	});
+
+	it.each([
+		{ timeoutMs: 0 },
+		{ maxFrameBytes: -1 },
+		{ maxTotalBytes: 1.5 },
+		{ maxFrameBytes: 2048, maxTotalBytes: 1024 },
+	])('rejects invalid streamed-response budgets %j', (resultLimits) => {
+		expect(() => resolveOctaneConfig({ server: { rpc: { resultLimits } } })).toThrow(
+			'resultLimits',
+		);
+	});
+
 	it('defaults to a one-mebibyte same-origin request policy', () => {
 		expect(resolveOctaneConfig({}).server.rpc).toEqual({
 			allowedOrigins: [],
@@ -130,5 +171,26 @@ describe('server-function security configuration', () => {
 				},
 			}),
 		).toThrow('server.rpc.allowedOrigins must be an array');
+	});
+});
+
+describe('router route configuration', () => {
+	// A config built without the class (a plain object, or a JSON-shaped config)
+	// meets the same rules as `new RouterRoute()`.
+	it.each([
+		[{ routes: './src/routes.ts' }, 'RouterRoute `routes` must be a project-root module ID'],
+		[
+			{ routes: '/src/routes.ts', hydrate: 'islands' },
+			"RouterRoute hydrates fully: `hydrate` can only be 'full'",
+		],
+	])('rejects the router route %j', (options, message) => {
+		expect(() =>
+			resolveOctaneConfig({
+				router: {
+					// @ts-expect-error JavaScript configuration still receives runtime validation.
+					routes: [{ type: 'router', path: '/', before: [], ...options }],
+				},
+			}),
+		).toThrow(message);
 	});
 });

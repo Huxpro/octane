@@ -7,6 +7,47 @@
  * replace without guessing from JSX ancestry.
  */
 import { parseModule } from '@tsrx/core';
+import { adoptTemplateShape } from './parser-template-shape.js';
+
+/**
+ * Share renderer ownership across diagnostics for one adopted parser tree.
+ * The lazy proof lives only for that analysis and never reparses editor input.
+ */
+export function createRendererRegionResolver(ast, source, filename, options = {}) {
+	const owner = options.renderer?.id ?? (options.dom === false ? null : 'dom');
+	let regions;
+	return function isDOM(node) {
+		let renderer = owner;
+		if (regions === undefined) {
+			regions =
+				options.rendererBoundaries && Object.keys(options.rendererBoundaries).length > 0
+					? analyzeRendererBoundaries(source, {
+							ast,
+							filename,
+							rendererBoundaries: options.rendererBoundaries,
+						}).boundaries
+					: [];
+		}
+		let narrowest = Infinity;
+		for (const boundary of regions) {
+			const range = boundary.region?.range ?? boundary.region?.valueRange;
+			if (
+				!range ||
+				node.start < range[0] ||
+				node.end > range[1] ||
+				range[1] - range[0] >= narrowest
+			)
+				continue;
+			renderer = boundary.childRenderer;
+			narrowest = range[1] - range[0];
+		}
+		return (
+			renderer === 'dom' ||
+			options.rendererRegistry?.[renderer]?.target === 'dom' ||
+			(renderer === options.renderer?.id && options.renderer?.target === 'dom')
+		);
+	};
+}
 
 const TRANSPARENT_TS_EXPRESSIONS = new Set([
 	'ParenthesizedExpression',
@@ -168,7 +209,8 @@ function attributeName(attribute) {
 
 function isRenderableChild(child) {
 	if (!child) return false;
-	if (child.type === 'JSXText') return !/^\s*$/.test(child.value ?? '');
+	// JSX whitespace, read from the text as written: a decoded `&nbsp;` renders.
+	if (child.type === 'JSXText') return !/^[ \t\r\n]*$/.test(child.raw ?? child.value ?? '');
 	if (child.type === 'JSXExpressionContainer') {
 		return child.expression != null && child.expression.type !== 'JSXEmptyExpression';
 	}
@@ -326,7 +368,7 @@ export function analyzeRendererBoundaries(
 	source,
 	{ ast: parsedAst = null, filename = 'unknown.tsrx', renderer, rendererBoundaries = {} } = {},
 ) {
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = parsedAst ?? adoptTemplateShape(parseModule(source, filename));
 	const imports = collectImports(ast, rendererBoundaries);
 	const importNames = new Set([...imports.direct.keys(), ...imports.namespaces.keys()]);
 	const rendererId = typeof renderer === 'string' ? renderer : renderer?.id;

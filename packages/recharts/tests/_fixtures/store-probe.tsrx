@@ -15,7 +15,9 @@ export function LayoutView() @{
 	<button
 		class="layout"
 		onClick={() => dispatch({ type: 'layout/setLayoutType', payload: 'vertical' })}
-	>{String(layout)}</button>
+	>
+		{String(layout)}
+	</button>
 }
 
 export function LayoutApp(props) @{
@@ -29,9 +31,9 @@ export function PanoramaProbe() @{
 }
 
 export function PanoramaApp() @{
-	<PanoramaContext.Provider value={true}>
+	<PanoramaContext value={true}>
 		<PanoramaProbe />
-	</PanoramaContext.Provider>
+	</PanoramaContext>
 }
 
 export function ReferenceLineReporterApp(props) @{

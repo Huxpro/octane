@@ -11,10 +11,7 @@
     "integrity": "sha256:61f0e7114c52478a770d114c4b265d0753e80ecd3d362aa6c377e0f70c48f063",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "absent",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "absent", "types": "absent" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/embla-carousel/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [

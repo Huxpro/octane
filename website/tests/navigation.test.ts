@@ -3,10 +3,42 @@
 // with "Failed to execute 'removeChild' on 'Node'" during teardown.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, waitFor, cleanup, fireEvent } from '@octanejs/testing-library';
-import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router';
+import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router/compiled';
 import { getRouter } from '../src/router.ts';
+import { OnThisPage } from '../src/components/OnThisPage.tsrx';
 
 afterEach(cleanup);
+
+it('discards an earlier section selection when returning through another page', async () => {
+	const originalUrl = window.location.href;
+	const headings = document.createElement('article');
+	headings.innerHTML = '<h2 id="first">First</h2><h2 id="last">Last</h2>';
+	document.body.appendChild(headings);
+	const sections = [
+		{ id: 'first', title: 'First' },
+		{ id: 'last', title: 'Last' },
+	];
+	try {
+		// Without a router, a scroll is what measures the section under the line.
+		const mounted = render(OnThisPage, { props: { sections, resetKey: 'a' } });
+		const current = () => mounted.container.querySelector('a[aria-current="true"]')?.textContent;
+		fireEvent.scroll(window);
+		await waitFor(() => expect(current()).toBe('Last'));
+		fireEvent.click(mounted.getByRole('link', { name: 'First' }));
+		expect(current()).toBe('First');
+		mounted.rerender({ props: { sections, resetKey: 'b' } });
+		expect(current()).toBeUndefined();
+		fireEvent.scroll(window);
+		await waitFor(() => expect(current()).toBe('Last'));
+		mounted.rerender({ props: { sections, resetKey: 'a' } });
+		expect(current()).toBeUndefined();
+		fireEvent.scroll(window);
+		await waitFor(() => expect(current()).toBe('Last'));
+	} finally {
+		headings.remove();
+		window.history.replaceState(null, '', originalUrl);
+	}
+});
 
 describe('client-side navigation', () => {
 	it('home → differences-from-react via the hero Link, without DOM errors', async () => {

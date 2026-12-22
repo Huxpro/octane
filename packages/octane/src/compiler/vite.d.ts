@@ -1,63 +1,16 @@
 import type { Plugin } from 'vite';
-import type { CompileRendererTarget, OctaneCssModuleConstants } from './index.js';
+import type { KnownAttributeSpread, OctaneCssModuleConstants } from './index.js';
+import type { OctaneRendererConfigOptions } from './renderers.js';
+import type { RouteFilesOptions } from './bundler.js';
 
 export type { OctaneCssModuleConstants } from './index.js';
-
-export interface OctaneRendererRuleOptions {
-	/** Glob or globs matched against canonical project-relative module IDs. */
-	include: string | readonly string[];
-	/** Optional glob or globs that remove files from this rule. */
-	exclude?: string | readonly string[];
-	/** Renderer alias declared in `registry`, or the built-in `dom` alias. */
-	renderer: string;
-}
-
-/** @experimental Static source restrictions enforced for a renderer. */
-export interface OctaneRendererValidationOptions {
-	/** Explicit host tags that represent raw text and must obey `textParents`. */
-	textHosts?: readonly string[];
-	/** Host elements that may directly contain authored primitive text. */
-	textParents?: readonly string[];
-	/** Unbound JavaScript globals that renderer-owned source may not reference. */
-	forbiddenGlobals?: readonly string[];
-	/** Package IDs whose static imports, subpaths, and CommonJS requires are forbidden. */
-	forbiddenImports?: readonly string[];
-	/** Allowed static JSX attributes by host name; `*` supplies shared patterns. */
-	hostProps?: Readonly<Record<string, readonly string[]>>;
-}
-
-export type OctaneRendererRegistryEntry =
-	| string
-	| {
-			module: string;
-			target?: CompileRendererTarget;
-			server?: 'render' | 'client-only' | 'unsupported';
-			intrinsics?: string;
-			text?: 'reject' | 'ignore' | 'host';
-			capabilities?: readonly string[];
-			/** Host event prop names/prefixes replaced by first-screen listener sentinels. */
-			firstScreenEvents?: readonly string[];
-			/** Optional cold module that owns compiler-emitted thread-function helpers. */
-			threadFunctionsModule?: string;
-			validation?: OctaneRendererValidationOptions;
-	  };
-
-/** Static metadata for a component prop lowered for another renderer. */
-export interface OctaneRendererBoundaryOptions {
-	ownerRenderer: string;
-	childRenderer: string;
-	prop: string;
-	server?: 'omit-child';
-}
-
-/** @experimental Declarative renderer selection shared with other Octane compilers. */
-export interface OctaneRendererConfigOptions {
-	registry?: Readonly<Record<string, OctaneRendererRegistryEntry>>;
-	/** Boundary metadata keyed by stable module ID and export name. */
-	boundaries?: Readonly<Record<string, Readonly<Record<string, OctaneRendererBoundaryOptions>>>>;
-	default?: string;
-	rules?: readonly OctaneRendererRuleOptions[];
-}
+export type {
+	OctaneRendererBoundaryOptions,
+	OctaneRendererConfigOptions,
+	OctaneRendererRegistryEntry,
+	OctaneRendererRuleOptions,
+	OctaneRendererValidationOptions,
+} from './renderers.js';
 
 /** The fully transformed module in one Vite build environment. */
 export interface OctaneCssModuleConstantModule {
@@ -70,6 +23,8 @@ export interface OctaneCssModuleConstantModule {
 }
 
 export interface OctaneVitePluginOptions {
+	/** Opt into a typed compiler intermediate; Vite emits JavaScript with composed source maps. */
+	output?: 'js' | 'ts';
 	/** Override HMR code generation. It defaults to on while Vite is serving. */
 	hmr?: boolean;
 	/** Force every transform to server (`true`) or client (`false`) code generation. */
@@ -81,12 +36,33 @@ export interface OctaneVitePluginOptions {
 	 */
 	profile?: boolean | 'auto';
 	/**
-	 * Reject state updates during render, synchronous effect state updates, and
-	 * render-time ref writes in application-owned modules. Individual modules
-	 * can opt in with a top-level `"use strong"` directive.
+	 * Assert pure immutable-snapshot renders and reject detectable state, ref,
+	 * snapshot, and nondeterministic violations in application-owned modules.
+	 * Individual modules can opt in with a top-level `"use strong"` directive.
 	 * @default false
 	 */
 	strong?: boolean;
+	/** What Strong application modules may import from other packages; see `createOctaneCompiler`. */
+	strongDependencies?: import('./bundler.js').OctaneStrongDependenciesOptions;
+	/** Trusted adapter output shapes; imported calls keep one evaluation per native host. */
+	knownAttributeSpreads?: readonly KnownAttributeSpread[];
+	/** Opt in to fixed primitive child props by name. Keep text and IDs live to share extracted programs. */
+	domBindingFixedProps?: readonly string[];
+	/**
+	 * Bind signal handles that reach opaque holes in every module. By default
+	 * only modules with an import from `octane/signals` (a type-only
+	 * `SignalHandle` import is enough) do, so plain apps do not ship the signal
+	 * binding runtime. Enable it for untyped components that render handles from
+	 * a lazily loaded signals engine.
+	 * @default false
+	 */
+	opaqueSignalHandles?: boolean;
+	/**
+	 * @experimental Infer primitive child text from a TypeScript project in
+	 * one-shot production builds. Serve and watched builds retain syntax
+	 * inference. A relative tsconfig is resolved from the Vite project root.
+	 */
+	textTypes?: { tsconfig: string };
 	/**
 	 * Path fragments excluded from Octane's plain `.ts`/`.js` hook-slot pass.
 	 * Prefer package manifest `octane.hookSlots.manual` declarations for bindings.
@@ -97,11 +73,58 @@ export interface OctaneVitePluginOptions {
 	 * by extension; a project `.tsx` compiles — and a plain project
 	 * `.ts`/`.js` gets octane hook slotting — only with a leading
 	 * `@jsxImportSource octane` pragma comment (a registered renderer's
-	 * intrinsics module also counts). Installed Octane packages retain
-	 * manifest-based ownership.
+	 * intrinsics module also counts). Installed and linked packages use
+	 * manifest-based ownership, with an explicit `@jsxImportSource react`
+	 * pragma leaving `.tsx` to React unless that JSX source is registered.
 	 * @default false
 	 */
 	requireDirective?: boolean;
+	/**
+	 * The app's data worker module, which calls `serveDataOwner` from
+	 * `octane/data`. Client builds emit it at `_octane/data-worker.js` under
+	 * `base`, and the dev server serves it there, so every deploy's tabs share
+	 * one owner through `sharedOwner`. Resolved from the Vite project root.
+	 */
+	dataWorker?: string;
+	/**
+	 * The app's data client module, whose default export is
+	 * `defineDataClient({ transport, listen?, persist? })` from `octane/data`.
+	 * The plugin generates the data worker from it, emitted and served as
+	 * `dataWorker` is, and `octane/data/client`, whose
+	 * `openDataStore(account, options?)` opens a page's store over that worker.
+	 * Not with `dataWorker`, and not with `data: false`. Resolved from the Vite
+	 * project root.
+	 */
+	dataClient?: string;
+	/**
+	 * Where the app's `module sharedWorker` blocks run. By default, in a worker
+	 * of their own, `_octane/shared-worker-<hash>.js`. `'dataWorker'` also
+	 * builds them into the data worker, which then serves a tab's calls and its
+	 * data store on separate ports of one worker per `sharedWorkerScope`: pass
+	 * the scope the same name the tab opens its store with. A tab whose build's
+	 * blocks the data worker doesn't run, such as one of a newer deploy, still
+	 * runs them in their own worker. Needs `dataWorker` or `dataClient`.
+	 */
+	sharedWorkerHost?: 'dataWorker';
+	/**
+	 * The `octane/data` contract check and the generated `octane/data/manifest`.
+	 * On once the app imports `octane/data/manifest`; `true` turns the check on
+	 * without it, and `false` turns both off.
+	 */
+	data?: boolean;
+	/**
+	 * Serve the dev and preview servers' responses with the COOP and COEP headers
+	 * that make the page cross-origin isolated, so a `module worker` call's
+	 * `aborted` sees the page's abort at once. Production servers must send the
+	 * same headers, the `module worker` file's included.
+	 */
+	crossOriginIsolation?: boolean;
+	/**
+	 * octane/router file routes: generates `src/routeTree.gen.ts` from the route
+	 * files under `src/routes` before a build, and again in dev when one is added
+	 * or removed. An object moves either path, resolved from the Vite project root.
+	 */
+	routes?: boolean | RouteFilesOptions;
 	/** @experimental Declarative renderer selection for this compiler instance. */
 	renderers?: OctaneRendererConfigOptions;
 	/**

@@ -3,16 +3,16 @@ import { useState } from 'octane';
 // `<{expr}>` — dynamic-tag syntax. Lets a parent pick the rendered
 // component at the call site. Parser emits a JSXExpressionContainer at
 // openingElement.name with `isDynamic === true`; the compiler routes
-// through the same componentSlot path as `<Foo>` / `<ctx.Provider>`,
+// through the same componentSlot path as `<Foo>` / `<Context>`,
 // with the inner expression interpolated verbatim as the component
 // reference.
 
 export function Red(props) @{
-	<span class="leaf red">{'red:' + (props.label || '') as string}</span>
+	<span class="leaf red">{('red:' + (props.label || '')) as string}</span>
 }
 
 export function Blue(props) @{
-	<span class="leaf blue">{'blue:' + (props.label || '') as string}</span>
+	<span class="leaf blue">{('blue:' + (props.label || '')) as string}</span>
 }
 
 // Direct prop drive — parent picks the component to render.
@@ -25,13 +25,11 @@ export function PickTag(props) @{
 // State-driven swap to exercise the slot's re-mount path.
 export function ToggleTag() @{
 	const [which, setWhich] = useState('red');
-	const Comp =
-		which === 'red' ? Red : Blue;
+	const Comp = which === 'red' ? Red : Blue;
 	<div>
-		<button
-			id="swap"
-			onClick={() => setWhich(which === 'red' ? 'blue' : 'red')}
-		>{which as string}</button>
+		<button id="swap" onClick={() => setWhich(which === 'red' ? 'blue' : 'red')}>
+			{which as string}
+		</button>
 		<{Comp} label="ok" />
 	</div>
 }

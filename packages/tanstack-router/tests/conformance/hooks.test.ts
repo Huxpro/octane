@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
+import { attachRouterServerSsrUtils } from '@tanstack/router-core/ssr/server';
 import { createElement, flushSync, Suspense, use } from 'octane';
 import { flushEffects, mount, nextPaint } from '../_helpers';
-import { Asset, RouterProvider, routerContext } from '@octanejs/tanstack-router';
+import { Asset, RouterProvider, Scripts, routerContext } from '@octanejs/tanstack-router';
 import { usePrevious } from '../../src/utils';
 import { useStore } from '../../src/useStore';
-import { makeHooksRouter, navigateIdentities } from '../_fixtures/hooks.tsrx';
+import { makeHeadAssetRouter, makeHooksRouter, navigateIdentities } from '../_fixtures/hooks.tsrx';
 import { ManagedHeadOwners, makeSsrRouter } from '../_fixtures/ssr.tsrx';
-import type { AnyRouter } from '@tanstack/router-core';
+import type { AnyRouter, ServerManifest } from '@tanstack/router-core';
 
 async function flush() {
 	for (let i = 0; i < 6; i++) {
@@ -20,6 +21,31 @@ async function flush() {
 // useRouteContext, Matches.tsx (useParentMatches/useChildMatches), useNavigate
 // (stable identity), useCanGoBack.
 describe('@octanejs/tanstack-router — hooks', () => {
+	it('does not expose compiler metadata supplied through route script attributes', async () => {
+		const router = makeSsrRouter();
+		router.isServer = false;
+		const attrs = Object.freeze({
+			id: 'runtime-script-attributes',
+			__executeOnMount: 'caller-value',
+			'data-owner': 'route',
+		});
+		router.routeTree.options.scripts = () => [attrs];
+		await router.load();
+		function ScriptOwner() {
+			return createElement(routerContext, { value: router, children: createElement(Scripts) });
+		}
+		const result = mount(ScriptOwner);
+		try {
+			const script = result.find('#runtime-script-attributes');
+			expect(script.getAttribute('data-owner')).toBe('route');
+			expect(script.getAttribute('nonce')).toBe('octane-csp');
+			expect(script.hasAttribute('__executeOnMount')).toBe(false);
+			expect(attrs.__executeOnMount).toBe('caller-value');
+		} finally {
+			result.unmount();
+		}
+	});
+
 	it('a LAYOUT with no `from` resolves the NEAREST match, not the leaf', async () => {
 		const router = makeHooksRouter('/items/i7?tab=specs');
 		await router.load();
@@ -113,6 +139,42 @@ describe('@octanejs/tanstack-router — hooks', () => {
 });
 
 describe('@octanejs/tanstack-router — document asset ownership', () => {
+	it('keeps the stylesheet element mounted when route preload counts change', async () => {
+		const router = makeHeadAssetRouter();
+		const manifest: ServerManifest = {
+			routes: {
+				__root__: { css: ['/assets/app.css'] },
+				'/a': { preloads: ['/assets/a.js'] },
+				'/b': {
+					preloads: ['/assets/b.js', '/assets/shared.js', '/assets/extra.js'],
+				},
+			},
+		};
+		attachRouterServerSsrUtils({ router, manifest });
+		router.isServer = false;
+		await router.load();
+		const result = mount(RouterProvider as any, { router });
+		await flush();
+
+		const selector = 'link[rel="stylesheet"][href="/assets/app.css"]';
+		const stylesheet = document.head.querySelector(selector);
+		expect(stylesheet).not.toBeNull();
+		expect(document.head.querySelectorAll('link[rel="modulepreload"]')).toHaveLength(1);
+
+		try {
+			await router.navigate({ to: '/b' });
+			await flush();
+
+			expect(document.head.querySelectorAll('link[rel="modulepreload"]')).toHaveLength(3);
+			expect(document.head.querySelector(selector)).toBe(stylesheet);
+			expect(stylesheet?.isConnected).toBe(true);
+			expect(document.head.querySelectorAll(selector)).toHaveLength(1);
+		} finally {
+			result.unmount();
+			router.serverSsr?.cleanup();
+		}
+	});
+
 	it("keeps each head manager's metadata alive until that manager unmounts", async () => {
 		const router = makeSsrRouter();
 		router.isServer = false;
@@ -145,7 +207,7 @@ describe('@octanejs/tanstack-router — document asset ownership', () => {
 		document.head.appendChild(existing);
 
 		function PublicAssetOwner(props: { router: AnyRouter }) {
-			return createElement(routerContext.Provider, {
+			return createElement(routerContext, {
 				value: props.router,
 				children: createElement(Asset, {
 					tag: 'meta',
@@ -165,6 +227,77 @@ describe('@octanejs/tanstack-router — document asset ownership', () => {
 		expect(document.head.querySelector('meta[name="legacy-router-asset"]')).toBeNull();
 	});
 
+	it('updates a public Asset when attrs change with a stable asset key', async () => {
+		const router = makeSsrRouter();
+		router.isServer = false;
+		await router.load();
+
+		function PublicAssetOwner(props: { router: AnyRouter; content: string }) {
+			return createElement(routerContext, {
+				value: props.router,
+				children: createElement(Asset, {
+					tag: 'meta',
+					attrs: { name: 'reactive-public-asset', content: props.content },
+					assetKey: 'reactive:public-asset',
+					target: 'head',
+				}),
+			});
+		}
+
+		const selector = 'meta[name="reactive-public-asset"]';
+		const result = mount(PublicAssetOwner, { router, content: 'one' });
+		try {
+			expect(document.head.querySelector(selector)?.getAttribute('content')).toBe('one');
+
+			result.update(PublicAssetOwner, { router, content: 'two' });
+
+			expect(document.head.querySelector(selector)?.getAttribute('content')).toBe('two');
+			expect(document.head.querySelectorAll(selector)).toHaveLength(1);
+		} finally {
+			result.unmount();
+		}
+	});
+
+	it('does not let one public Asset claim another mounted Asset element', async () => {
+		const router = makeSsrRouter();
+		router.isServer = false;
+		await router.load();
+
+		function PublicAssetOwner(props: { router: AnyRouter; content: string }) {
+			return createElement(routerContext, {
+				value: props.router,
+				children: createElement(Asset, {
+					tag: 'meta',
+					attrs: { name: 'colliding-public-asset', content: props.content },
+					assetKey: 'collision:public-asset',
+					target: 'head',
+				}),
+			});
+		}
+
+		const selector = 'meta[name="colliding-public-asset"]';
+		const first = mount(PublicAssetOwner, { router, content: 'one' });
+		const second = mount(PublicAssetOwner, { router, content: 'two' });
+		let firstMounted = true;
+		try {
+			expect(document.head.querySelectorAll(selector)).toHaveLength(2);
+			const secondElement = document.head.querySelector(`${selector}[content="two"]`);
+			expect(secondElement).not.toBeNull();
+
+			first.unmount();
+			firstMounted = false;
+
+			expect(secondElement?.isConnected).toBe(true);
+			expect(document.head.querySelectorAll(selector)).toHaveLength(1);
+			expect(document.head.querySelector(selector)).toBe(secondElement);
+		} finally {
+			if (firstMounted) {
+				first.unmount();
+			}
+			second.unmount();
+		}
+	});
+
 	it('adopts an existing nonce-protected body script without replacing or duplicating it', async () => {
 		const router = makeSsrRouter();
 		router.isServer = false;
@@ -177,7 +310,7 @@ describe('@octanejs/tanstack-router — document asset ownership', () => {
 		document.body.appendChild(existing);
 
 		function PublicBodyAssetOwner(props: { router: AnyRouter }) {
-			return createElement(routerContext.Provider, {
+			return createElement(routerContext, {
 				value: props.router,
 				children: createElement(Asset, {
 					tag: 'script',
@@ -201,7 +334,158 @@ describe('@octanejs/tanstack-router — document asset ownership', () => {
 	});
 });
 
+interface TestAtom<T> {
+	get(): T;
+	publish(value: T): void;
+	hasSubscribers(): boolean;
+	subscribe(listener: () => void): { unsubscribe(): void };
+}
+
+function createTestAtom<T>(initial: T): TestAtom<T> {
+	let current = initial;
+	const listeners = new Set<() => void>();
+	return {
+		get: function get() {
+			return current;
+		},
+		publish: function publish(value: T) {
+			current = value;
+			for (const listener of listeners) {
+				listener();
+			}
+		},
+		hasSubscribers: () => listeners.size > 0,
+		subscribe: function subscribe(listener: () => void) {
+			listeners.add(listener);
+			return {
+				unsubscribe: function unsubscribe() {
+					listeners.delete(listener);
+				},
+			};
+		},
+	};
+}
+
+interface SelectedChildProps {
+	parentId: string;
+	atom: TestAtom<Array<string>>;
+}
+
+function SelectedChild(props: SelectedChildProps) {
+	const selected = useStore(props.atom, function selectChild(ids: Array<string>) {
+		const index = ids.indexOf(props.parentId);
+		return index >= 0 ? ids[index + 1] : undefined;
+	});
+	return createElement('output', { 'data-testid': 'selected-child' }, selected ?? 'none');
+}
+
+interface SelectedAtomValueProps {
+	atom: TestAtom<string>;
+}
+
+function SelectedAtomValue(props: SelectedAtomValueProps) {
+	const selected = useStore(props.atom, function selectValue(value: string) {
+		return value;
+	});
+	return createElement('output', { 'data-testid': 'selected-atom' }, selected);
+}
+
+interface AllocatedSelection {
+	label: string;
+}
+
+interface AllocatingSelectorProps {
+	atom: TestAtom<{ label: string; version: number }>;
+	nonce: number;
+}
+
 describe('@octanejs/tanstack-router — store selection', () => {
+	it('reselects when a captured parent id changes without another store publish', () => {
+		const atom = createTestAtom(['old', 'old-child']);
+
+		const result = mount(SelectedChild, { parentId: 'old', atom });
+		try {
+			flushEffects();
+			expect(result.find('[data-testid="selected-child"]').textContent).toBe('old-child');
+
+			flushSync(function publishWithoutParentChange() {
+				atom.publish(['new', 'new-child']);
+			});
+			expect(result.find('[data-testid="selected-child"]').textContent).toBe('none');
+
+			result.update(SelectedChild, { parentId: 'new', atom });
+			expect(result.find('[data-testid="selected-child"]').textContent).toBe('new-child');
+		} finally {
+			result.unmount();
+		}
+	});
+
+	it('reads the replacement atom when its identity changes without a publish', () => {
+		const first = createTestAtom('first');
+		const second = createTestAtom('second');
+
+		const result = mount(SelectedAtomValue, { atom: first });
+		try {
+			flushEffects();
+			expect(result.find('[data-testid="selected-atom"]').textContent).toBe('first');
+			expect(first.hasSubscribers()).toBe(true);
+			expect(second.hasSubscribers()).toBe(false);
+
+			result.update(SelectedAtomValue, { atom: first });
+			flushEffects();
+			expect(result.find('[data-testid="selected-atom"]').textContent).toBe('first');
+			expect(first.hasSubscribers()).toBe(true);
+
+			result.update(SelectedAtomValue, { atom: second });
+			flushEffects();
+			expect(result.find('[data-testid="selected-atom"]').textContent).toBe('second');
+			expect(first.hasSubscribers()).toBe(false);
+			expect(second.hasSubscribers()).toBe(true);
+
+			flushSync(() => first.publish('stale'));
+			expect(result.find('[data-testid="selected-atom"]').textContent).toBe('second');
+			flushSync(() => second.publish('current'));
+			expect(result.find('[data-testid="selected-atom"]').textContent).toBe('current');
+		} finally {
+			result.unmount();
+		}
+		flushEffects();
+		expect(first.hasSubscribers()).toBe(false);
+		expect(second.hasSubscribers()).toBe(false);
+	});
+
+	it('keeps an allocating selector stable across parent rerenders when equality holds', () => {
+		const atom = createTestAtom({ label: 'kept', version: 0 });
+		const selections: Array<AllocatedSelection> = [];
+
+		function AllocatingSelectorProbe(props: AllocatingSelectorProps) {
+			const selected = useStore(
+				props.atom,
+				function selectLabel(value: { label: string; version: number }): AllocatedSelection {
+					return { label: value.label + String(props.nonce) };
+				},
+				function compareLabel(previous: AllocatedSelection, next: AllocatedSelection) {
+					return previous.label === next.label;
+				},
+			);
+			selections.push(selected);
+			return createElement('output', { 'data-testid': 'allocated-selection' }, selected.label);
+		}
+
+		const result = mount(AllocatingSelectorProbe, { atom, nonce: 0 });
+		try {
+			flushEffects();
+			expect(result.find('[data-testid="allocated-selection"]').textContent).toBe('kept0');
+			const first = selections[selections.length - 1];
+
+			result.update(AllocatingSelectorProbe, { atom, nonce: 0 });
+			expect(result.find('[data-testid="allocated-selection"]').textContent).toBe('kept0');
+			expect(selections[selections.length - 1]).toBe(first);
+		} finally {
+			result.unmount();
+		}
+	});
+
 	it('retains custom equality on reactive client stores and publishes changed selections', () => {
 		let current = { label: 'first', version: 0 };
 		const listeners = new Set<() => void>();

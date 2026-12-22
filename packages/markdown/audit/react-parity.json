@@ -44,9 +44,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -124,7 +124,7 @@
         {
           "path": "packages/markdown/audit/adapted-case-crosswalk.json",
           "role": "support",
-          "sha256": "e91a88f4e1fac0fb054c1d29bfc1fd7b7bba5660270f3bc81f5612980ede8829"
+          "sha256": "df5f666091a689ed08237b7720991160094b4ad1a3c16ae3068d86956c3e9d14"
         },
         {
           "path": "scripts/react-parity/react-markdown-runtime-inventory.mjs",
@@ -134,7 +134,7 @@
         {
           "path": "scripts/react-parity/react-markdown-crosswalk.mjs",
           "role": "support",
-          "sha256": "e46c91d548e54b713de6d7664d314b7e6fba1d86fa1fd4b76e788997928e5705"
+          "sha256": "4d95f843f42834591819f08b4331c5a05b1f9bfc19b479850501423dc7a1c337"
         }
       ]
     },
@@ -150,7 +150,7 @@
         {
           "path": "packages/markdown/tests/parity/differential.test.ts",
           "role": "test",
-          "sha256": "08944b4886f59ea44d5f07a133e32d99a0254ba35e7e9393793539755eab39b9",
+          "sha256": "cb609474256c011543d7b8e2ac238fbc90bce139b03d5ea13f7f42a647e3d2ef",
           "cases": [
             {
               "id": "react-markdown:differential:sync",
@@ -258,7 +258,7 @@
         {
           "path": "scripts/react-parity/react-markdown-types-lib.mjs",
           "role": "support",
-          "sha256": "f58d645a1af84f541f244396969d03d83fbe8363ae7519c01eeff7f5a1e85c64"
+          "sha256": "4635ce1d3b294834006a8bbdcf93a8ceb3b8c93c05c83d49caf23988a05049d8"
         }
       ]
     }

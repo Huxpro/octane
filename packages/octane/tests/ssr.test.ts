@@ -1,8 +1,10 @@
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'octane/compiler';
 import * as RT from 'octane/server';
+import * as RTInternal from 'octane/internal/server';
+import { prerender } from 'octane/static';
 import {
 	createElement as createClientElement,
 	flushSync,
@@ -25,20 +27,11 @@ function evalServer(
 	file: string,
 	options: Record<string, unknown> = {},
 ): Record<string, any> {
-	let { code } = compile(source, file, { ...options, mode: 'server' });
-	// Bind the server-runtime import to the live module, and capture exports.
-	code = code.replace(
-		/import\s+\*\s+as\s+(\w+)\s+from\s+['"]octane\/server['"];?/g,
-		'const $1 = __rt;',
-	);
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/(?:server|internal\/server)['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	code = code.replace(/export default (\w+);?/g, '__exports.default = $1;');
-	const fn = new Function('__rt', '__exports', code + '\nreturn __exports;');
-	return fn(RT, {});
+	return loadCompiledFixtureSource(source, {
+		id: file,
+		mode: 'server',
+		compileOptions: { ...options, mode: 'server' },
+	});
 }
 
 const fixture = (name: string) => readFileSync(join(FIXTURES, `${name}.tsrx`), 'utf8');
@@ -75,12 +68,15 @@ describe('SSR Phase 1 — ssr fixture (style / spread / innerHTML / components /
 	});
 
 	it('renders boolean attributes, void elements, and dynamic attrs', async () => {
-		expect(await RT.renderToString(ssr.Field, { value: 'v', disabled: true })).toMatchSnapshot(
-			'Field-disabled',
-		);
-		expect(await RT.renderToString(ssr.Field, { value: 'v', disabled: false })).toMatchSnapshot(
-			'Field-enabled',
-		);
+		for (const disabled of [true, false]) {
+			const result = await RT.renderToString(ssr.Field, { value: 'v', disabled });
+			expect({
+				...result,
+				// Opaque compiler hydration IDs are covered by adoption tests, not
+				// this host-attribute serialization snapshot.
+				html: result.html.replace(/ data-octane-input="[^"]*"/g, ''),
+			}).toMatchSnapshot(disabled ? 'Field-disabled' : 'Field-enabled');
+		}
 	});
 
 	it('serializes spread attributes', async () => {
@@ -139,6 +135,64 @@ describe('SSR Phase 1 — ssr fixture (style / spread / innerHTML / components /
 		expect(css.indexOf('color: blue')).toBeGreaterThan(-1);
 		expect(css.indexOf('color: red')).toBeGreaterThan(css.indexOf('color: blue'));
 	});
+
+	// RFC tsrx-org/RFCs#1 emission order: setup statements ahead of a scope's
+	// first block emit first, so a theme declared in the component body lands
+	// before the sheet of the scope applying it.
+	it('emits a theme declared inside the component body before the scope applying it', () => {
+		const mod = evalServer(
+			`
+				export function Card() @{
+					const theme = <style>
+						.tone { color: red; }
+						div { margin: 0; }
+					</style>;
+					<>
+						<style apply={theme}>.card { color: blue; }</style>
+						<div class="card">{'card'}</div>
+					</>
+				}
+			`,
+			'style-body-theme.tsrx',
+		);
+		const { html, css } = RT.renderToString(mod.Card);
+		const themeHash = css.match(/\.tone\.(tsrx-[a-f0-9]+)/)![1];
+		const scopeHash = css.match(/\.card\.(tsrx-[a-f0-9]+)/)![1];
+		expect(themeHash).not.toBe(scopeHash);
+		// Applied, so the theme keeps its element selector.
+		expect(css).toContain(`div.${themeHash} { margin: 0; }`);
+		const tags = [...css.matchAll(/data-octane="(tsrx-[a-f0-9]+)"/g)].map((m) => m[1]);
+		expect(tags).toEqual([themeHash, scopeHash]);
+		// The element carries its scope hash, then the applied theme's class.
+		expect(html).toContain(`class="card ${scopeHash} ${themeHash}"`);
+	});
+
+	it('orders a theme, the component applying it, and a class map declared after the component', () => {
+		const mod = evalServer(
+			`
+				export const theme = <style>.tone { color: red; }</style>;
+				export function Card() @{
+					<>
+						<style apply={theme}>.card { color: blue; }</style>
+						<div class="card">{'card'}</div>
+						<p class={styles.note}>{'note'}</p>
+					</>
+				}
+				const styles = <style>.note { color: green; }</style>;
+			`,
+			'style-theme-map-order.tsrx',
+		);
+		const { html, css } = RT.renderToString(mod.Card);
+		const themeHash = css.match(/\.tone\.(tsrx-[a-f0-9]+)/)![1];
+		const scopeHash = css.match(/\.card\.(tsrx-[a-f0-9]+)/)![1];
+		const mapHash = css.match(/\.note\.(tsrx-[a-f0-9]+)/)![1];
+		expect(new Set([themeHash, scopeHash, mapHash]).size).toBe(3);
+		const tags = [...css.matchAll(/data-octane="(tsrx-[a-f0-9]+)"/g)].map((m) => m[1]);
+		expect(tags).toEqual([themeHash, scopeHash, mapHash]);
+		expect(html).toContain(`class="card ${scopeHash} ${themeHash}"`);
+		// A map lookup is a dynamic class: normalized first, then the chain.
+		expect(html).toContain(`class="${mapHash} note ${scopeHash} ${themeHash}"`);
+	});
 });
 
 describe.each([
@@ -171,9 +225,11 @@ describe.each([
 
 	it('renders spread children as escaped text or ordinary child elements', () => {
 		expect(RT.renderToString(mod.Spread, { attrs: { children: '<safe>' } }).html).toBe(
-			'<div>&lt;safe&gt;</div>',
+			'<!--3--><div>&lt;safe&gt;</div>',
 		);
-		expect(RT.renderToString(mod.Spread, { attrs: { children: 0 } }).html).toBe('<div>0</div>');
+		expect(RT.renderToString(mod.Spread, { attrs: { children: 0 } }).html).toBe(
+			'<!--3--><div>0</div>',
+		);
 		const element = RT.createElement('strong', { id: 'spread-child' }, 'rich');
 		const html = RT.renderToString(mod.Spread, { attrs: { children: element } }).html;
 		const container = document.createElement('div');
@@ -198,17 +254,17 @@ describe.each([
 			RT.renderToString(mod.Spread, {
 				attrs: { children: undefined, dangerouslySetInnerHTML: { __html: '<b>raw</b>' } },
 			}).html,
-		).toBe('<div><b>raw</b></div>');
+		).toBe('<!--3--><div><b>raw</b></div>');
 		expect(
 			RT.renderToString(mod.Spread, {
 				attrs: { children: 'fallback', dangerouslySetInnerHTML: undefined },
 			}).html,
-		).toBe('<div>fallback</div>');
+		).toBe('<!--3--><div>fallback</div>');
 		expect(
 			RT.renderToString(mod.Spread, {
 				attrs: { dangerouslySetInnerHTML: { __html: null } },
 			}).html,
-		).toBe('<div></div>');
+		).toBe('<!--3--><div></div>');
 		expect(() =>
 			RT.renderToString(mod.Spread, {
 				attrs: { children: '', dangerouslySetInnerHTML: { __html: '<b>raw</b>' } },
@@ -226,8 +282,10 @@ describe.each([
 		}) as Record<string, unknown>;
 		Object.defineProperty(attrs, 'children', { value: 'hidden', enumerable: false });
 		Object.defineProperty(attrs, 'title', { value: 'visible', enumerable: true });
-		expect(RT.renderToString(mod.Spread, { attrs }).html).toBe('<div title="visible"></div>');
-		expect(RT.renderToString(mod.Spread, { attrs: null }).html).toBe('<div></div>');
+		expect(RT.renderToString(mod.Spread, { attrs }).html).toBe(
+			'<!--3--><div title="visible"></div>',
+		);
+		expect(RT.renderToString(mod.Spread, { attrs: null }).html).toBe('<!--3--><div></div>');
 	});
 
 	it('snapshots string and symbol getters exactly once in authored prop order', () => {
@@ -267,7 +325,7 @@ describe.each([
 			'direct:after',
 		]);
 		expect(html).toBe(
-			'<section data-before="before" title="spread title" data-after="after">&lt;escaped child&gt;</section>',
+			'<!--3--><section data-before="before" title="spread title" data-after="after">&lt;escaped child&gt;</section>',
 		);
 	});
 
@@ -315,7 +373,7 @@ describe.each([
 			'read:html',
 		]);
 		expect(html).toBe(
-			'<section data-before="before" title="visible title" data-after="after"><strong>raw content</strong></section>',
+			'<!--3--><section data-before="before" title="visible title" data-after="after"><strong>raw content</strong></section>',
 		);
 	});
 });
@@ -354,7 +412,7 @@ describe('SSR Phase 1 — semantics', () => {
 					observed.push([left, right]);
 				},
 			}).html,
-		).toBe('<output>ready</output>');
+		).toBe('<!--3--><output>ready</output>');
 		expect(observed.at(-1)).toEqual([first, second]);
 		for (const callback of [first, second, nextFirst, nextSecond]) {
 			expect(callback).not.toHaveBeenCalled();
@@ -385,7 +443,7 @@ describe('SSR Phase 1 — semantics', () => {
 					return Object.is(value, -0) ? 'negative zero' : 'positive zero';
 				},
 			}).html,
-		).toBe('<output>positive zero</output>');
+		).toBe('<!--3--><output>positive zero</output>');
 		expect(signedZeroValues.map((value) => Object.is(value, -0))).toEqual([true, false]);
 
 		const nanValues: number[] = [];
@@ -398,7 +456,7 @@ describe('SSR Phase 1 — semantics', () => {
 					return `stable ${nanValues.length}`;
 				},
 			}).html,
-		).toBe('<output>stable 1</output>');
+		).toBe('<!--3--><output>stable 1</output>');
 		expect(nanValues).toHaveLength(1);
 	});
 
@@ -425,9 +483,25 @@ describe('SSR Phase 1 — semantics', () => {
 			'😀\ud800&\udfff<\u0000>',
 			'😀\ud800&amp;\udfff&lt;\u0000&gt;',
 		],
+		// Boundary inputs at and around 32 chars plus long strings whose only
+		// escapable char is late — covers both sides of escapeHtml's length-keyed
+		// pre-scan and each of its detection disjuncts.
+		['a 31-char string ending in >', 'a'.repeat(30) + '>', 'a'.repeat(30) + '&gt;'],
+		['a 32-char string ending in >', 'a'.repeat(31) + '>', 'a'.repeat(31) + '&gt;'],
+		['a 32-char string ending in <', 'a'.repeat(31) + '<', 'a'.repeat(31) + '&lt;'],
+		[
+			'a long string whose only escapable char is a late &',
+			'word '.repeat(10) + '& done',
+			'word '.repeat(10) + '&amp; done',
+		],
+		[
+			'a long string needing no escape',
+			'long string without anything sensitive, padded past the threshold',
+			'long string without anything sensitive, padded past the threshold',
+		],
 	])('escapes %s identically in buffered and static markup', (_label, value, expected) => {
 		const expectedMarkup = `<span>${expected}</span>`;
-		expect(RT.renderToString(basic.Counter, { n: value }).html).toBe(expectedMarkup);
+		expect(RT.renderToString(basic.Counter, { n: value }).html).toBe('<!--3-->' + expectedMarkup);
 		expect(RT.renderToStaticMarkup(basic.Counter, { n: value }).html).toBe(expectedMarkup);
 	});
 
@@ -437,14 +511,14 @@ describe('SSR Phase 1 — semantics', () => {
 			[Symbol.toPrimitive](hint: string) {
 				coercions.push(hint);
 				expect(RT.renderToString(basic.Counter, { n: '<nested>&' }).html).toBe(
-					'<span>&lt;nested&gt;&amp;</span>',
+					'<!--3--><span>&lt;nested&gt;&amp;</span>',
 				);
 				return '&<outer>';
 			},
 		};
 
 		expect(RT.renderToString(basic.Counter, { n: value }).html).toBe(
-			'<span>&amp;&lt;outer&gt;</span>',
+			'<!--3--><span>&amp;&lt;outer&gt;</span>',
 		);
 		expect(coercions).toEqual(['string']);
 	});
@@ -466,7 +540,7 @@ describe('SSR Phase 1 — semantics', () => {
 		const stream = await RT.renderToReadableStream(basic.Counter, { n: value });
 		const html = await new Response(stream).text();
 
-		expect(html).toBe('<span>&amp;&lt;script&gt;alert("x")&lt;/script&gt;&amp;amp;</span>');
+		expect(html).toBe('<!--3--><span>&amp;&lt;script&gt;alert("x")&lt;/script&gt;&amp;amp;</span>');
 		expect(html).not.toContain('<script>');
 	});
 
@@ -741,11 +815,56 @@ describe('SSR — nested render entry isolation', () => {
 		expect(outer.html).not.toContain('/nested-render.css');
 		expect(outer.html.match(/href="\/outer-render\.css"/g)).toHaveLength(1);
 	});
+
+	it('hydrates independent roots rendered inside and outside a nested render', () => {
+		let nested = '';
+		const outer = RT.renderToString(() =>
+			RT.createElement(() => {
+				nested = RT.renderToString(() => RT.createElement('input', { defaultValue: 'inner' })).html;
+				return RT.createElement('input', { defaultValue: 'outer' });
+			}),
+		).html;
+		const containers = [document.createElement('div'), document.createElement('div')];
+		containers[0]!.innerHTML = nested;
+		containers[1]!.innerHTML = outer;
+		document.body.append(...containers);
+		const served = containers.map((container) => container.querySelector('input')!);
+		served[0]!.value = 'inner edit';
+		served[1]!.value = 'outer edit';
+		served[0]!.focus();
+		const errors: unknown[] = [];
+		const options = { onRecoverableError: (error: unknown) => errors.push(error) };
+		const roots = [
+			hydrateRoot(
+				containers[0]!,
+				() => createClientElement('input', { defaultValue: 'inner' }),
+				{},
+				options,
+			),
+			hydrateRoot(
+				containers[1]!,
+				() => createClientElement(() => createClientElement('input', { defaultValue: 'outer' })),
+				{},
+				options,
+			),
+		];
+		try {
+			flushSync(() => {});
+			expect(containers[0]!.querySelector('input')).toBe(served[0]);
+			expect(containers[1]!.querySelector('input')).toBe(served[1]);
+			expect(served.map((input) => input.value)).toEqual(['inner edit', 'outer edit']);
+			expect(document.activeElement).toBe(served[0]);
+			expect(errors).toEqual([]);
+		} finally {
+			for (const root of roots) root.unmount();
+			for (const container of containers) container.remove();
+		}
+	});
 });
 
 describe('SSR — ssrSpread attribute-name validation', () => {
 	it('skips injection-unsafe attr names but keeps valid ones', () => {
-		const out = RT.ssrSpread({
+		const out = RTInternal.ssrSpread({
 			'data-x': '1',
 			'aria-label': 'ok',
 			'xlink:href': '#a',
@@ -1005,6 +1124,110 @@ describe('SSR, hoisted head channel', () => {
 		}
 	`;
 	const headPage = evalServer(HEAD_PAGE, 'head-channel.tsrx');
+	const fragmentWithHeadText = evalServer(
+		`
+		export function Page() @{
+			<>
+				<title>Fragment title</title>
+				<main dangerouslySetInnerHTML={{ __html: '<!-- </head> -->' }} />
+			</>
+		}
+		`,
+		'head-fragment-comment.tsrx',
+	);
+	const fragmentWithAuthoredHead = evalServer(
+		`
+		export function Page() @{
+			<>
+				<head data-page="fragment" data-note="keep </head> here">
+					<meta charSet="utf-8" />
+				</head>
+				<body>
+					<title>Fragment document</title>
+					<main>body text</main>
+				</body>
+			</>
+		}
+		`,
+		'head-fragment-document.tsrx',
+	);
+	const fragmentWithHeadChildMarkup = evalServer(
+		`
+		export function Page() @{
+			<>
+				<head>
+					<script data-note="</head>" dangerouslySetInnerHTML={{ __html: 'const marker = "</head>";' }} />
+					<meta charSet="utf-8" />
+				</head>
+				<body><title>Head child markup</title><main>body text</main></body>
+			</>
+		}
+		`,
+		'head-fragment-child-markup.tsrx',
+	);
+	const fragmentWithHeadComment = evalServer(
+		`
+		export function Page() @{
+			<>
+				<head dangerouslySetInnerHTML={{ __html: '<!-- </head> -->' }} />
+				<body><title>Comment in head</title><main>body text</main></body>
+			</>
+		}
+		`,
+		'head-fragment-comment-inside-head.tsrx',
+	);
+	const fragmentWithNestedHead = evalServer(
+		`
+		export function Page() @{
+			<div>
+				<head><meta name="fragment-nested" content="kept" /></head>
+				<title>Nested head</title>
+				<main>body text</main>
+			</div>
+		}
+		`,
+		'head-fragment-nested.tsrx',
+	);
+	const fragmentWithStyledHead = evalServer(
+		`
+		export function Page() @{
+			<>
+				<head data-page="styled" />
+				<body>
+					<title>Styled fragment</title>
+					<main class="styled">
+						body text
+						<style>.styled { color: rebeccapurple; }</style>
+					</main>
+				</body>
+			</>
+		}
+		`,
+		'head-fragment-styled.tsrx',
+	);
+	const documentPages = evalServer(
+		`
+		export function WithHead() @{
+			<html>
+				<head />
+				<body>
+					<title>Document title</title>
+					<main>body text</main>
+				</body>
+			</html>
+		}
+
+		export function WithoutHead() @{
+			<html>
+				<body>
+					<title>Document title</title>
+					<main>body text</main>
+				</body>
+			</html>
+		}
+		`,
+		'head-document.tsrx',
+	);
 
 	it('folds metadata into html and omits the head field by default', async () => {
 		for (const render of [RT.renderToString, RT.renderToStaticMarkup]) {
@@ -1034,6 +1257,172 @@ describe('SSR, hoisted head channel', () => {
 		const folded = RT.renderToString(headPage.Page, { slug: 'a' });
 		const separated = RT.renderToString(headPage.Page, { slug: 'a' }, { headChannel: 'separate' });
 		expect(separated.head! + separated.html).toBe(folded.html);
+	});
+
+	it('prepends metadata to a fragment even when its content mentions a head close', async () => {
+		// Raw HTML can contain these bytes without turning the fragment into a document.
+		for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+			const folded = await render(fragmentWithHeadText.Page);
+			const separate = await render(fragmentWithHeadText.Page, undefined, {
+				headChannel: 'separate',
+			});
+			expect(folded.html.indexOf('<title>Fragment title</title>')).toBeLessThan(
+				folded.html.indexOf('<main'),
+			);
+			expect(folded.html).toContain('<main><!-- </head> --></main>');
+			expect(separate.head).toContain('<title>Fragment title</title>');
+			expect(separate.html).toContain('<main><!-- </head> --></main>');
+			expect(separate.head! + separate.html).toBe(folded.html);
+		}
+	});
+
+	it('folds hoisted metadata inside a leading authored head in a fragment root', async () => {
+		for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+			const { html } = await render(fragmentWithAuthoredHead.Page);
+			const headOpen = html.indexOf('<head data-page="fragment"');
+			const charset = html.indexOf('charSet="utf-8"');
+			const title = html.indexOf('<title>Fragment document</title>');
+			const headClose = html.lastIndexOf('</head>');
+			const bodyOpen = html.indexOf('<body>');
+			expect(headOpen).toBeGreaterThan(-1);
+			expect(charset).toBeGreaterThan(headOpen);
+			expect(title).toBeGreaterThan(charset);
+			expect(title).toBeLessThan(headClose);
+			expect(headClose).toBeLessThan(bodyOpen);
+			const parsed = new DOMParser().parseFromString(
+				`<!doctype html><html>${html}</html>`,
+				'text/html',
+			);
+			expect(parsed.head.querySelector('meta[charset]')?.getAttribute('charset')).toBe('utf-8');
+			expect(parsed.head.getAttribute('data-note')).toBe('keep </head> here');
+			expect(parsed.title).toBe('Fragment document');
+		}
+	});
+
+	it('folds metadata inside a leading fragment head in streamed output', async () => {
+		const stream = await RT.renderToReadableStream(fragmentWithAuthoredHead.Page);
+		const html = await new Response(stream).text();
+		const headOpen = html.indexOf('<head data-page="fragment"');
+		const title = html.indexOf('<title>Fragment document</title>');
+		const headClose = html.lastIndexOf('</head>');
+		expect(title).toBeGreaterThan(headOpen);
+		expect(title).toBeLessThan(headClose);
+		expect(html).not.toContain('<!DOCTYPE html>');
+	});
+
+	it('folds metadata after a head child containing closing-tag text', async () => {
+		for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+			const { html } = await render(fragmentWithHeadChildMarkup.Page);
+			const parsed = new DOMParser().parseFromString(
+				`<!doctype html><html>${html}</html>`,
+				'text/html',
+			);
+			expect(parsed.head.querySelector('script')?.getAttribute('data-note')).toBe('</head>');
+			expect(parsed.head.querySelector('script')?.textContent).toContain('"</head>"');
+			expect(parsed.head.querySelector('meta[charset]')?.getAttribute('charset')).toBe('utf-8');
+			expect(parsed.title).toBe('Head child markup');
+			expect(parsed.body.querySelector('main')?.textContent).toBe('body text');
+		}
+		const stream = await RT.renderToReadableStream(fragmentWithHeadChildMarkup.Page);
+		const html = await new Response(stream).text();
+		const parsed = new DOMParser().parseFromString(
+			`<!doctype html><html>${html}</html>`,
+			'text/html',
+		);
+		expect(parsed.head.querySelector('script')?.getAttribute('data-note')).toBe('</head>');
+		expect(parsed.head.querySelector('meta[charset]')?.getAttribute('charset')).toBe('utf-8');
+		expect(parsed.title).toBe('Head child markup');
+	});
+
+	it('folds metadata after a comment containing closing-tag text in the head', async () => {
+		for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+			const { html } = await render(fragmentWithHeadComment.Page);
+			const parsed = new DOMParser().parseFromString(
+				`<!doctype html><html>${html}</html>`,
+				'text/html',
+			);
+			expect(
+				[...parsed.head.childNodes].some(
+					(node) => node.nodeType === 8 && node.textContent?.includes('</head>'),
+				),
+			).toBe(true);
+			expect(parsed.title).toBe('Comment in head');
+			expect(parsed.body.querySelector('main')?.textContent).toBe('body text');
+		}
+	});
+
+	it('folds metadata after raw style text in a fragment head', () => {
+		const fragment = RT.createElement(
+			RT.Fragment,
+			null,
+			RT.createElement(
+				'head',
+				null,
+				RT.createElement('style', {
+					dangerouslySetInnerHTML: { __html: '/* </head> */ .safe { color: red }' },
+				}),
+			),
+			RT.createElement(
+				'body',
+				null,
+				RT.createElement('title', null, 'Style in head'),
+				RT.createElement('main', null, 'body text'),
+			),
+		);
+		const { html } = RT.renderToString(fragment);
+		const parsed = new DOMParser().parseFromString(
+			`<!doctype html><html>${html}</html>`,
+			'text/html',
+		);
+		expect(parsed.head.querySelector('style')?.textContent).toContain('/* </head> */');
+		expect(parsed.title).toBe('Style in head');
+		expect(parsed.body.querySelector('main')?.textContent).toBe('body text');
+	});
+
+	it('keeps a nested head from capturing fragment metadata', async () => {
+		for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+			const { html } = await render(fragmentWithNestedHead.Page);
+			expect(html.indexOf('<title>Nested head</title>')).toBeLessThan(html.indexOf('<div>'));
+			expect(html.indexOf('name="fragment-nested"')).toBeLessThan(html.indexOf('<div>'));
+		}
+		const stream = await RT.renderToReadableStream(fragmentWithNestedHead.Page);
+		const html = await new Response(stream).text();
+		expect(html.indexOf('<title>Nested head</title>')).toBeLessThan(html.indexOf('<div>'));
+	});
+
+	it('folds streamed scoped styles with metadata inside a leading authored head', async () => {
+		const stream = await RT.renderToReadableStream(fragmentWithStyledHead.Page);
+		const html = await new Response(stream).text();
+		const headOpen = html.indexOf('<head data-page="styled">');
+		const style = html.indexOf('<style data-octane=');
+		const title = html.indexOf('<title>Styled fragment</title>');
+		const headClose = html.indexOf('</head>');
+		expect(style).toBeGreaterThan(headOpen);
+		expect(style).toBeLessThan(headClose);
+		expect(title).toBeGreaterThan(headOpen);
+		expect(title).toBeLessThan(headClose);
+		const parsed = new DOMParser().parseFromString(
+			`<!doctype html><html>${html}</html>`,
+			'text/html',
+		);
+		expect(parsed.head.querySelector('style[data-octane]')?.textContent).toContain('rebeccapurple');
+		expect(parsed.title).toBe('Styled fragment');
+	});
+
+	it('places metadata inside an authored or synthesized document head', async () => {
+		for (const document of [documentPages.WithHead, documentPages.WithoutHead]) {
+			for (const render of [RT.renderToString, RT.renderToStaticMarkup, prerender]) {
+				const { html } = await render(document);
+				const headOpen = html.indexOf('<head>');
+				const title = html.indexOf('<title>Document title</title>');
+				const headClose = html.indexOf('</head>');
+				const bodyOpen = html.indexOf('<body>');
+				expect(headOpen).toBeGreaterThan(html.indexOf('<html>'));
+				expect(title).toBeGreaterThan(headOpen);
+				expect(title).toBeLessThan(headClose);
+				expect(headClose).toBeLessThan(bodyOpen);
+			}
+		}
 	});
 
 	it('reports an empty head when a render hoists nothing', async () => {

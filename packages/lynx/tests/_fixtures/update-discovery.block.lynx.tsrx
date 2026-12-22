@@ -26,9 +26,9 @@ import {
 
 /** Component-body executions since the last reset, by role. */
 export const BODY_RUNS = { app: 0, row: 0, child: 0 };
-const tickApp = (): string => ((BODY_RUNS.app++, ''));
-const tickRow = (): string => ((BODY_RUNS.row++, ''));
-const tickChild = (): string => ((BODY_RUNS.child++, ''));
+const tickApp = (): string => (BODY_RUNS.app++, '');
+const tickRow = (): string => (BODY_RUNS.row++, '');
+const tickChild = (): string => (BODY_RUNS.child++, '');
 
 /** What effects and refs observed, in the order they observed it. */
 export const JOURNAL: string[] = [];
@@ -56,7 +56,7 @@ export interface DiscoveryProps {
 export function DiscoveryPure(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	<view class="pure">
-		<text bindtap={() => setCount(count + 1)}>{'count:' + count as string}</text>
+		<text bindtap={() => setCount(count + 1)}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -66,7 +66,7 @@ export function DiscoveryHooked(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	<view class="hooked">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -76,7 +76,7 @@ export function DiscoveryMemberRead(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const total = props.rows.length;
 	<view class="member">
-		<text bindtap={() => setCount(count + 1)}>{'count:' + count + '/' + total as string}</text>
+		<text bindtap={() => setCount(count + 1)}>{('count:' + count + '/' + total) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -87,7 +87,7 @@ export function DiscoveryRefMemo(props: DiscoveryProps) @{
 	const total = useMemo(() => props.rows.length, [props.rows]);
 	const last = useRef(0);
 	<view class="ref-memo">
-		<text bindtap={() => setCount(count + 1)}>{'count:' + count + '/' + total as string}</text>
+		<text bindtap={() => setCount(count + 1)}>{('count:' + count + '/' + total) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -133,15 +133,11 @@ export function DiscoveryTable(props: DiscoveryProps) @{
 	}, []);
 	const remove = useCallback(() => setRows((prev) => prev.slice(0, 1).concat(prev.slice(2))), []);
 	const append = useCallback(
-		() => setRows(
-			(prev) => prev.concat([
-				{ id: prev.length + 1000000, label: 'new' },
-			]),
-		),
+		() => setRows((prev) => prev.concat([{ id: prev.length + 1000000, label: 'new' }])),
 		[],
 	);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text bindtap={selectNext}>{'select'}</text>
 		<text bindtap={update10}>{'update10'}</text>
 		<text bindtap={swap}>{'swap'}</text>
@@ -162,7 +158,7 @@ export function DiscoveryTablePure(props: DiscoveryProps) @{
 	const [selected, setSelected] = useState<number | undefined>(undefined);
 	const [count, setCount] = useState(0);
 	<view class="table">
-		<text bindtap={() => setCount(count + 1)}>{'count:' + count as string}</text>
+		<text bindtap={() => setCount(count + 1)}>{('count:' + count) as string}</text>
 		<text bindtap={() => setSelected((selected ?? 0) + 1)}>{'select'}</text>
 		<text bindtap={() => setRows(rows.slice(0, 1).concat(rows.slice(2)))}>{'remove'}</text>
 		<text>{tickApp() as string}</text>
@@ -182,7 +178,7 @@ export function DiscoveryTableCall(props: DiscoveryProps) @{
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	const selectNext = useCallback(() => setSelected((s) => (s ?? 0) + 1), []);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text bindtap={selectNext}>{'select'}</text>
 		<text>{tickApp() as string}</text>
 		<view class="rows">
@@ -201,7 +197,7 @@ export function DiscoveryTableInline(props: DiscoveryProps) @{
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	const selectNext = useCallback(() => setSelected((s) => (s ?? 0) + 1), []);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text bindtap={selectNext}>{'select'}</text>
 		<text>{tickApp() as string}</text>
 		<view class="rows">
@@ -217,7 +213,7 @@ export function DiscoveryTableInline(props: DiscoveryProps) @{
 function DiscoveryStatefulRow(props: { readonly row: DiscoveryRowValue; readonly tag?: string }) @{
 	const [taps, setTaps] = useState(0);
 	<view class="row">
-		<text bindtap={() => setTaps(taps + 1)}>{props.row.label + ':' + taps as string}</text>
+		<text bindtap={() => setTaps(taps + 1)}>{(props.row.label + ':' + taps) as string}</text>
 		<text>{tickRow() as string}</text>
 	</view>
 }
@@ -229,7 +225,7 @@ export function DiscoveryStatefulRows(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 		<view class="rows">
 			@for (const row of rows; key row.id) {
@@ -245,7 +241,7 @@ export function DiscoveryMemoStatefulRows(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 		<view class="rows">
 			@for (const row of rows; key row.id) {
@@ -260,7 +256,7 @@ export function DiscoveryStatefulRowsFromProps(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	<view class="table">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 		<view class="rows">
 			@for (const row of props.rows; key row.id) {
@@ -273,7 +269,7 @@ export function DiscoveryStatefulRowsFromProps(props: DiscoveryProps) @{
 function DiscoveryCounter() @{
 	const [n, setN] = useState(0);
 	<view class="counter">
-		<text bindtap={() => setN(n + 1)}>{'n:' + n as string}</text>
+		<text bindtap={() => setN(n + 1)}>{('n:' + n) as string}</text>
 		<text>{tickChild() as string}</text>
 	</view>
 }
@@ -283,7 +279,7 @@ export function DiscoveryChildHole(props: DiscoveryProps) @{
 	const [count, setCount] = useState(0);
 	const bump = useCallback(() => setCount((c) => c + 1), []);
 	<view class="page">
-		<text bindtap={bump}>{'count:' + count as string}</text>
+		<text bindtap={bump}>{('count:' + count) as string}</text>
 		<text>{tickApp() as string}</text>
 		<view class="slot">
 			<DiscoveryCounter />
@@ -302,19 +298,19 @@ const ReplayTheme = createContext('default');
 
 function ReplayThemeReader() @{
 	const theme = useContext(ReplayTheme);
-	<text>{'theme:' + theme as string}</text>
+	<text>{('theme:' + theme) as string}</text>
 }
 
 // #397: a root provider whose value reads state.
 export function ReplayProviderValue() @{
 	const [word, setWord] = useState('a');
-	<ReplayTheme.Provider value={'t' + word}>
+	<ReplayTheme value={'t' + word}>
 		<view class="provider">
-			<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
+			<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
 			<ReplayThemeReader />
 			<text>{tickApp() as string}</text>
 		</view>
-	</ReplayTheme.Provider>
+	</ReplayTheme>
 }
 
 // #398: linked state whose source is other state.
@@ -322,8 +318,8 @@ export function ReplayLinkedSource() @{
 	const [word, setWord] = useState('a');
 	const [linked, setLinked] = useLinkedState(word, (source: string) => 'linked:' + source);
 	<view class="linked">
-		<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
-		<text bindtap={() => setLinked(linked + '!')}>{'L=' + linked as string}</text>
+		<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
+		<text bindtap={() => setLinked(linked + '!')}>{('L=' + linked) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -333,8 +329,8 @@ export function ReplayReducerCapture() @{
 	const [n, setN] = useState('a');
 	const [t, dispatch] = useReducer((acc: string, x: string) => acc + x + n, '');
 	<view class="reducer">
-		<text bindtap={() => setN(n + 'b')}>{'n-' + n as string}</text>
-		<text bindtap={() => dispatch('x')}>{'t-' + t as string}</text>
+		<text bindtap={() => setN(n + 'b')}>{('n-' + n) as string}</text>
+		<text bindtap={() => dispatch('x')}>{('t-' + t) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -344,8 +340,8 @@ export function ReplayReducerPlain() @{
 	const [n, setN] = useState('a');
 	const [t, dispatch] = useReducer((acc: string, x: string) => acc + x, '');
 	<view class="reducer">
-		<text bindtap={() => setN(n + 'b')}>{'n-' + n as string}</text>
-		<text bindtap={() => dispatch('x')}>{'t-' + t + '/' + n as string}</text>
+		<text bindtap={() => setN(n + 'b')}>{('n-' + n) as string}</text>
+		<text bindtap={() => dispatch('x')}>{('t-' + t + '/' + n) as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -356,8 +352,7 @@ export function ReplayDerivedChain() @{
 	const [second, setSecond] = useState(1);
 	const label = first + ':' + second;
 	const shout = label + '!';
-	const tone =
-		second % 2 === 0 ? 'even' : 'odd';
+	const tone = second % 2 === 0 ? 'even' : 'odd';
 	<view class={['derived', tone]}>
 		<text bindtap={() => setFirst(first + 'b')}>{label as string}</text>
 		<text
@@ -365,7 +360,9 @@ export function ReplayDerivedChain() @{
 				setFirst(first + 'c');
 				setSecond(second + 1);
 			}}
-		>{shout as string}</text>
+		>
+			{shout as string}
+		</text>
 		<text bindtap={() => setSecond((s) => s + 1)}>{tone as string}</text>
 		<text>{tickApp() as string}</text>
 	</view>
@@ -379,10 +376,10 @@ export function ReplayBranch() @{
 		<text bindtap={() => setOn(!on)}>{'toggle'}</text>
 		<text bindtap={() => setLabel(label + 'y')}>{'label'}</text>
 		@if (on) {
-			<text class="on">{'on:' + label as string}</text>
+			<text class="on">{('on:' + label) as string}</text>
 		} @else {
 			<view class="off">
-				<text>{'off:' + label as string}</text>
+				<text>{('off:' + label) as string}</text>
 			</view>
 		}
 		<text>{tickApp() as string}</text>
@@ -399,7 +396,7 @@ function ReplayEffectEcho(props: { readonly value: string }) @{
 		note('passive:' + value);
 		return () => note('passive-cleanup:' + value);
 	}, [value]);
-	<text>{'echo:' + value as string}</text>
+	<text>{('echo:' + value) as string}</text>
 }
 
 // A child with effects whose props come from replayable root state.
@@ -407,8 +404,8 @@ export function ReplayChildEffects() @{
 	const [word, setWord] = useState('a');
 	const [other, setOther] = useState(0);
 	<view class="child-effects">
-		<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
-		<text bindtap={() => setOther(other + 1)}>{'other:' + other as string}</text>
+		<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
+		<text bindtap={() => setOther(other + 1)}>{('other:' + other) as string}</text>
 		<ReplayEffectEcho value={word} />
 		<text>{tickApp() as string}</text>
 	</view>
@@ -418,10 +415,10 @@ export function ReplayChildEffects() @{
 export function ReplayRefCallback() @{
 	const [word, setWord] = useState('a');
 	<view class="ref">
-		<text bindtap={() => setWord(word + 'b')}>{'word:' + word as string}</text>
-		<text
-			ref={(node: unknown) => note((node === null ? 'ref-detach:' : 'ref-attach:') + word)}
-		>{'target'}</text>
+		<text bindtap={() => setWord(word + 'b')}>{('word:' + word) as string}</text>
+		<text ref={(node: unknown) => note((node === null ? 'ref-detach:' : 'ref-attach:') + word)}>
+			{'target'}
+		</text>
 		<text>{tickApp() as string}</text>
 	</view>
 }
@@ -435,7 +432,7 @@ export function ReplayRowsReadState(props: DiscoveryProps) @{
 		<text bindtap={() => setRows(rows.slice(1).concat(rows.slice(0, 1)))}>{'rotate'}</text>
 		<view class="rows">
 			@for (const row of rows; key row.id) {
-				<text>{row.label + suffix as string}</text>
+				<text>{(row.label + suffix) as string}</text>
 			}
 		</view>
 		<text>{tickApp() as string}</text>

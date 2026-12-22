@@ -11,10 +11,7 @@
     "integrity": "sha256:bc0080ec78244f8d7adeddcad45b270d726e599e6ead2e8183b42bbf97f1701a",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/usehooks-ts/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -68,7 +65,7 @@
         {
           "path": "packages/usehooks-ts/tests/_fixtures/hooks.tsrx",
           "role": "support",
-          "sha256": "36d54b6596ff98d94dbd13c2a8103bbba967fbfad2866eb9cec22078bdc7aad2"
+          "sha256": "45701b8fc9d85f57b0a7aeb7cc813e3d0cd81764bef832ee999d38044eb5ade0"
         },
         {
           "path": "packages/usehooks-ts/tests/differential/_setup.ts",
@@ -78,7 +75,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

@@ -32,7 +32,7 @@ import {
 	observeWindowRect,
 	windowScroll,
 } from '@tanstack/virtual-core';
-import type { PartialKeys, VirtualizerOptions } from '@tanstack/virtual-core';
+import type { PartialKeys, VirtualItem, VirtualizerOptions } from '@tanstack/virtual-core';
 import { splitSlot, subSlot } from './internal';
 
 export * from '@tanstack/virtual-core';
@@ -59,6 +59,8 @@ export type ReactVirtualizerOptions<
 	 * positions and the container size directly to the DOM, and only
 	 * re-renders when the visible index range or `isScrolling` changes. See
 	 * upstream @tanstack/react-virtual docs for the layout requirements.
+	 * Set this flag and directDomUpdatesMode at mount; toggling either later
+	 * can leave stale inline styles on the items and container.
 	 */
 	directDomUpdates?: boolean;
 	/** How `directDomUpdates` positions items: `'transform'` (default) or `'position'`. */
@@ -83,11 +85,7 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 		directDomUpdates = false,
 		directDomUpdatesMode = 'transform',
 		...options
-	}: VirtualizerOptions<TScrollElement, TItemElement> & {
-		useFlushSync?: boolean;
-		directDomUpdates?: boolean;
-		directDomUpdatesMode?: 'position' | 'transform';
-	},
+	}: ReactVirtualizerOptions<TScrollElement, TItemElement>,
 	slot: symbol | undefined,
 ): ReactVirtualizer<TScrollElement, TItemElement> {
 	const rerender = useReducer<number, void, number>((x) => x + 1, 0, subSlot(slot, 'uvb:r'))[1];
@@ -106,7 +104,11 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 	directRef.current.enabled = directDomUpdates;
 	directRef.current.mode = directDomUpdatesMode;
 
-	const applyDirectStyles = (instance: Virtualizer<TScrollElement, TItemElement>) => {
+	// Set while the virtualizer measures an item through `measureElement`, which is
+	// passed as a ref and therefore runs while the renderer is committing.
+	const measuringFromRef = useRef(false, subSlot(slot, 'uvb:mr'));
+
+	const applyContainerSize = (instance: Virtualizer<TScrollElement, TItemElement>) => {
 		const state = directRef.current;
 		if (!state.enabled || !state.container) return;
 		const totalSize = instance.getTotalSize();
@@ -115,24 +117,36 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 			const sizeAxis = instance.options.horizontal ? 'width' : 'height';
 			state.container.style[sizeAxis] = `${totalSize}px`;
 		}
+	};
+
+	// Writes one item's main-axis position to its element. Idempotent — guarded
+	// by lastPositions.
+	const applyItemPosition = (
+		instance: Virtualizer<TScrollElement, TItemElement>,
+		item: VirtualItem,
+		el: HTMLElement,
+	) => {
+		const state = directRef.current;
 		const horizontal = !!instance.options.horizontal;
-		const useTransform = state.mode === 'transform';
-		const posAxis = horizontal ? 'left' : 'top';
-		const scrollMargin = instance.options.scrollMargin;
-		const items = instance.getVirtualItems();
-		for (const item of items) {
-			const next = item.start - scrollMargin;
+		const next = item.start - instance.options.scrollMargin;
+		if (state.lastPositions.get(el) === next) return;
+		state.lastPositions.set(el, next);
+		if (state.mode === 'transform') {
+			el.style.transform = horizontal
+				? `translate3d(${next}px, 0, 0)`
+				: `translate3d(0, ${next}px, 0)`;
+		} else {
+			el.style[horizontal ? 'left' : 'top'] = `${next}px`;
+		}
+	};
+
+	const applyDirectStyles = (instance: Virtualizer<TScrollElement, TItemElement>) => {
+		const state = directRef.current;
+		if (!state.enabled || !state.container) return;
+		applyContainerSize(instance);
+		for (const item of instance.getVirtualItems()) {
 			const el = instance.elementsCache.get(item.key) as HTMLElement | undefined;
-			if (!el) continue;
-			if (state.lastPositions.get(el) === next) continue;
-			state.lastPositions.set(el, next);
-			if (useTransform) {
-				el.style.transform = horizontal
-					? `translate3d(${next}px, 0, 0)`
-					: `translate3d(0, ${next}px, 0)`;
-			} else {
-				el.style[posAxis] = `${next}px`;
-			}
+			if (el) applyItemPosition(instance, item, el);
 		}
 	};
 
@@ -161,7 +175,9 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 				}
 			}
 			if (shouldRerender) {
-				if (useFlushSync && sync) {
+				// A sync notify raised from `measureElement` (a ref callback) arrives
+				// mid-commit, which already runs at sync priority, so it skips flushSync.
+				if (useFlushSync && sync && !measuringFromRef.current) {
 					// OCTANE DIVERGENCE[nested-flushsync-degradation][conformance:nested-flush-sync-scroll]:
 					// nested flushSync degrades to the ambient flush under Octane.
 					flushSync(rerender);
@@ -176,16 +192,31 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 	const [instance] = useState(
 		() => {
 			const v = new Virtualizer<TScrollElement, TItemElement>(resolvedOptions);
+			const measureElement = v.measureElement;
+			v.measureElement = (node: TItemElement | null) => {
+				measuringFromRef.current = true;
+				try {
+					measureElement(node);
+				} finally {
+					measuringFromRef.current = false;
+				}
+				// A row can mount in a commit that does not re-render this component,
+				// which the applyDirectStyles effect never sees. Position it as it
+				// registers; rows the effect covers are skipped by lastPositions.
+				const state = directRef.current;
+				if (node !== null && state.enabled && state.container) {
+					const item = v.measurementsCache[v.indexFromElement(node)];
+					if (item) applyItemPosition(v, item, node as unknown as HTMLElement);
+				}
+			};
 			return Object.assign(v, {
 				containerRef: (node: HTMLElement | null) => {
 					const state = directRef.current;
 					state.container = node;
 					state.lastSize = null;
-					if (node && state.enabled) {
-						const total = v.getTotalSize();
-						state.lastSize = total;
-						const axis = v.options.horizontal ? 'width' : 'height';
-						node.style[axis] = `${total}px`;
+					// Sizes the container and positions rows whose refs attached first.
+					if (node !== null) {
+						applyDirectStyles(v);
 					}
 				},
 			});
@@ -196,7 +227,16 @@ function useVirtualizerBase<TScrollElement extends Element | Window, TItemElemen
 	instance.setOptions(resolvedOptions);
 
 	useIsomorphicLayoutEffect(() => instance._didMount(), [], subSlot(slot, 'uvb:m'));
-	useIsomorphicLayoutEffect(() => instance._willUpdate(), undefined, subSlot(slot, 'uvb:w'));
+	useIsomorphicLayoutEffect(
+		() => {
+			// Grow the scroll extent before core synchronizes an end-anchored prepend;
+			// the browser otherwise clamps the new offset to the old container size.
+			applyContainerSize(instance);
+			return instance._willUpdate();
+		},
+		undefined,
+		subSlot(slot, 'uvb:w'),
+	);
 	useIsomorphicLayoutEffect(
 		() => {
 			applyDirectStyles(instance);
@@ -227,6 +267,13 @@ export function useVirtualizer<TScrollElement extends Element, TItemElement exte
 		ReactVirtualizerOptions<TScrollElement, TItemElement>,
 		'observeElementRect' | 'observeElementOffset' | 'scrollToFn'
 	>,
+): ReactVirtualizer<TScrollElement, TItemElement>;
+
+export function useVirtualizer<TScrollElement extends Element, TItemElement extends Element>(
+	options: PartialKeys<
+		ReactVirtualizerOptions<TScrollElement, TItemElement>,
+		'observeElementRect' | 'observeElementOffset' | 'scrollToFn'
+	>,
 	...rest: unknown[]
 ): ReactVirtualizer<TScrollElement, TItemElement> {
 	const [, slot] = splitSlot(rest);
@@ -240,6 +287,13 @@ export function useVirtualizer<TScrollElement extends Element, TItemElement exte
 		slot,
 	);
 }
+
+export function useWindowVirtualizer<TItemElement extends Element>(
+	options: PartialKeys<
+		ReactVirtualizerOptions<Window, TItemElement>,
+		'getScrollElement' | 'observeElementRect' | 'observeElementOffset' | 'scrollToFn'
+	>,
+): ReactVirtualizer<Window, TItemElement>;
 
 export function useWindowVirtualizer<TItemElement extends Element>(
 	options: PartialKeys<

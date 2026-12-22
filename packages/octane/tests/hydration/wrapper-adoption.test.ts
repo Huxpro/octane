@@ -1,10 +1,12 @@
+import { loadCompiledFixtureSource } from '../_server-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'octane/compiler';
 import { hydrateRoot, flushSync } from '../../src/index.js';
 import * as ServerRT from 'octane/server';
 import {
+	DeepWrapperChain,
+	DraftList,
 	KeyedReturnWrapper,
 	KeyedWrapperList,
 	ReturnedSuspenseChildSlot,
@@ -19,15 +21,13 @@ const FIXTURE = join(
 );
 
 function serverModule(): Record<string, any> {
-	let { code } = compile(readFileSync(FIXTURE, 'utf8'), 'wrapper-adoption.tsrx', {
+	return loadCompiledFixtureSource(readFileSync(FIXTURE, 'utf8'), {
+		id: 'wrapper-adoption.tsrx',
 		mode: 'server',
+		compileOptions: {
+			mode: 'server',
+		},
 	});
-	code = code.replace(
-		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/server['"];?/g,
-		(_m: string, names: string) => `const {${names.replace(/ as /g, ': ')}} = __rt;`,
-	);
-	code = code.replace(/export const (\w+) =/g, 'const $1 = __exports.$1 =');
-	return new Function('__rt', '__exports', code + '\nreturn __exports;')(ServerRT, {});
 }
 
 const server = serverModule();
@@ -56,6 +56,21 @@ describe('hydrateRoot — nested wrapper and boundary adoption', () => {
 		expect(section.querySelector('.wrapper-button')).toBe(serverButton);
 		expect(serverButton.textContent).toBe('wrapped:1');
 		root.unmount();
+	});
+
+	it('keeps a deeply wrapped server node interactive through hydration and cleanup', () => {
+		container.innerHTML = renderServer('DeepWrapperChain', { depth: 32 });
+		const serverButton = container.querySelector('.deep-wrapper-button') as HTMLButtonElement;
+
+		const root = hydrateRoot(container, DeepWrapperChain, { depth: 32 });
+		expect(container.querySelector('.deep-wrapper-button')).toBe(serverButton);
+
+		flushSync(() => serverButton.click());
+		expect(container.querySelector('.deep-wrapper-button')).toBeNull();
+		expect(container.querySelector('.deep-wrapper-replacement')?.textContent).toBe('replaced');
+		expect(serverButton.isConnected).toBe(false);
+		root.unmount();
+		expect(container.childNodes).toHaveLength(0);
 	});
 
 	it('preserves component state when a hydrated branch swaps away and back', () => {
@@ -117,6 +132,54 @@ describe('hydrateRoot — nested wrapper and boundary adoption', () => {
 		]);
 		expect(bButton.textContent).toBe('b:1');
 		root.unmount();
+	});
+
+	it('adopts edited wrapped fields and releases only removed keyed rows', () => {
+		const rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+		container.innerHTML = renderServer('DraftList', { rows });
+		const a = container.querySelector('[data-draft="a"]')!;
+		const b = container.querySelector('[data-draft="b"]')!;
+		const c = container.querySelector('[data-draft="c"]')!;
+		const input = b.querySelector('input')!;
+		const button = b.querySelector('button')!;
+		input.value = 'typed before hydration';
+		input.focus();
+		input.setSelectionRange(4, 8);
+		const attached: (HTMLInputElement | null)[] = [];
+		const fieldRef = (el: HTMLInputElement | null) => {
+			attached.push(el);
+		};
+
+		const root = hydrateRoot(container, DraftList, { rows, fieldRef });
+		flushSync(() => {});
+		expect([...container.querySelectorAll('li')]).toEqual([a, b, c]);
+		expect(attached.filter(Boolean)).toEqual([
+			a.querySelector('input'),
+			input,
+			c.querySelector('input'),
+		]);
+		expect(input.value).toBe('typed before hydration');
+		expect(document.activeElement).toBe(input);
+		expect([input.selectionStart, input.selectionEnd]).toEqual([4, 8]);
+		flushSync(() => button.click());
+		expect(button.textContent).toBe('b:1');
+
+		flushSync(() => root.render(DraftList, { rows: [rows[1], rows[0]], fieldRef }));
+		expect([...container.querySelectorAll('li')]).toEqual([b, a]);
+		expect(c.isConnected).toBe(false);
+		expect(input.value).toBe('typed before hydration');
+		expect(button.textContent).toBe('b:1');
+		flushSync(() => root.render(DraftList, { rows: [rows[2], rows[1]], fieldRef }));
+		const newC = container.querySelector('[data-draft="c"]')!;
+		expect(newC).not.toBe(c);
+		expect([...container.querySelectorAll('li')]).toEqual([newC, b]);
+		expect(newC.querySelector('input')!.value).toBe('c');
+		expect(a.isConnected).toBe(false);
+		flushSync(() => button.click());
+		expect(button.textContent).toBe('b:2');
+		root.unmount();
+		expect(container.childNodes).toHaveLength(0);
+		expect(attached.at(-1)).toBe(null);
 	});
 
 	it('adopts ready content nested inside Suspense and wrapper components', () => {

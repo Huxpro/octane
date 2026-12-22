@@ -11,16 +11,9 @@
     "integrity": "sha256:74ba770d513712aaab909ffe27209804739a33896c2635f974eddf141661901f",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "absent"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "absent" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/react-error-boundary/src"],
-      "include": ["$a"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/react-error-boundary/src"], "include": ["$a"], "exclude": [] },
     "tests": {
       "roots": ["packages/react-error-boundary/tests/differential"],
       "include": ["$a"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -68,7 +61,7 @@
         {
           "path": "packages/react-error-boundary/tests/_fixtures/app.tsrx",
           "role": "support",
-          "sha256": "cffc63070ed41b3a2bc30288001572caba72591826827521a62abd82bfce5bfa"
+          "sha256": "65d01a5e9ec72b11f9a0123d2ac2310170c9287e6a4d7837091344c5119ef505"
         },
         {
           "path": "packages/react-error-boundary/tests/differential/_setup.ts",
@@ -78,7 +71,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

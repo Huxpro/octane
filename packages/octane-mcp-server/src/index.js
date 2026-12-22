@@ -7,7 +7,15 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { bridgeReport, KNOWN_BINDINGS, KNOWN_BINDING_PACKAGE_DIRS } from './bridge.js';
+import {
+	bridgeReport,
+	KNOWN_BINDINGS,
+	KNOWN_BINDING_PACKAGE_DIRS,
+	UPSTREAM_ADAPTERS,
+} from './bridge.js';
+import { registerAgentTools } from './agent.js';
+import { explainStrong, STRONG_EXPLAIN_TOOL } from './strong.js';
+import { moveToWorkerInFile } from './worker-move.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = resolve(dirname(__filename), '..');
@@ -21,6 +29,8 @@ export const BUNDLED_SKILLS = {
 	'bridge-react-package': 'skills/bridge-react-package.md',
 	'build-octane-software': 'skills/build-octane-software.md',
 	'migrate-react-component': 'skills/migrate-react-component.md',
+	'migrate-to-strong': 'skills/migrate-to-strong.md',
+	'octane-doctor': 'skills/octane-doctor.md',
 	'react-divergences': 'skills/react-divergences.md',
 	'setup-ssr': 'skills/setup-ssr.md',
 };
@@ -28,14 +38,18 @@ export const BUNDLED_SKILLS = {
 export const REPO_SKILLS = {
 	'authoring-tsrx': '.rulesync/skills/authoring-tsrx/SKILL.md',
 	'bug-hunter': '.rulesync/skills/bug-hunter/SKILL.md',
+	'concise-code': '.rulesync/skills/concise-code/SKILL.md',
 	'create-a-pr': '.rulesync/skills/create-a-pr/SKILL.md',
 	'handle-issue': '.rulesync/skills/handle-issue/SKILL.md',
 	'octane-core-extend': '.rulesync/skills/octane-core-extend/SKILL.md',
+	'perf-review': '.rulesync/skills/perf-review/SKILL.md',
 	'performance-audit': '.rulesync/skills/performance-audit/SKILL.md',
-	// Temporary compatibility alias for callers using the pre-rename skill name.
+	// Stable entry point routes maintenance and React implementation ports.
 	'react-library-port': '.rulesync/skills/react-library-port/SKILL.md',
 	'octane-react-library-port': '.rulesync/skills/octane-react-library-port/SKILL.md',
+	'resolve-octane-defect': '.rulesync/skills/resolve-octane-defect/SKILL.md',
 	triage: '.rulesync/skills/triage/SKILL.md',
+	'update-bindings': '.rulesync/skills/update-bindings/SKILL.md',
 };
 
 // Suite names from the unified runner manifest (`SUITES` in
@@ -48,11 +62,18 @@ export const BENCHMARK_SUITES = [
 	'weather-app',
 	'weather-app-lighthouse',
 	'chat-stream',
+	'chat-switching',
 	'streamdown-hosted',
 	'svg-dashboard',
+	'uibench',
 	'dbmon',
 	'recursive-context',
 	'spa-navigation',
+	'scoped-signals',
+	'alien-signals-upstream',
+	'scoped-signals-trace',
+	'scoped-native-reads',
+	'signal-dom-bindings',
 	'signal-favoring',
 	'news',
 	'hydration-interactivity',
@@ -67,10 +88,24 @@ export const BENCHMARK_SUITES = [
 	'application-composition',
 	'scaling-curves',
 	'dev-form-diagnostics',
+	'scheduler-depth',
+	'hydration-range-compaction',
+	'deferred-hydration-boundaries',
+	'hydration-render-phase-queue',
+	'app-frame-hydration',
 	'behavior-root-events',
+	'radix-collection-order',
 	'router-dispatch',
+	'visx-categorical-scale',
+	'style-unitless',
+	'rspack-css-graph',
+	'floating-tree-navigation',
+	'ink-cursor-update',
+	'manifest-cache-invalidation',
+	'vite-client-assets',
 	'store-selector-fanout',
 	'hook-store-composition',
+	'base-ui-components',
 	'activity',
 	'effectful-list',
 	'list-clear',
@@ -78,7 +113,15 @@ export const BENCHMARK_SUITES = [
 	'portal-swarm',
 	'react-hosted-islands',
 	'ssr-throughput',
+	'ssr-scope-keys',
 	'streaming-ssr',
+	'conversation-streaming',
+	'ssr-replay-streaming',
+	'ssr-final-metadata',
+	'ssr-final-replay',
+	'audit-981-coverage',
+	'view-transitions',
+	'view-transition-select',
 	'ssr-http',
 	'streaming-backpressure',
 	'ssr-workerd',
@@ -86,39 +129,85 @@ export const BENCHMARK_SUITES = [
 	'dbmon-deopt',
 	'js-framework-deopt',
 	'async-waterfall',
+	'router-data',
 	'async-composition',
 	'lynx-list',
+	'lynx-handle-retirement',
 	'universal-leaf-update',
+	'universal-for-row-memo',
+	'universal-template-programs',
+	'universal-object-teardown',
+	'universal-template-events',
+	'universal-native-hover',
+	'universal-prop-shapes',
+	'universal-materialization',
+	'universal-preparation',
+	'universal-retention',
+	'universal-owner-drafts',
+	'universal-hook-slot',
+	'universal-draft-lookup',
+	'scoped-descriptor-shapes',
+	'memo-wrapper-shapes',
+	'runtime-object-shapes',
 	'universal-external-store',
 	'lynx-render',
 	'lynx-table',
 	'lynx-table-web',
 	'lynx-bundle-size',
 	'codegen-size',
+	'dom-binding-fixed-props',
 	'hook-memo',
+	'render-values',
+	'body-ownership',
+	'dom-attributes',
+	'transition-hooks',
+	'time-slicing',
 	'template-call-memo',
+	'dom-template-mount',
 	'compiler-throughput',
 	'tsrx-component-graph',
+	'tsrx-void-memo-aliases',
+	'tsrx-hydrate-module-slicing',
+	'tsrx-stable-hookful-propagation',
+	'tsrx-renderer-validation-ranges',
+	'tsrx-local-component-name-catalog',
+	'tsrx-jsx-return-branches',
+	'text-type-roots',
 	'tsrx-nesting-diagnostics',
+	'tsrx-renderer-selection',
+	'tsrx-native-change-analysis',
+	'tsrx-vite-preflight-parsing',
 	'bundle-size',
 	'bundle-reachability',
 	'three-renderer',
 	'three-bundle-size',
+	'root-transactions',
+	'descriptor-renderer',
+	'runtime-style-dedup',
+	'empty-host-children',
+	'layout-churn',
+	'passive-scheduling',
+	'client-hot-paths',
+	'compiler-output',
+	'hooks-runtime',
+	'effect-scheduling',
+	'spread-hosts',
 ];
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 export function instructionsFor(repoMode) {
 	// This text is injected into every session of every connected agent, whether
-	// or not it touches Octane, so it stays one orienting sentence plus one
-	// pointer. The gates themselves live in octane_engineering_plan, and each
-	// tool's own description says when to call it: that is where a model looks
-	// when it is actually deciding.
+	// or not it touches Octane, so it stays short. The gates themselves live in
+	// octane_engineering_plan, and each tool's own description says when to call
+	// it. Hosts that defer tool loading show an agent only tool names until it
+	// loads one, so outside the monorepo the handoff checks are named here too:
+	// an agent that never calls the plan still sees them.
 	const common =
 		"Octane is a compiler-first UI framework with React's programming model, so React habits are the main source of wrong changes here. Before creating or materially changing Octane code, call octane_engineering_plan: it returns the gates that apply and names the skills to load.";
 	return repoMode
 		? `${common} Inside this monorepo checkout it also returns the repository validation commands for the paths you changed.`
-		: common;
+		: `${common} Before reporting such a change done, typecheck with tsrx-tsc (plain tsc cannot read .tsrx) and call octane_doctor with scope 'changed'.`;
 }
 
 export function text(content) {
@@ -158,7 +247,12 @@ export function areaForPath(path) {
 	return 'repo-tooling';
 }
 
-export function validationFor(paths, taskKind) {
+// Route files name params with `$` and `[]`, which a shell would expand.
+function shellQuote(path) {
+	return /^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+export function validationFor(paths, taskKind, exists = () => true) {
 	const areas = new Set(paths.map(areaForPath));
 	const commands = new Set();
 
@@ -236,6 +330,13 @@ export function validationFor(paths, taskKind) {
 	}
 	if (taskKind === 'api' || taskKind === 'core' || taskKind === 'package')
 		commands.add('pnpm typecheck');
+	// Every change typechecks: in full where the area or task needs it, else the
+	// named paths, which covers committed and untracked files too. The script
+	// rejects a path that no longer exists, so deleted ones are left out; with
+	// none left it checks the working tree's changed files.
+	if (!commands.has('pnpm typecheck')) {
+		commands.add(['pnpm typecheck:files', ...paths.filter(exists).map(shellQuote)].join(' '));
+	}
 	commands.add('pnpm format:check');
 
 	return [...commands];
@@ -295,16 +396,24 @@ export function engineeringPlanFor(input, repoMode = false) {
 	if (scope === 'framework-core' && repoMode) {
 		plan.requiredSkills.push('octane-core-extend', 'performance-audit');
 	}
-	// A binding is a port of one pinned upstream release, so its gates are about
-	// coverage of that release rather than the runtime cost gates above.
+	// Inside the monorepo, validationCommands own type-checking and the handoff instead.
+	if (scope !== 'framework-core' && !repoMode) {
+		plan.gates.correctness.push(
+			"Typecheck with tsrx-tsc: the project's typecheck script when it runs tsrx-tsc, otherwise tsrx-tsc --noEmit -p tsconfig.json from @tsrx/typescript-plugin. Plain tsc cannot read .tsrx: it reports .tsrx imports as missing modules (TS2307) and checks none of their types.",
+		);
+		plan.gates.handoff.unshift(
+			"Call octane_doctor with scope 'changed' and fix the findings the change introduced, advisories included, until it introduces no error or warning and scope.difference is not negative; a null difference means there was nothing to compare, so the findings alone decide; the octane-doctor skill explains its report.",
+		);
+	}
+	// Choose evidence after distinguishing imported APIs, adapters, and copied code.
 	if (plan.areas.some((entry) => entry.area === 'ecosystem-binding')) {
 		plan.gates.parity = [
-			'Port module by module from the pinned upstream release vendored under packages/<name>/upstream/, not from the README, the type declarations, or memory.',
-			'Account for every export of the pinned upstream React entry points in the packages/<name>/UPSTREAM.md crosswalk: ported, reused verbatim from a framework-neutral core, divergence, or not applicable, each with its evidence. An unfinished export is an explicit gap row.',
-			'Record what parity cannot reach as a divergence in UPSTREAM.md and status.json, with the reason, what the consumer should do instead, and a behavioral test pinning the Octane behavior.',
-			"Run the pinned release's own suite as the parity oracle: its framework-neutral tests unmodified against the reused core, its React-binding tests ported case by case with the upstream case names and citations. Record every upstream test file as run as-is, ported, or out of scope with the reason, and never weaken an upstream assertion to make it pass.",
+			'Route existing-binding audits and maintenance through update-bindings; use octane-react-library-port for new ports or copied/rewritten React implementation.',
+			'Prefer direct upstream imports for framework-neutral APIs. Keep Octane ownership focused on hooks and adapters, with consumer behavior, public-type, and lifecycle evidence for the owned integration.',
+			"For copied or rewritten code, pin the upstream release, account for its scoped exports in packages/<name>/UPSTREAM.md, and use the pinned release's own suite as the parity oracle. Record each divergence with its reason, consumer guidance, and behavioral evidence; never weaken upstream assertions.",
+			'Preserve strict legacy evidence until an explicit ownership migration proves which imported surfaces no longer need local copies. Retain provenance, license, and parity evidence for every copied slice.',
 		];
-		if (repoMode) plan.requiredSkills.push('octane-react-library-port');
+		if (repoMode) plan.requiredSkills.push('react-library-port');
 	}
 	if (scope === 'framework-core' && !repoMode) {
 		plan.blockingConditions = [
@@ -368,6 +477,19 @@ export function runCommand(command, args, options = {}) {
 
 function commandResult(result) {
 	return text(JSON.stringify(result, null, 2));
+}
+
+// Doctor loads the project's own compiler, so it runs in a child process: no
+// output of the compiler's may reach this server's stdout, the MCP channel.
+export async function runDoctor(projectRoot, input) {
+	const manifest = fileURLToPath(import.meta.resolve('@octanejs/cli/package.json'));
+	const { bin } = JSON.parse(await readFile(manifest, 'utf8'));
+	const args = [resolve(dirname(manifest), bin.octane), 'doctor', '--json', '--scope', input.scope];
+	if (input.base) args.push('--base', input.base);
+	return runCommand(process.execPath, args, {
+		cwd: resolve(projectRoot, input.projectRoot ?? '.'),
+		timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+	});
 }
 
 export async function scaffoldReactPort(repoRoot, input) {
@@ -444,7 +566,7 @@ function registerUserTools(server, repoRoot, repoMode) {
 		{
 			title: 'Octane skill',
 			description:
-				'Fetch an Octane agent skill by name. Call when starting work the skill covers: build-octane-software for engineering gates, bridge-react-package for porting a React library, migrate-react-component for JSX to .tsrx, react-divergences before assuming React behavior, setup-ssr for server rendering.' +
+				'Fetch an Octane agent skill by name. Call when starting work the skill covers: build-octane-software for engineering gates, bridge-react-package for porting a React library, migrate-react-component for JSX to .tsrx, migrate-to-strong for moving modules to Strong mode, octane-doctor before finishing a code change, react-divergences before assuming React behavior, setup-ssr for server rendering.' +
 				(repoMode ? ' Repo skills cover octane maintainer workflows.' : ''),
 			inputSchema: {
 				name: z.enum(Object.keys(skills)),
@@ -513,14 +635,101 @@ function registerUserTools(server, repoRoot, repoMode) {
 	);
 
 	server.registerTool(
+		STRONG_EXPLAIN_TOOL.name,
+		{
+			title: STRONG_EXPLAIN_TOOL.title,
+			description: STRONG_EXPLAIN_TOOL.description,
+			inputSchema: {
+				code: z.string().optional().describe(STRONG_EXPLAIN_TOOL.codeDescription),
+				recipe: z.string().optional().describe(STRONG_EXPLAIN_TOOL.recipeDescription),
+			},
+		},
+		async (input) => {
+			const { ok, text: body } = explainStrong(input);
+			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		'octane_doctor',
+		{
+			title: 'Run octane doctor',
+			description:
+				"Check an Octane project's setup and code with octane doctor and return its JSON report: each finding with its fix, and a 0-100 score. Call after changing code and before reporting the task done, with scope 'changed' for the findings the change introduced. The octane-doctor skill explains the report.",
+			// Strict, so a misnamed project path is an error: dropped, it would leave
+			// doctor checking the server's cwd, possibly another project, instead.
+			inputSchema: z.strictObject({
+				scope: z
+					.enum(['changed', 'full'])
+					.default('changed')
+					.describe("'changed' compares with the merge base; 'full' checks the whole project."),
+				base: z
+					.string()
+					.optional()
+					.describe(
+						"With scope 'changed', the branch or commit to take the merge base with, in place of origin/HEAD.",
+					),
+				projectRoot: z
+					.string()
+					.optional()
+					.describe('Project to check. Defaults to the server cwd.'),
+				timeoutMs: z.number().int().positive().optional(),
+			}),
+		},
+		async (input) => {
+			const { code, stdout, stderr } = await runDoctor(repoRoot, input);
+			// The report is on stdout even when a finding fails the run; a usage
+			// error is on stderr alone.
+			return stdout.trim()
+				? text(stdout)
+				: { ...text(stderr.trim() || `octane doctor exited with code ${code}.`), isError: true };
+		},
+	);
+
+	server.registerTool(
+		'octane_move_to_worker',
+		{
+			title: 'Move slow work to a module worker',
+			description:
+				"Use when Octane's development long-task warning names a slow handler, effect or render in a Strong module. Pass the file, line and column it names: moves that work into the file's `module worker` block and calls the export in its place, writing the file, or explains why a worker would not help and what would instead.",
+			inputSchema: {
+				file: z.string().describe('The module, absolute or relative to the project root.'),
+				line: z.number().int().positive().describe('The line the warning names, from 1.'),
+				column: z
+					.number()
+					.int()
+					.nonnegative()
+					.optional()
+					.describe(
+						"The column the warning names, from 0. Without it, the line's first character selects the work.",
+					),
+				name: z
+					.string()
+					.optional()
+					.describe("The worker export's name, in place of one derived from the code."),
+				strong: z
+					.boolean()
+					.optional()
+					.describe(
+						'Treat the module as Strong without its directive, for a project that compiles every module in Strong mode.',
+					),
+			},
+		},
+		async (input) => {
+			const { ok, text: body } = await moveToWorkerInFile(input, repoRoot);
+			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
 		'octane_bindings',
 		{
 			title: 'List official Octane bindings',
 			description:
-				'Return the map of React packages that already have maintained @octanejs/* Octane ports. Check here before bridging by hand.',
+				'Return the map of React packages that already have maintained Octane ports, from @octanejs/* or the upstream library. Check here before bridging by hand.',
 			inputSchema: {},
 		},
-		async () => text(JSON.stringify(KNOWN_BINDINGS, null, 2)),
+		async () => text(JSON.stringify({ ...KNOWN_BINDINGS, ...UPSTREAM_ADAPTERS }, null, 2)),
 	);
 }
 
@@ -588,7 +797,15 @@ function registerRepoTools(server, repoRoot) {
 		},
 		async ({ paths, taskKind }) => {
 			return text(
-				JSON.stringify({ repoRoot, taskKind, commands: validationFor(paths, taskKind) }, null, 2),
+				JSON.stringify(
+					{
+						repoRoot,
+						taskKind,
+						commands: validationFor(paths, taskKind, (path) => existsSync(resolve(repoRoot, path))),
+					},
+					null,
+					2,
+				),
 			);
 		},
 	);
@@ -653,6 +870,7 @@ export function createServer(options = {}) {
 		{ instructions: instructionsFor(repoMode) },
 	);
 	registerUserTools(server, repoRoot, repoMode);
+	registerAgentTools(server, z);
 	if (repoMode) registerRepoTools(server, repoRoot);
 	return server;
 }

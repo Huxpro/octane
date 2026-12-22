@@ -10,18 +10,20 @@
  *
  * The server emit (runtime.server `ssrBlock` and friends) writes these markers
  * around every dynamic site, and the client `hydrateRoot` cursor scans for them
- * to align with the server output. This module is the shared home both import.
+ * to align with the server output. This module is the public home both import;
+ * the marker payloads and boundary attribute names themselves are declared in
+ * `hydration-protocol.js`, which stays off the `dom-tables.js` graph so the
+ * pre-root capture bundle can share them, and are re-exported here unchanged.
  */
 
-/** Single-character payload of a block-open comment. */
-export const HYDRATION_START = '[';
-/** Single-character payload of a block-close comment. */
-export const HYDRATION_END = ']';
+import {
+	HYDRATION_START,
+	HYDRATION_END,
+	HYDRATION_FOR_EMPTY,
+	HYDRATION_FOR_ITEMS,
+} from './hydration-protocol.js';
 
-/** @for outer-open payload: the server rendered its @empty arm. */
-export const HYDRATION_FOR_EMPTY = '[f0';
-/** @for outer-open payload: the server rendered one or more direct-host items. */
-export const HYDRATION_FOR_ITEMS = '[f1';
+export { HYDRATION_START, HYDRATION_END, HYDRATION_FOR_EMPTY, HYDRATION_FOR_ITEMS };
 
 /** Opens a hydratable block (component output / control-flow branch). */
 export const BLOCK_OPEN = `<!--${HYDRATION_START}-->`;
@@ -43,9 +45,13 @@ export const EMPTY_COMMENT = '<!---->';
  * (`ssrEmitNodes` in `octane/compiler`) writes it; the client's hole-aware
  * `sibling()` walk (runtime.ts) treats it as a protocol node — stepping across
  * it between two text holes, or adopting it as the insert-before stand-in
- * position when a hole's server text was empty.
+ * position when a hole's server text was empty. A de-opt host's adjacent
+ * primitive children carry it too (runtime.server `ssrDescriptorContent`),
+ * and the client's de-opt reconciler drops it while adopting their texts.
  */
 export const HYDRATION_TEXT_SEP = ' ';
+/** The serialized text-hole separator comment. */
+export const TEXT_SEPARATOR = `<!--${HYDRATION_TEXT_SEP}-->`;
 
 /**
  * Marker attribute on the inline `<script type="application/json">` that the
@@ -55,7 +61,11 @@ export const HYDRATION_TEXT_SEP = ' ';
  * render order) so a hydrating boundary returns synchronously instead of
  * re-suspending. Shared so server emit and client read stay byte-identical.
  */
-export const SUSPENSE_SCRIPT_ATTR = 'data-octane-suspense';
+export { SUSPENSE_SCRIPT_ATTR } from './stream-protocol.js';
+// A resolved server arm can hydrate independently if client data suspends.
+export { SUSPENSE_RESOLVED_COMMENT } from './hydration-protocol.js';
+export const SUSPENSE_RESOLVED_SEED_ATTR = 'data-octane-suspense-seeds';
+export const SUSPENSE_RESOLVED_NATIVE_ATTR = 'data-octane-suspense-signals';
 
 /**
  * Legacy undefined-sentinel key retained for consumers of `octane/constants`.
@@ -66,14 +76,16 @@ export const UNDEFINED_SENTINEL_KEY = '__octane_new_undefined__';
 /**
  * Prefix for collision-free scalar escapes inside SSR Suspense seed JSON.
  * `undefined` is encoded as `${prefix}u`; user strings beginning with the
- * prefix are encoded as `${prefix}s${value}` before JSON serialization.
+ * prefix are encoded as `${prefix}s${value}` before JSON serialization. A seed
+ * its thenable encoded as text, because JSON cannot carry it, is `${prefix}c${text}`.
  */
 export const SUSPENSE_SEED_WIRE_PREFIX = '\0octane:ssr-seed:';
 
 /**
- * Top-level envelope key used only when a server hydration-seed stream contains
- * rejected `use(thenable)` entries. Keeping rejection metadata outside the
- * fulfilled value array prevents user data from colliding with the protocol.
+ * Top-level envelope key used only when a server hydration-seed stream records
+ * which compiler-owned request sites it seeded. Keeping that metadata outside
+ * the fulfilled value array prevents user data from colliding with the
+ * protocol. (The key's name predates the envelope's current use.)
  */
 export const REJECTION_SENTINEL_KEY = '__octane_new_rejection__';
 
@@ -108,16 +120,18 @@ export const HYDRATION_RANGE_BOUNDARY: unique symbol = Symbol.for(
 export const HYDRATE_STATIC_ID_COUNT_PREFIX = 'octane-static-hydrate:';
 /** Closing comment for a wrapper-free permanent-static range. */
 export const HYDRATE_STATIC_END = '/octane-static-hydrate';
-/** Stable id of a server-rendered deferred hydration boundary. */
-export const HYDRATE_ID_ATTR = 'data-octane-hydrate-id';
-/** Serialized strategy kind (`visible`, `idle`, `dynamic`, …). */
-export const HYDRATE_WHEN_ATTR = 'data-octane-hydrate-when';
-/** Number of `useId()` slots consumed while rendering the deferred child. */
-export const HYDRATE_ID_COUNT_ATTR = 'data-octane-hydrate-id-count';
 /** Opaque renderer stream token authenticating pending descendants owned by this boundary. */
 export { HYDRATE_STREAM_TOKEN_ATTR } from './stream-protocol.js';
-/** Direct-child JSON script carrying this boundary's `use()` seed slice. */
-export const HYDRATE_SEED_ATTR = 'data-octane-hydrate-seed';
+export {
+	INDEPENDENT_HYDRATE_MANIFEST_ATTR,
+	HYDRATE_INDEPENDENT_ATTR,
+	HYDRATE_INPUT_ATTR,
+	SIGNAL_CONTROL_ATTR,
+	HYDRATE_ID_ATTR,
+	HYDRATE_WHEN_ATTR,
+	HYDRATE_ID_COUNT_ATTR,
+	HYDRATE_SEED_ATTR,
+} from './hydration-protocol.js';
 
 // ── Streaming SSR protocol (renderToPipeableStream / renderToReadableStream) ──
 // A boundary that is still PENDING when the shell flushes emits its fallback
@@ -126,8 +140,8 @@ export const HYDRATE_SEED_ATTR = 'data-octane-hydrate-seed';
 // holding the real content (+ that boundary's use() seed JSON in a
 // `data-oct-seed` script) and an inline `$OCTRC("N")` call that swaps the
 // content into the boundary's range, stashes the seeds on `window.$OCTS`, and
-// replaces the template with a `<!--oct-seed:N-->` comment the client's
-// hydration uses to scope that boundary's seeds.
+// removes the template. The boundary's `[$?N` open then scopes its seeds for
+// hydration (hydration-protocol.ts).
 /** Sentinel <template> attribute marking a pending streamed boundary. */
 export { STREAM_BOUNDARY_ATTR } from './stream-protocol.js';
 /** Hidden segment container attribute carrying a completed boundary's content. */
@@ -135,12 +149,12 @@ export const STREAM_SEGMENT_ATTR = 'data-oct-s';
 /** Per-boundary seed-JSON script attribute (inside the segment). */
 export const STREAM_SEED_ATTR = 'data-oct-seed';
 /** Renderer-owned executable/data scripts emitted by the streaming protocol. */
-export const STREAM_SCRIPT_ATTR = 'data-octane-stream';
+export { STREAM_SCRIPT_ATTR } from './stream-protocol.js';
 /** Hidden carrier for Float sheet resources discovered after the shell; the
  *  inline `$OCTRH` call hoists its tags into document.head. */
 export const STREAM_RESOURCE_ATTR = 'data-oct-fr';
 /** Comment-data prefix left in a swapped boundary for hydration seed scoping. */
-export const STREAM_SEED_COMMENT = 'oct-seed:';
+export { STREAM_SEED_COMMENT } from './hydration-protocol.js';
 
 // ---------------------------------------------------------------------------
 // Attribute value-type tables — React parity where the FUNCTIONAL outcome

@@ -11,10 +11,7 @@
     "integrity": "sha256:429a337f2a3c437d40707e59c5c7acf2b10db2e6b0e142f415b01a79ec7dae44",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/visx/src"],
@@ -42,9 +39,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -107,7 +104,7 @@
         {
           "path": "scripts/react-parity/visx-types-lib.mjs",
           "role": "support",
-          "sha256": "81ce68b746a4d516c8e1c2d3e9072f0ebbd910c297de09996ee28cf14b6f94ed"
+          "sha256": "61bd68479c782cc4a5265f2ab466b6e48844d84dc68686f61a427e55065dfc75"
         },
         {
           "path": "scripts/react-parity/visx-types-lib.test.mjs",
@@ -175,7 +172,7 @@
         {
           "path": "scripts/react-parity/visx-types-lib.mjs",
           "role": "support",
-          "sha256": "81ce68b746a4d516c8e1c2d3e9072f0ebbd910c297de09996ee28cf14b6f94ed"
+          "sha256": "61bd68479c782cc4a5265f2ab466b6e48844d84dc68686f61a427e55065dfc75"
         },
         {
           "path": "scripts/react-parity/visx-types-lib.test.mjs",
@@ -262,7 +259,7 @@
     },
     {
       "path": "packages/visx/tests/conformance/spring-parity.test.ts",
-      "sha256": "35014edb40c6fd289d0680411489e0ce6f925f2c4af4f7910142f5a74ed95e32",
+      "sha256": "3231b120f53b661ba70af07a14f518e9eeaf88881afc8568fccbd981d26d1293",
       "cases": [
         {
           "id": "adapted:visx-react-spring-raf",

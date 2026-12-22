@@ -1,3 +1,5 @@
+'use strong';
+
 // Ported from @tanstack/react-devtools 0.10.7
 // (https://github.com/TanStack/devtools/tree/main/packages/react-devtools/src/devtools.tsx).
 //
@@ -10,7 +12,7 @@
 // - The framework-agnostic `@tanstack/devtools` core (TanStackDevtoolsCore, Solid) is
 //   reused UNCHANGED, exactly as the React binding does.
 // - `ref` is the normal React-19-style ref prop; native events; no synthetic layer.
-import { createPortal, useEffect, useMemo, useRef, useState } from 'octane';
+import { createPortal, useEffect, useLazyRef, useMemo, useRef, useState } from 'octane';
 import { TanStackDevtoolsCore } from '@tanstack/devtools';
 import type {
 	ClientEventBusConfig,
@@ -138,7 +140,7 @@ export const TanStackDevtools = ({
 	plugins,
 	config,
 	eventBusConfig,
-}: TanStackDevtoolsOctaneInit): Renderable => {
+}: TanStackDevtoolsOctaneInit): Renderable => @{
 	const devToolRef = useRef<HTMLDivElement | null>(null);
 
 	const [pluginContainers, setPluginContainers] = useState<Record<string, HTMLElement>>({});
@@ -190,10 +192,9 @@ export const TanStackDevtools = ({
 					},
 				};
 			}) ?? [],
-		[plugins],
 	);
 
-	const [devtools] = useState(() => {
+	const devtoolsRef = useLazyRef(() => {
 		const { customTrigger, ...coreConfig } = config || {};
 		return new TanStackDevtoolsCore({
 			config: {
@@ -211,47 +212,42 @@ export const TanStackDevtools = ({
 	});
 
 	useEffect(() => {
-		devtools.setConfig({
+		devtoolsRef.current.setConfig({
 			plugins: pluginsMap,
 		});
-	}, [devtools, pluginsMap]);
+	});
 
 	useEffect(() => {
+		const devtools = devtoolsRef.current;
 		if (devToolRef.current) {
 			devtools.mount(devToolRef.current);
 		}
 
 		return () => devtools.unmount();
-	}, [devtools]);
+	});
 
 	const hasPlugins =
 		Object.values(pluginContainers).length > 0 && Object.values(PluginComponents).length > 0;
 	const hasTitles =
 		Object.values(titleContainers).length > 0 && Object.values(TitleComponents).length > 0;
 
-	return (
-		<>
-			<div style={{ position: 'absolute' }} ref={devToolRef} />
+	<>
+		<div style={{ position: 'absolute' }} ref={devToolRef} />
 
-			{hasPlugins
-				? Object.entries(pluginContainers).map(function mapPlugin([key, pluginContainer]) {
-						return (
-							<DevtoolsPortal key={key} target={pluginContainer} content={PluginComponents[key]} />
-						);
-					})
-				: null}
+		@if (hasPlugins) {
+			@for (const [key, pluginContainer] of Object.entries(pluginContainers); key key) {
+				<DevtoolsPortal target={pluginContainer} content={PluginComponents[key]} />
+			}
+		}
 
-			{hasTitles
-				? Object.entries(titleContainers).map(function mapTitle([key, titleContainer]) {
-						return (
-							<DevtoolsPortal key={key} target={titleContainer} content={TitleComponents[key]} />
-						);
-					})
-				: null}
+		@if (hasTitles) {
+			@for (const [key, titleContainer] of Object.entries(titleContainers); key key) {
+				<DevtoolsPortal target={titleContainer} content={TitleComponents[key]} />
+			}
+		}
 
-			{triggerContainer && TriggerComponent
-				? <DevtoolsPortal target={triggerContainer} content={TriggerComponent} />
-				: null}
-		</>
-	);
+		@if (triggerContainer && TriggerComponent) {
+			<DevtoolsPortal target={triggerContainer} content={TriggerComponent} />
+		}
+	</>
 };

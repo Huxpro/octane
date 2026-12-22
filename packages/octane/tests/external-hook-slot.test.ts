@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { resolveConfig } from 'vite';
 import {
 	mkdtempSync,
 	mkdirSync,
@@ -11,7 +12,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mount } from './_helpers';
+import { flushSync } from '../src/index.js';
+import { flushEffects, mount } from './_helpers';
 import { slotHooks } from '../src/compiler/slot-hooks.js';
 import { discoverOctaneSourceDependencies, octane } from '../src/compiler/vite.js';
 import {
@@ -19,7 +21,12 @@ import {
 	TsrxReuse,
 	TsrxNested,
 	TsrxCrossModule,
+	UnslottedReuse,
+	UnslottedPair,
+	UnslottedStoreLabels,
+	UnslottedStorePair,
 } from './_fixtures/external-hook-callers.tsrx';
+import { createCounterStore } from './_fixtures/unslotted-hook.ts';
 import { TsxApp, TsxReuse } from './_fixtures/external-hook-tsx.tsx';
 
 // Cross-file "hooks everywhere": a custom hook in a plain .ts module gets its base
@@ -84,6 +91,48 @@ describe('.ts custom hook consumed from .tsx', () => {
 	});
 });
 
+// A module Octane does not compile gives its base hooks no slots, so each one
+// takes the caller's `withSlot` call site as its slot. That is enough for one
+// base hook per call, plus one useSyncExternalStore, whose state sits under keys
+// derived from the slot. A second hook of either kind would share state.
+describe('.ts custom hook that Octane does not compile', () => {
+	it('keeps one base hook per call independent at each call site', () => {
+		const r = mount(UnslottedReuse as any);
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['0', '100']);
+		r.click('.ua');
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['1', '100']);
+		r.click('.ub');
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['1', '101']);
+		r.unmount();
+	});
+
+	it('keeps a base hook and a store subscription in one call apart', () => {
+		const a = createCounterStore();
+		const b = createCounterStore();
+		const r = mount(UnslottedStoreLabels as any, { a, b });
+		flushEffects();
+		expect(r.find('.us').textContent).toBe('a:0 b:0');
+		flushSync(() => a.inc());
+		expect(r.find('.us').textContent).toBe('a:1 b:0');
+		flushSync(() => b.inc());
+		expect(r.find('.us').textContent).toBe('a:1 b:1');
+		r.unmount();
+	});
+
+	it.each([
+		['useRef', UnslottedPair, undefined],
+		[
+			'useSyncExternalStore',
+			UnslottedStorePair,
+			{ a: createCounterStore(), b: createCounterStore() },
+		],
+	])('rejects a second %s that would share the call site slot', (name, body, props) => {
+		expect(() => mount(body as any, props)).toThrow(
+			`${name} was called without a hook slot in a custom hook that already gave its slot to another hook`,
+		);
+	});
+});
+
 describe('slotHooks surgical pass', () => {
 	const SRC = readFileSync(
 		join(process.cwd(), 'packages/octane/tests/_fixtures/external-hook.ts'),
@@ -102,13 +151,16 @@ describe('slotHooks surgical pass', () => {
 		expect(code).toContain('[key: string]: number;');
 		expect(code).toContain('export type Pair<A, B> = { a: A; b: B };');
 		expect(code).toContain('export const widen = <T>(x: T): T => x;');
-		// custom-hook calls are NOT wrapped here (the .tsrx/.tsx caller does that)
-		expect(code).not.toContain('withSlot(');
-		// Apart from inferred dependency arrays, the transform remains surgical:
+		// Apart from inferred dependency arrays and any call boundary around the
+		// module's own nested custom-hook calls, the transform remains surgical:
 		// stripping slots restores every original byte. (Default = no HMR → one
 		// runtime-reserved Symbol range; Symbol.for is dev-serve only.)
 		const stripped = code
-			.replace(/^import \{ hookSlots as _\$hookSlots \} from 'octane';\n/gm, '')
+			.replace(
+				/^import \{ hookSlots as _\$hookSlots(?:, withSlot as _\$withSlot)? \} from 'octane\/internal\/client';\n/gm,
+				'',
+			)
+			.replace(/_\$withSlot\(_h\$\d+, (\w+), /g, '$1(')
 			.replace(/^const _hs\$ = \/\* @__PURE__ \*\/ _\$hookSlots\(\d+\);\n/gm, '')
 			.replace(/^const _h\$\d+ = \/\* @__PURE__ \*\/ Symbol\(_hs\$(?: \+ \d+)?\);\n/gm, '')
 			.replace(/, _h\$\d+(?=[),])/g, '');
@@ -119,9 +171,11 @@ describe('slotHooks surgical pass', () => {
 
 	it('returns null (untouched) for modules with no octane base hook', () => {
 		expect(slotHooks(`const x = 1; export { x };`, 'a.ts')).toBeNull(); // no octane import
+		// A hook-free factory call is not untouched: it gains a call-site
+		// `@__PURE__` (see compiler/pure-factory-annotation.test.ts).
 		expect(
 			slotHooks(
-				`import { createContext } from 'octane';\nexport const c = createContext(0);`,
+				`import { createContext } from 'octane';\nexport const c = /* @__PURE__ */ createContext(0);`,
 				'b.ts',
 			),
 		).toBeNull();
@@ -151,8 +205,12 @@ describe('slotHooks surgical pass', () => {
 		];
 
 		// A memo hit must never skip a nested built-in or custom hook. These
-		// arguments remain unchanged until they can be analyzed as hook-free.
-		for (const source of sources) expect(slotHooks(source, 'nested-hook.ts')).toBeNull();
+		// arguments stay inline until they can be analyzed as hook-free; the local
+		// custom hook gains only its own call boundary.
+		for (const source of sources) {
+			const code = slotHooks(source, 'nested-hook.ts')?.code ?? source;
+			expect(code).toContain('const value = use(load(');
+		}
 	});
 
 	it('surgically removes main-thread-only effect helper chains from plain modules', () => {
@@ -246,24 +304,29 @@ describe('vite plugin gate routing', () => {
 		expect(run(HOOK, zustand)).toBeNull();
 	});
 
-	it('configures installed Octane source packages for Vite transformation', () => {
+	it('configures installed Octane source packages for Vite transformation', async () => {
 		const websiteRoot = join(process.cwd(), 'website');
 		const discovered = discoverOctaneSourceDependencies(websiteRoot);
 		expect(discovered).toContain('octane');
-		expect(discovered).toContain('@octanejs/visx');
+		expect(discovered).not.toContain('@octanejs/visx');
+		expect(discovered).toContain('@octanejs/devtools');
+		expect(discovered).toContain('@octanejs/tanstack-devtools');
 		// The website consumes the repository-owned TanStack source packages, so
 		// Vite must transform and keep both packages inside its SSR graph.
 		expect(discovered).toContain('@octanejs/tanstack-router');
 		expect(discovered).toContain('@octanejs/tanstack-start');
 		expect(discovered).not.toContain('@octanejs/adapter-vercel');
 
-		const config = (octane().config as any)({ root: websiteRoot });
+		const config = await resolveConfig(
+			{ root: websiteRoot, configFile: false, plugins: [octane()] },
+			'serve',
+		);
 		expect(config.optimizeDeps.exclude).toEqual(discovered);
-		expect(config.ssr.noExternal).toEqual(discovered);
+		expect(config.environments['ssr'].resolve.noExternal).toEqual(discovered);
 		expect(config.resolve.dedupe).toContain('octane');
 	});
 
-	it('honors source-package Vite family exclusions without rebasing dependency resolution', () => {
+	it('honors source-package Vite family exclusions without rebasing dependency resolution', async () => {
 		const fixtureRoot = mkdtempSync(join(tmpdir(), 'octane-vite-exclusions-'));
 		try {
 			writeFileSync(
@@ -281,7 +344,10 @@ describe('vite plugin gate routing', () => {
 			mkdirSync(scope, { recursive: true });
 			symlinkSync(join(process.cwd(), 'packages/lexical'), join(scope, 'lexical'), 'dir');
 
-			const config = (octane().config as any)({ root: fixtureRoot });
+			const config = await resolveConfig(
+				{ root: fixtureRoot, configFile: false, plugins: [octane()] },
+				'serve',
+			);
 			expect(config.optimizeDeps.exclude).toEqual(
 				expect.arrayContaining([
 					'@lexical/list',
@@ -297,9 +363,9 @@ describe('vite plugin gate routing', () => {
 			expect(config.resolve.dedupe).toContain('octane');
 			expect(config.resolve.dedupe).not.toContain('lexical');
 			expect(config.resolve.dedupe).not.toContain('@lexical/selection');
-			expect(config.ssr.noExternal).toContain('@octanejs/lexical');
-			expect(config.ssr.noExternal).not.toContain('lexical');
-			expect(config.ssr.noExternal).not.toContain('@lexical/selection');
+			expect(config.environments['ssr'].resolve.noExternal).toContain('@octanejs/lexical');
+			expect(config.environments['ssr'].resolve.noExternal).not.toContain('lexical');
+			expect(config.environments['ssr'].resolve.noExternal).not.toContain('@lexical/selection');
 		} finally {
 			rmSync(fixtureRoot, { recursive: true, force: true });
 		}
@@ -578,19 +644,29 @@ export function App() @{ <main><Canvas><Scene /></Canvas><p>after</p></main> }
 		}
 	});
 
-	it('aliases bare Octane imports to the server runtime for SSR', async () => {
+	it('aliases bare Octane imports for SSR without losing resolution metadata', async () => {
 		const plugin = octane();
 		const resolved = await (plugin.resolveId as any).call(
 			{
 				resolve(source: string) {
-					return { id: '/consumer/node_modules/' + source + '/index.js' };
+					return {
+						id: '/consumer/node_modules/' + source + '/index.js',
+						external: true,
+						moduleSideEffects: false,
+						meta: { consumer: true },
+					};
 				},
 			},
 			'octane',
 			'/consumer/node_modules/@octanejs/hook-form/src/useForm.ts',
 			{ ssr: true },
 		);
-		expect(resolved).toBe('/consumer/node_modules/octane/server/index.js');
+		expect(resolved).toEqual({
+			id: '/consumer/node_modules/octane/server/index.js',
+			external: true,
+			moduleSideEffects: false,
+			meta: { consumer: true },
+		});
 	});
 
 	it('follows resolved and virtual module output when specializing production roots', async () => {
@@ -644,7 +720,6 @@ export function App() @{ <main><Canvas><Scene /></Canvas><p>after</p></main> }
 				entrySource,
 				entry,
 			);
-			expect(changedAfterOctane).toBeNull();
 
 			// Conversely, a virtual loader can replace a void-looking disk file with
 			// a value-returning component. That actual loaded module must stay on the
@@ -668,7 +743,15 @@ export function App() @{ <main><Canvas><Scene /></Canvas><p>after</p></main> }
 				entrySource,
 				entry,
 			);
-			expect(virtualEntry).toBeNull();
+			for (const genericEntry of [changedAfterOctane, virtualEntry]) {
+				expect(genericEntry?.code).toContain(
+					"import { __createRootDefaultOptions as _$createRootDefaultOptions } from 'octane/internal/client';",
+				);
+				expect(genericEntry?.code).toContain(
+					'_$createRootDefaultOptions(document.body).render(Main);',
+				);
+				expect(genericEntry?.code).not.toContain('__createVoidRoot');
+			}
 
 			const watchPlugin = octane({ hmr: false });
 			(watchPlugin.configResolved as any)({
@@ -689,7 +772,8 @@ export function App() @{ <main><Canvas><Scene /></Canvas><p>after</p></main> }
 				entrySource,
 				entry,
 			);
-			expect(watchedEntry).toBeNull();
+			expect(watchedEntry?.code).toContain('__createRootDefaultOptions as');
+			expect(watchedEntry?.code).not.toContain('__createVoidRoot');
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -739,9 +823,10 @@ describe('manifest-declared manual hook slots', () => {
 		// removing the flag from a listed one) means its .ts/.js sources double-slot the
 		// moment ANOTHER project imports them — the exact drift the declaration
 		// exists to prevent. Redux, Recharts, and Hook Form are auto-slotted by
-		// design and therefore carry no flag. Bindings whose hooks all live in
-		// .tsrx (tanstack-form, tanstack-hotkeys, tanstack-ai, tanstack-table) are
-		// fully compiled, so they hand-forward nothing and carry no flag either.
+		// design and therefore carry no flag. Base UI is also auto-slotted after its
+		// authored source migration, and Puck's plain .ts hooks are auto-slotted
+		// through their @jsxImportSource pragma. TanStack Form's hooks are .tsrx or
+		// auto-slotted .ts, so it hand-forwards nothing and carries no flag either.
 		const packagesDir = join(process.cwd(), 'packages');
 		const declared = readdirSync(packagesDir)
 			.filter((dir) => {
@@ -757,7 +842,8 @@ describe('manifest-declared manual hook slots', () => {
 			'alien-signals',
 			'animejs',
 			'aria',
-			'base-ui',
+			'better-auth',
+			'blocknote',
 			'devtools',
 			'dexie',
 			'dnd-kit',
@@ -769,6 +855,7 @@ describe('manifest-declared manual hook slots', () => {
 			'i18next',
 			'inertia',
 			'ink',
+			'input-otp',
 			'jotai',
 			'lexical',
 			'livestore',
@@ -793,13 +880,13 @@ describe('manifest-declared manual hook slots', () => {
 			'tanstack-query',
 			'tanstack-router',
 			'tanstack-start',
-			'tanstack-store',
 			'tanstack-virtual',
 			'tauri',
 			'testing-library',
 			'three',
 			'tiptap',
 			'to-print',
+			'use-sync-external-store',
 			'usehooks-ts',
 			'valtio',
 			'vaul',
@@ -809,8 +896,14 @@ describe('manifest-declared manual hook slots', () => {
 			'wouter',
 			'xstate',
 			'xstate-store',
+			'xyflow',
 			'zag',
 			'zustand',
+		]);
+		const inputOtp = JSON.parse(readFileSync(join(packagesDir, 'input-otp/package.json'), 'utf8'));
+		expect(inputOtp.octane.hookSlots.manual).toEqual([
+			'src/use-previous.ts',
+			'src/use-pwm-badge.ts',
 		]);
 	});
 });

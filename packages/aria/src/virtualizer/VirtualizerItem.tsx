@@ -12,11 +12,11 @@
  * governing permissions and limitations under the License.
  */
 
-import { Direction } from '@react-types/shared';
+import type { Direction } from '@react-types/shared';
 import { LayoutInfo } from '../upstream-exports/react-stately/useVirtualizerState';
-import React, { CSSProperties, JSX, ReactNode, useRef } from '../compat/react';
+import { type CSSProperties, type JSX, type ReactNode, useRef } from '../compat/react';
 import { useLocale } from '../i18n/I18nProvider';
-import { useVirtualizerItem, VirtualizerItemOptions } from './useVirtualizerItem';
+import { useVirtualizerItem, type VirtualizerItemOptions } from './useVirtualizerItem';
 
 interface VirtualizerItemProps extends Omit<VirtualizerItemOptions, 'ref'> {
 	layoutInfo: LayoutInfo;
@@ -24,16 +24,19 @@ interface VirtualizerItemProps extends Omit<VirtualizerItemOptions, 'ref'> {
 	style?: CSSProperties;
 	className?: string;
 	children: ReactNode;
+	shouldObserveItemSize?: boolean;
 }
 
 export function VirtualizerItem(props: VirtualizerItemProps): JSX.Element {
-	let { style, className, layoutInfo, virtualizer, parent, children } = props;
+	let { style, className, layoutInfo, virtualizer, parent, shouldObserveItemSize, children } =
+		props;
 	let { direction } = useLocale();
 	let ref = useRef<HTMLDivElement | null>(null);
 	useVirtualizerItem({
 		layoutInfo,
 		virtualizer,
 		ref,
+		shouldObserveItemSize,
 	});
 
 	return (

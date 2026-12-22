@@ -22,12 +22,17 @@ function runtimeImports(code: string, names: readonly string[]): Set<string> {
 	const program = parseModule(code, 'compiled.js');
 	for (const statement of program.body) {
 		if (statement.type !== 'ImportDeclaration') continue;
-		if (statement.source?.value !== 'octane' && statement.source?.value !== 'octane/server') {
+		if (
+			typeof statement.source.value !== 'string' ||
+			!['octane', 'octane/server', 'octane/internal/client', 'octane/internal/server'].includes(
+				statement.source.value,
+			)
+		) {
 			continue;
 		}
 		for (const specifier of statement.specifiers) {
 			if (specifier.type !== 'ImportSpecifier') continue;
-			if (names.includes(specifier.imported?.name)) {
+			if (specifier.imported.type === 'Identifier' && names.includes(specifier.imported.name)) {
 				factories.add(specifier.local.name);
 			}
 		}
@@ -35,8 +40,15 @@ function runtimeImports(code: string, names: readonly string[]): Set<string> {
 	return factories;
 }
 
-function descriptorFactories(code: string): Set<string> {
-	return runtimeImports(code, ['createElement', 'createScopedElement']);
+function descriptorFactories(code: string): Map<string, number> {
+	return new Map([
+		...[...runtimeImports(code, ['createElement', 'createHostElement', 'createScopedElement'])].map(
+			(name) => [name, 0] as const,
+		),
+		...[...runtimeImports(code, ['createElementAt', 'createElementFromConfig'])].map(
+			(name) => [name, 1] as const,
+		),
+	]);
 }
 
 function elementDescriptorCalls(code: string, component: string, root?: any): any[] {
@@ -49,7 +61,7 @@ function elementDescriptorCalls(code: string, component: string, root?: any): an
 		if (
 			node.type === 'CallExpression' &&
 			factories.has(node.callee?.name) &&
-			node.arguments[0]?.name === component
+			node.arguments[factories.get(node.callee.name)!]?.name === component
 		) {
 			calls.push(node);
 		}
@@ -73,8 +85,8 @@ function hostDescriptorCalls(code: string, tag: string, root?: any): any[] {
 		if (
 			node.type === 'CallExpression' &&
 			factories.has(node.callee?.name) &&
-			node.arguments[0]?.type === 'Literal' &&
-			node.arguments[0].value === tag
+			node.arguments[factories.get(node.callee.name)!]?.type === 'Literal' &&
+			node.arguments[factories.get(node.callee.name)!].value === tag
 		) {
 			calls.push(node);
 		}
@@ -166,6 +178,52 @@ describe('.tsx return-form component children — server matches client (descrip
 });
 
 describe('descriptorChildren component marker', () => {
+	it('transports the element child for public React islands without bundler metadata', () => {
+		for (const imported of [
+			'ReactCompat',
+			'ReactCompat as Island',
+			'ReactCompatInline',
+			'ReactCompatInline as Island',
+		]) {
+			const name = imported.split(' ').at(-1);
+			const source = `import { ${imported} } from 'octane/react';
+				import Counter from './Counter.react.tsx';
+				export function App() @{ <${name}><Counter start={3}/></${name}> }`;
+			for (const code of [clientCode(source), serverCode(source)]) {
+				expect(elementDescriptorCalls(code, 'Counter')).toHaveLength(1);
+				expect(runtimeImports(code, ['markChildrenBlock']).size).toBe(0);
+			}
+			const server = parseModule(serverCode(source), 'compiled.js');
+			expect(
+				server.body.some(
+					(node: any) =>
+						node.type === 'ImportDeclaration' && node.source.value === 'octane/react/server',
+				),
+			).toBe(true);
+		}
+	});
+
+	it("imports the data binding's server twin in server output", () => {
+		const source = `import { useDataStore, useRead } from 'octane/data/octane';
+			import { books } from './books.ts';
+			export function List() @{ const list = useRead(useDataStore().read(books)); <p>{String(list.length)}</p> }`;
+		const sources = (code: string) =>
+			parseModule(code, 'compiled.js')
+				.body.filter((node: any) => node.type === 'ImportDeclaration')
+				.map((node: any) => node.source.value);
+		expect(sources(clientCode(source))).toContain('octane/data/octane');
+		expect(sources(serverCode(source))).toContain('octane/data/octane/server');
+		expect(sources(serverCode(source))).not.toContain('octane/data/octane');
+	});
+
+	it('does not special-case an unrelated component named ReactCompat', () => {
+		const source = `import { ReactCompat } from './ordinary.tsrx';
+			export function App() @{ <ReactCompat><button>child</button></ReactCompat> }`;
+		for (const code of [clientCode(source), serverCode(source)]) {
+			expect(runtimeImports(code, ['markChildrenBlock']).size).toBe(1);
+		}
+	});
+
 	const SOURCE = `
 		import { descriptorChildren } from 'octane';
 		function Inspector(props) @{ <section>{props.children}</section> }
@@ -217,6 +275,25 @@ describe('descriptorChildren component marker', () => {
 					(value) => value.type === 'CallExpression' && blocks.has(value.callee?.name),
 				),
 			).toBe(false);
+		}
+	});
+
+	it('keeps a local shadow of an imported marked binding on the ordinary template path', () => {
+		const source = `
+			import { Slottable as Alias } from './slot.tsrx';
+			export function App(Alias) @{ <Alias><button>ordinary</button></Alias> }`;
+		for (const mode of [undefined, 'server'] as const) {
+			const code = compile(source, 'consumer.tsrx', {
+				...(mode ? { mode } : null),
+				isDescriptorChildrenImport: (request: string, imported: string) =>
+					request === './slot.tsrx' && imported === 'Slottable',
+			} as any).code;
+			const blocks = runtimeImports(code, ['markChildrenBlock']);
+			expect(
+				childrenValues(code).some(
+					(value) => value.type === 'CallExpression' && blocks.has(value.callee?.name),
+				),
+			).toBe(true);
 		}
 	});
 

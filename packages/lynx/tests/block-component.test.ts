@@ -4185,6 +4185,9 @@ describe('Lynx compiled component Block semantic boundaries', () => {
 						undefined,
 						true,
 						undefined,
+						undefined,
+						false,
+						undefined,
 						certified ? [props.shared, props.observe] : undefined,
 					),
 				]);
@@ -7032,6 +7035,9 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 						undefined,
 						undefined,
 						true,
+						undefined,
+						undefined,
+						false,
 						[props.selected, [props.onSelect], 'row', true, 'id'],
 					),
 				]);
@@ -7294,6 +7300,9 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 						undefined,
 						undefined,
 						true,
+						undefined,
+						undefined,
+						false,
 						[props.selected, [], 'row', true],
 					),
 				]);
@@ -7400,6 +7409,9 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 						undefined,
 						undefined,
 						true,
+						undefined,
+						undefined,
+						false,
 						[current, [], 'row'],
 					),
 				]);
@@ -7508,6 +7520,9 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 						undefined,
 						undefined,
 						true,
+						undefined,
+						undefined,
+						false,
 						[props.selected, [props.onSelect], 'row'],
 					),
 				]);
@@ -7678,6 +7693,9 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 							undefined,
 							undefined,
 							true,
+							undefined,
+							undefined,
+							false,
 							[props.selected, [props.onSelect], 'row', true, 'id'],
 						),
 					]);

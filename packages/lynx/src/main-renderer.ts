@@ -34,6 +34,14 @@ import type {
 import { LynxFirstScreenRefusalError, LYNX_FIRST_SCREEN_REFUSED } from './core/first-screen.js';
 import { registerUniversalProgram } from './core/program-registry.js';
 import { LYNX_PROGRAM_ABI_VERSION } from './core/program-abi.js';
+import {
+	cachedCallScope,
+	isContext,
+	registerContext,
+	setUniversalCacheScope,
+} from 'octane/internal/context';
+export { cache, cacheSignal } from 'octane/internal/context';
+import { createUniversalChildren, descriptorChildren } from 'octane/internal/universal-children';
 import { hasOwnSymbolFields } from './core/own-symbols.js';
 import { isLynxNativeResource } from './resource.js';
 
@@ -290,6 +298,9 @@ const FIRST_SCREEN_TEMPLATE_PROGRAMS = new WeakMap<
 >();
 
 function currentAttempt(): FirstScreenAttempt {
+	if (cachedCallScope === CURRENT_ATTEMPT) {
+		throw new Error('Lynx first-screen hooks cannot be used inside a cached function.');
+	}
 	if (CURRENT_ATTEMPT === null) {
 		throw rendererError(
 			LYNX_FIRST_SCREEN_RENDERER_DEVELOPMENT &&
@@ -708,6 +719,16 @@ export function universalComponent(
 	} as never;
 }
 
+export { descriptorChildren } from 'octane/internal/universal-children';
+
+export const Children = createUniversalChildren({
+	universalKey,
+	universalPlan,
+	universalValue,
+	normalizeProps,
+	checkRenderer: assertRenderer,
+});
+
 export function universalChildren(
 	renderer: string,
 	render: () => UniversalRenderable,
@@ -724,12 +745,34 @@ export function universalIf(
 	return { $$kind: UNIVERSAL_IF, condition: !!condition, then, else: otherwise } as never;
 }
 
+// The one-shot first screen keys no retained owners, so a setup-bearing `@{ … }`
+// child renders exactly like a taken @if arm: one range at its sibling position,
+// matching the child owner range the background claims for the block.
+export function universalBlock(body: () => UniversalRenderable): UniversalRenderable {
+	return universalIf(true, body);
+}
+
 export function universalSwitch(
 	value: unknown,
 	cases: readonly (readonly [unknown, () => UniversalRenderable])[],
 	defaultValue: (() => UniversalRenderable) | null = null,
 ): UniversalRenderable {
 	return { $$kind: UNIVERSAL_SWITCH, value, cases, default: defaultValue } as never;
+}
+
+function prepareUniversalForItems<T>(
+	items: Iterable<T>,
+	prepare: (item: T, index: number, prepared: unknown[]) => unknown,
+): Iterable<unknown> {
+	return {
+		*[Symbol.iterator]() {
+			const prepared: unknown[] = [];
+			let index = 0;
+			for (const item of items) {
+				yield prepare(item, index++, prepared);
+			}
+		},
+	};
 }
 
 export function universalFor<T>(
@@ -743,6 +786,9 @@ export function universalFor<T>(
 	_leafPlan?: UniversalPlan,
 	_leafSignature?: string,
 	componentScope = false,
+	prepare?: (item: T, index: number, prepared: unknown[]) => unknown,
+	_memoDeps?: readonly unknown[],
+	_memoIndex = false,
 	_keyedSelection?: readonly [
 		value: unknown,
 		deps: readonly unknown[],
@@ -752,9 +798,10 @@ export function universalFor<T>(
 	],
 	_componentRows?: readonly unknown[],
 ): UniversalRenderable {
+	const universalItems = prepare === undefined ? items : prepareUniversalForItems(items, prepare);
 	return {
 		$$kind: UNIVERSAL_FOR,
-		items,
+		items: universalItems,
 		key,
 		render,
 		empty,
@@ -814,6 +861,13 @@ export function defineUniversalComponent<P>(
 
 /** Compiler sentinel replacing an ordinary background event expression. */
 export const firstScreenEvent = FIRST_SCREEN_EVENT;
+
+function isContextComponent(component: UniversalComponent<any>): boolean {
+	return (
+		(component as unknown as Record<PropertyKey, unknown>)[UNIVERSAL_COMPONENT] === undefined &&
+		isContext(component)
+	);
+}
 
 function componentMetadata(component: UniversalComponent<any>): {
 	readonly id?: unknown;
@@ -1821,6 +1875,19 @@ function materialize(value: unknown, key: UniversalKey | null): FirstScreenNode[
 	if (record?.$$kind === UNIVERSAL_COMPONENT_VALUE) {
 		const component = value as ComponentValue;
 		assertRenderer(component.renderer);
+		if (isContextComponent(component.component)) {
+			const props = component.props.props;
+			const provider = universalContext(
+				component.component as unknown as UniversalContext<unknown>,
+				props.value,
+				props.children as UniversalRenderable | (() => UniversalRenderable),
+			);
+			const resolvedKey = component.hasKey ? normalizeKey(component.key) : key;
+			return materialize(
+				resolvedKey === null ? provider : universalKey(resolvedKey, provider),
+				null,
+			);
+		}
 		return [
 			range(
 				renderComponent(component.component, component.props.props),
@@ -1871,6 +1938,7 @@ function materialize(value: unknown, key: UniversalKey | null): FirstScreenNode[
 				record.componentScope === true &&
 				component?.$$kind === UNIVERSAL_COMPONENT_VALUE &&
 				component.renderer === 'lynx' &&
+				!isContextComponent(component.component) &&
 				!component.hasKey;
 			let rendered: FirstScreenNode[];
 			let templateProgram: FirstScreenProgramTemplate | undefined;
@@ -2540,6 +2608,7 @@ export function renderLynxFirstScreen<Props>(
 		nextUniversalId: 1,
 		programs: 0,
 	};
+	const previousCache = setUniversalCacheScope(attempt);
 	CURRENT_ATTEMPT = attempt;
 	ACTIVE_FIRST_SCREEN_WARM_PLANS.length = 0;
 	FIRST_SCREEN_WARM_DEPTH = 0;
@@ -2567,6 +2636,7 @@ export function renderLynxFirstScreen<Props>(
 	} finally {
 		ACTIVE_FIRST_SCREEN_WARM_PLANS.length = 0;
 		FIRST_SCREEN_WARM_DEPTH = 0;
+		setUniversalCacheScope(previousCache);
 		CURRENT_ATTEMPT = null;
 	}
 
@@ -2704,6 +2774,16 @@ export function useRef<T>(initial: T, _slot?: unknown): { current: T } {
 	return { current: initial };
 }
 
+export function useLazyRef<T>(factory: () => T, _slot?: unknown): { current: T } {
+	currentOwner();
+	return { current: factory() };
+}
+
+export function useInitialValue<T>(initial: T | (() => T), _slot?: unknown): NoInfer<T> {
+	currentOwner();
+	return typeof initial === 'function' ? (initial as () => T)() : initial;
+}
+
 export function useId(_slot?: unknown): string {
 	const attempt = currentAttempt();
 	const index = attempt.nextUniversalId++;
@@ -2741,6 +2821,8 @@ export function useActionState<State, Payload>(
 	currentOwner();
 	return [initialState, NOOP_UPDATE, false];
 }
+
+export const useFormState = useActionState;
 
 export interface FormStatus {
 	pending: boolean;
@@ -2843,6 +2925,18 @@ export function useBatch(items: any[], warm?: () => void): void {
 }
 
 export function warmMemo(): void {}
+
+/** Compiler ABI: warm plans belong only to the component that declared them. */
+export function markWarm<T extends Function>(component: T, plan: unknown): T {
+	Object.defineProperty(component, '__warm', {
+		configurable: true,
+		get() {
+			return this === component ? plan : undefined;
+		},
+	});
+	return component;
+}
+
 export function warmChild(component: any, props: any): void {
 	if (FIRST_SCREEN_WARM_DEPTH === 0 || component == null) return;
 	const plan = component.__warm;
@@ -2884,7 +2978,6 @@ export interface NativeUniversalContext<T> extends UniversalContext<T> {
 		value: T;
 		children?: UniversalRenderable | (() => UniversalRenderable);
 	}): UniversalRenderable;
-	readonly Provider: NativeUniversalContext<T>;
 }
 
 export function createContext<T>(defaultValue: T): NativeUniversalContext<T> {
@@ -2895,8 +2988,8 @@ export function createContext<T>(defaultValue: T): NativeUniversalContext<T> {
 	Object.defineProperties(context, {
 		$$kind: { value: CONTEXT_TAG, enumerable: true },
 		defaultValue: { value: defaultValue, enumerable: true },
-		Provider: { value: context, enumerable: true },
 		$$version: { value: 0, enumerable: true, writable: true },
 	});
+	registerContext(context);
 	return context;
 }

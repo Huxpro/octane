@@ -87,6 +87,10 @@ function actionScope() {
 		renderer: 'test',
 		scheduleRender() {},
 		scheduleTransitionRender() {},
+		// useActionState retargets its queue to an accepted action in a layout effect.
+		scheduleLayoutEffectCommit(task) {
+			task();
+		},
 		scheduleMicrotask(task) {
 			queueMicrotask(() => {
 				try {
@@ -116,39 +120,43 @@ async function drainActions(): Promise<void> {
 describe('universal hook scope', () => {
 	it('shows an out-of-action optimistic value once and then reverts through host scheduling', () => {
 		const renders: unknown[] = [];
+		const transitions: unknown[] = [];
 		const microtasks: Array<() => void> = [];
 		const scope = createUniversalHookScope({
 			renderer: 'test',
 			scheduleRender(slot) {
 				renders.push(slot);
 			},
-			scheduleTransitionRender() {},
+			scheduleTransitionRender(slot) {
+				transitions.push(slot);
+			},
 			scheduleMicrotask(task) {
 				microtasks.push(task);
 			},
 		});
 		let add!: (value: number) => void;
-		const render = (): number =>
-			scope.render(() => {
-				const [value, update] = useOptimistic(
-					10,
-					(current: number, next: number) => current + next,
-					'optimistic',
-				);
-				add = update;
-				return value;
-			});
+		const setup = (): number => {
+			const [value, update] = useOptimistic(
+				10,
+				(current: number, next: number) => current + next,
+				'optimistic',
+			);
+			add = update;
+			return value;
+		};
 
-		expect(render()).toBe(10);
+		expect(scope.render(setup)).toBe(10);
 		scope.commit();
 		add(5);
 		expect(renders).toHaveLength(1);
-		expect(render()).toBe(15);
+		expect(scope.render(setup)).toBe(15);
 		scope.commit();
-		expect(microtasks).toHaveLength(1);
-		microtasks.shift()!();
-		expect(renders).toHaveLength(2);
-		expect(render()).toBe(10);
+		// Outside an action the revert is its own transition, which the host
+		// schedules like any other transition render.
+		while (microtasks.length !== 0) microtasks.shift()!();
+		expect(transitions).toHaveLength(1);
+		expect(scope.hasTransitionWork()).toBe(true);
+		expect(scope.renderTransition(setup)).toBe(10);
 		scope.commit();
 		scope.dispose();
 	});
@@ -187,7 +195,7 @@ describe('universal hook scope', () => {
 		scope.dispose();
 	});
 
-	it('keeps one action-state dispatcher and runs queued work with the latest accepted action', async () => {
+	it('keeps one action-state dispatcher and runs queued work with the action accepted at dispatch', async () => {
 		const { pass, scope } = actionScope();
 		const gate = deferred<void>();
 		const calls: string[] = [];
@@ -226,9 +234,9 @@ describe('universal hook scope', () => {
 
 		gate.resolve();
 		await drainActions();
-		expect(calls).toEqual(['v2:first', 'v3:second']);
+		expect(calls).toEqual(['v2:first', 'v2:second']);
 		const settled = pass(setup('v3'));
-		expect(settled).toMatchObject({ state: 'init|v2:first|v3:second', pending: false });
+		expect(settled).toMatchObject({ state: 'init|v2:first|v2:second', pending: false });
 		expect(settled.run).toBe(first.run);
 		scope.dispose();
 	});

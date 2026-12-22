@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Lynx Block applications now keep a keyed `@for` row authored as `const Row = memo(LocalComponent)` on the Block core, with the same fast paths as a plain row.

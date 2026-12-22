@@ -5,7 +5,7 @@
 // without serializing that build and this test.
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, waitFor, within } from '@octanejs/testing-library';
-import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router';
+import { RouterProvider, createMemoryHistory } from '@octanejs/tanstack-router/compiled';
 import { getRouter } from '../src/router.ts';
 import { expectRegisteredHeadings } from './support/doc-headings.ts';
 import { docs } from '../src/content/docs.ts';
@@ -81,7 +81,9 @@ describe('Core APIs documentation', () => {
 		for (const id of [
 			'use-linked-state',
 			'strong-mode',
+			'use-lazy-ref',
 			'use-sync-external-store',
+			'use-layout-snapshot',
 			'hydrate-when',
 			'hydrate-split',
 			'hydrate-prefetch',
@@ -89,9 +91,15 @@ describe('Core APIs documentation', () => {
 			'use-deferred-value',
 			'view-transitions',
 			'create-portal',
+			'worker-how-it-works',
+			'worker-context-and-streaming',
+			'worker-parallel-and-isolation',
+			'when-to-use-worker-modules',
 		]) {
 			expect(container.querySelector(`h3#${id}`)).toBeTruthy();
 		}
+		expect(container.querySelector('h2#worker-modules')?.textContent).toBe('Worker modules');
+		expect(toc.querySelector('a[href="#worker-modules"]')?.textContent).toContain('Worker modules');
 		expect(container.querySelectorAll('.doc-callout')).toHaveLength(4);
 		expect(container.querySelectorAll('details.deep-dive')).toHaveLength(2);
 		expect(container.querySelector('details.challenge')).toBeTruthy();
@@ -130,6 +138,9 @@ describe('Core APIs documentation', () => {
 			'const deferredQuery = useDeferredValue(query);',
 			'<ViewTransition enter="notice-in" exit="notice-out">',
 			'createPortal(',
+			'module worker {',
+			"import { summarize } from 'worker';",
+			'export const resize = pooled(',
 		]) {
 			expect(highlightedSource.some((source) => source.includes(sourceMarker))).toBe(true);
 		}
@@ -155,9 +166,26 @@ describe('Core APIs documentation', () => {
 				(row) => row.querySelector(':scope > code')?.textContent === 'attachBehaviorRoot',
 			),
 		).toBe(true);
-		expect(
-			apiRows.some((row) => row.querySelector(':scope > code')?.textContent === 'useLinkedState'),
-		).toBe(true);
+		for (const api of [
+			'useLinkedState',
+			'useLazyRef',
+			'useLayoutSnapshot',
+			'useTrackedLayoutSnapshot',
+		]) {
+			expect(
+				apiRows.some((row) => row.querySelector(':scope > code')?.textContent === api),
+				api,
+			).toBe(true);
+		}
+		expect(groupedApiCodeCount('pooled')).toBe(2);
+		// The Strong summary and the replacement hooks link to the Strong guide.
+		for (const href of [
+			'/docs/strong-mode',
+			'/docs/strong-mode#recipe-lazy-ref',
+			'/docs/strong-mode#recipe-layout-measurement',
+		]) {
+			expect(container.querySelector(`.prose a[href="${href}"]`), href).toBeTruthy();
+		}
 
 		const active = container.querySelector(
 			'a.sidebar-link[href="/docs/core-apis"][data-status="active"]',
@@ -169,7 +197,7 @@ describe('Core APIs documentation', () => {
 			'/docs/cli',
 		);
 		expect(container.querySelector('.pagination-link.next')?.getAttribute('href')).toBe(
-			'/docs/tsrx-vs-tsx',
+			'/docs/signals',
 		);
 
 		{

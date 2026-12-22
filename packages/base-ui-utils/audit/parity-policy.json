@@ -1,0 +1,110 @@
+{
+  "divergences": [
+    {
+      "id": "ref-as-prop",
+      "caseIds": ["ordinary:base-ui-utils-native-refs"],
+      "upstreamResult": "React uses scalar refs and a forwarding wrapper.",
+      "octaneResult": "Octane accepts recursive refs as ordinary component props.",
+      "rationale": "The binding implements the upstream public behavior with Octane framework primitives.",
+      "classification": "rendering",
+      "consumerImpact": "Consumers can compose native ref arrays and callback cleanups.",
+      "migrationGuidance": "Use Octane refs with the binding; React forwarding wrappers are unnecessary.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when the corresponding Octane framework contract changes.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-native-refs",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "attaches and cleans up recursive refs passed as a component prop",
+          "fullName": "attaches and cleans up recursive refs passed as a component prop"
+        }
+      ]
+    },
+    {
+      "id": "capability-detection",
+      "caseIds": ["ordinary:base-ui-utils-capabilities"],
+      "upstreamResult": "The helper reads the React runtime version.",
+      "octaneResult": "The helper reports the supported React API feature level.",
+      "rationale": "The binding implements the upstream public behavior with Octane framework primitives.",
+      "classification": "rendering",
+      "consumerImpact": "The result describes compatibility, not the installed Octane version.",
+      "migrationGuidance": "Use the helper for supported feature branches, not to identify the renderer.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when the corresponding Octane framework contract changes.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-capabilities",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code",
+          "fullName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code"
+        }
+      ]
+    },
+    {
+      "id": "native-external-store",
+      "caseIds": ["ordinary:base-ui-utils-native-store"],
+      "upstreamResult": "React selects its external-store implementation by runtime version.",
+      "octaneResult": "Octane uses its native external-store subscription contract.",
+      "rationale": "The binding implements the upstream public behavior with Octane framework primitives.",
+      "classification": "rendering",
+      "consumerImpact": "Store updates use Octane scheduling and server snapshots.",
+      "migrationGuidance": "Observe selected values and DOM commits instead of React scheduling internals.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when the corresponding Octane framework contract changes.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-native-store",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
+          "testName": "renders the latest values of every selector after consecutive updates",
+          "fullName": "store subscriptions renders the latest values of every selector after consecutive updates"
+        }
+      ]
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-utils-strong-helpers", "ordinary:base-ui-utils-strong-store"],
+      "upstreamResult": "The helpers read and write refs during render, hide hooks behind aliases, and pass explicit dependency arrays; the store writes context callbacks during render and batches subscriptions through fastComponent.",
+      "octaneResult": "The helpers and store use Octane hooks the Strong compiler checks: effect-published refs, linked state, effect events, inferred dependencies, insertion-effect context callbacks, and one native subscription per selector.",
+      "rationale": "The package is a Strong package, so every module compiles under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Callbacks, value refs, previous values, and synced store values keep their upstream results; context callbacks are available from commit instead of during the first render, and fastComponent is no longer exported.",
+      "migrationGuidance": "Render components directly instead of wrapping them in fastComponent, and read store context callbacks from events and effects.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode's rules or the upstream helpers change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-strong-helpers",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "keeps helper callbacks stable while they read the latest committed values",
+          "fullName": "keeps helper callbacks stable while they read the latest committed values"
+        },
+        {
+          "id": "ordinary:base-ui-utils-strong-store",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
+          "testName": "syncs props and publishes context callbacks before descendants commit",
+          "fullName": "syncs props and publishes context callbacks before descendants commit"
+        }
+      ]
+    },
+    {
+      "id": "element-ref-helper",
+      "caseIds": ["ordinary:base-ui-utils-element-ref-helper"],
+      "upstreamResult": "`getReactElementRef` returns a React element's ref, read from `element.props.ref` in React 19 and `element.ref` before it, and `null` for anything that is not an element.",
+      "octaneResult": "The package does not export `getReactElementRef`. Base UI's `render` takes only a function, so no Base UI code reads a ref off an element.",
+      "rationale": "Reading a ref off an element needs `isValidElement`, which Strong mode rejects, and the helper's only caller, the element form of Base UI's `render`, was removed (octanejs/octane#3259, decision D1).",
+      "classification": "api-surface",
+      "consumerImpact": "Importing `@octanejs/base-ui-utils/getReactElementRef` fails to resolve.",
+      "migrationGuidance": "Pass a ref as a prop instead of reading it off an element. Code that still inspects an element reads `element.props.ref`, where Octane keeps an element's ref.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode admits inspecting a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-element-ref-helper",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "publishes no element ref helper",
+          "fullName": "publishes no element ref helper"
+        }
+      ]
+    }
+  ]
+}

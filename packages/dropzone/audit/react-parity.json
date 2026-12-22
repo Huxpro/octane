@@ -11,16 +11,9 @@
     "integrity": "sha256:e76faa61389e085518b0d8492a7970e9ce4c060e4a2e9181b1eb089805afb95d",
     "verification": "verified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
-    "source": {
-      "roots": ["packages/dropzone/src"],
-      "include": ["\\.(?:ts|tsrx)$"],
-      "exclude": []
-    },
+    "source": { "roots": ["packages/dropzone/src"], "include": ["\\.(?:ts|tsrx)$"], "exclude": [] },
     "tests": {
       "roots": ["packages/dropzone/tests/adapted"],
       "include": ["\\.(?:test|spec)\\.(?:ts|tsx)$"],
@@ -38,9 +31,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -95,7 +88,7 @@
         {
           "path": "packages/dropzone/audit/transformation-ledger.json",
           "role": "support",
-          "sha256": "553d3ff351cc2bd5b9ab847c26452fd66bfbec4447a7db01c0d470c588cac903"
+          "sha256": "ce1c10e23887e42eb7ba828cdffdd1fd74d7e95f99ca768ee238db7715b2d80c"
         },
         {
           "path": "scripts/react-parity/react-dropzone-evidence.mjs",
@@ -211,7 +204,7 @@
         {
           "path": "packages/dropzone/typetests/tsconfig.json",
           "role": "support",
-          "sha256": "fb490e66885e61b1db63f58a53a209205d0f9b63df536ebaa2e68685e86369cc"
+          "sha256": "2fc377a85c46a03a6265e15c596fd0ba56847d000f068bb330716809f261a291"
         }
       ]
     },

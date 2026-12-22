@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 
 import {
+	collectTypecheckProjects,
 	findSourcePublicationViolations,
 	parseJsonc,
 	partitionAgainstDebt,
@@ -50,26 +53,36 @@ const shippedTsrx = {
 	sources: { 'index.tsrx': 'export const a = 1;\n' },
 };
 
-test('a package that ships .tsrx may not be validated by tsgo', () => {
-	const withTsgo = createRepository({
-		...shippedTsrx,
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { include: ['src'] } },
-	});
-	assert.deepEqual(
-		findSourcePublicationViolations(withTsgo.repo, withTsgo.packages).map(({ rule, id }) => [
-			rule,
-			id,
-		]),
-		[[RULES.tsgo, 'packages/demo/tsconfig.json']],
-	);
+/** The consumer flags a validation project must enable for shipped `.ts`/`.tsrx`. */
+const unusedFlags = { noUnusedLocals: true, noUnusedParameters: true };
 
-	const withTsrxTsc = createRepository({
+function rulesAndIds(violations) {
+	return violations.map(({ rule, id }) => [rule, id]);
+}
+
+test('every -p of one octane-tsc call reaches the chain, not only the first', () => {
+	const batched = createRepository({
 		...shippedTsrx,
-		rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { include: ['src'] } },
+		rootScripts: {
+			typecheck:
+				'octane-tsc -p packages/demo/tsconfig.json -p packages/demo/tsconfig.tests.json && tsc --noEmit -p packages/demo/tsconfig.tests.json',
+		},
+		tsconfigs: {
+			'tsconfig.json': { include: ['src'] },
+			'tsconfig.tests.json': { include: ['src'] },
+		},
 	});
-	assert.deepEqual(findSourcePublicationViolations(withTsrxTsc.repo, withTsrxTsc.packages), []);
+	const directory = path.join(batched.repo, 'packages/demo');
+	assert.deepEqual(
+		[...collectTypecheckProjects(batched.repo, batched.packages)].map(([project, checkers]) => [
+			path.relative(directory, project),
+			[...checkers].sort(),
+		]),
+		[
+			['tsconfig.json', ['octane-tsc']],
+			['tsconfig.tests.json', ['octane-tsc', 'tsc']],
+		],
+	);
 });
 
 test('delegated package scripts cannot hide a project from the chain', () => {
@@ -81,26 +94,193 @@ test('delegated package scripts cannot hide a project from the chain', () => {
 	writeJson(path.join(delegated.repo, 'packages/demo/package.json'), {
 		name: '@demo/binding',
 		files: ['src'],
-		scripts: { typecheck: 'tsgo --noEmit -p tsconfig.json' },
+		scripts: { typecheck: 'tsc --noEmit -p tsconfig.json' },
 	});
 
 	assert.deepEqual(
-		findSourcePublicationViolations(delegated.repo, delegated.packages).map(({ rule }) => rule),
-		[RULES.tsgo],
+		[...collectTypecheckProjects(delegated.repo, delegated.packages)].map(([project, checkers]) => [
+			path.relative(delegated.repo, project),
+			[...checkers],
+		]),
+		[[path.join('packages/demo', 'tsconfig.json'), ['tsc']]],
 	);
 });
 
 test('the validation project may not pin Node types a consumer does not install', () => {
 	const { repo, packages } = createRepository({
 		manifest: { files: ['src'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'] } } },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
+		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } } },
 		sources: { 'index.ts': 'export const a = 1;\n' },
 	});
 
-	assert.deepEqual(
-		findSourcePublicationViolations(repo, packages).map(({ rule, id }) => [rule, id]),
-		[[RULES.nodeTypes, 'packages/demo/tsconfig.json']],
+	assert.deepEqual(rulesAndIds(findSourcePublicationViolations(repo, packages)), [
+		[RULES.nodeTypes, 'packages/demo/tsconfig.json'],
+	]);
+});
+
+test('Node tooling may validate with Node types while its public JS still needs declarations', () => {
+	const { repo, packages } = createRepository({
+		rootScripts: {},
+		manifest: { files: ['src'], exports: { '.': './src/cli.js', './features/*': './src/*.mjs' } },
+		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } } },
+		sources: { 'cli.js': '', 'nested/feature.mjs': '', 'private.js': '' },
+	});
+	const [pkg] = packages;
+	pkg.role = 'developer tooling';
+	const audit = () => rulesAndIds(findSourcePublicationViolations(repo, packages));
+	assert.deepEqual(audit(), [[RULES.untypedJavaScript, pkg.name]]);
+	writeFileSync(path.join(pkg.directory, 'src/cli.d.ts'), 'export declare const cli: string;');
+	writeFileSync(
+		path.join(pkg.directory, 'src/nested/feature.d.mts'),
+		'export declare const feature: string;',
+	);
+	assert.deepEqual(audit(), []);
+});
+
+test('a later types condition supplies missing siblings but does not override an earlier declaration', () => {
+	const { repo, packages } = createRepository({
+		rootScripts: {},
+		manifest: {
+			type: 'module',
+			files: ['src'],
+			exports: { '.': { default: './src/cli.js', types: './src/public.d.ts' } },
+		},
+		tsconfigs: {},
+		sources: { 'cli.js': '', 'public.d.ts': 'export declare const run: string;', 'private.js': '' },
+	});
+	const [pkg] = packages;
+	pkg.role = 'developer tooling';
+	const audit = () => rulesAndIds(findSourcePublicationViolations(repo, packages));
+	assert.deepEqual(audit(), []);
+	writeFileSync(path.join(pkg.directory, 'src/cli.d.ts'), "export * from './private.js';");
+	assert.deepEqual(audit(), [[RULES.untypedJavaScript, pkg.name]]);
+});
+
+test('a JS integration with a typed entry still guards new untyped or browser source exports', () => {
+	const { repo, packages } = createRepository({
+		rootScripts: {},
+		manifest: {
+			files: ['src', 'types'],
+			exports: { '.': { types: './types/index.d.ts', import: './src/build.js' } },
+		},
+		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } } },
+		sources: { 'build.js': '', 'private.js': '', 'widget.js': '' },
+	});
+	const [pkg] = packages;
+	pkg.role = 'framework integration';
+	const audit = () => {
+		writeJson(path.join(pkg.directory, 'package.json'), pkg.manifest);
+		return rulesAndIds(findSourcePublicationViolations(repo, packages));
+	};
+	mkdirSync(path.join(pkg.directory, 'types'));
+	writeFileSync(
+		path.join(pkg.directory, 'types/index.d.ts'),
+		'export declare const build: string;',
+	);
+	assert.deepEqual(audit(), []);
+	writeFileSync(path.join(pkg.directory, 'types/index.d.ts'), "export * from '../src/private.js';");
+	assert.deepEqual(audit(), [[RULES.untypedJavaScript, pkg.name]]);
+	writeFileSync(
+		path.join(pkg.directory, 'src/private.d.ts'),
+		'export declare const helper: string;',
+	);
+	assert.deepEqual(audit(), []);
+	writeFileSync(
+		path.join(pkg.directory, 'types/index.d.ts'),
+		'/// <reference path="helper.d.ts" />',
+	);
+	assert.deepEqual(audit(), [[RULES.untypedJavaScript, pkg.name]]);
+	writeFileSync(
+		path.join(pkg.directory, 'types/helper.d.ts'),
+		'export declare const helper: string;',
+	);
+	assert.deepEqual(audit(), []);
+	pkg.manifest.exports['./widget'] = { browser: './src/widget.js' };
+	assert.deepEqual(audit(), [[RULES.untypedJavaScript, pkg.name]]);
+	delete pkg.manifest.exports['./widget'];
+	writeFileSync(
+		path.join(pkg.directory, 'src/browser.ts'),
+		"export { widget } from './widget.js';",
+	);
+	pkg.manifest.exports['./browser'] = './src/browser.ts';
+	assert.deepEqual(audit(), [
+		[RULES.nodeTypes, 'packages/demo/tsconfig.json'],
+		[RULES.untypedJavaScript, pkg.name],
+	]);
+});
+
+test('strict Node consumers get typed CLI, codemod and MCP APIs through package exports', () => {
+	const require = createRequire(import.meta.url);
+	const consumer = mkdtempSync(path.join(tmpdir(), 'tooling-consumer-'));
+	const modules = path.join(consumer, 'node_modules');
+	mkdirSync(path.join(modules, '@octanejs'), { recursive: true });
+	for (const [name, dir] of [
+		['cli', 'cli'],
+		['codemod', 'codemod'],
+		['mcp-server', 'octane-mcp-server'],
+	]) {
+		symlinkSync(
+			path.resolve(import.meta.dirname, '../packages', dir),
+			path.join(modules, '@octanejs', name),
+			'dir',
+		);
+	}
+	mkdirSync(path.join(modules, '@types'));
+	symlinkSync(
+		path.dirname(require.resolve('@types/node/package.json')),
+		path.join(modules, '@types/node'),
+		'dir',
+	);
+	writeFileSync(
+		path.join(consumer, 'index.mts'),
+		`
+		import { main, defineCommand } from '@octanejs/cli';
+		import { searchBindings } from '@octanejs/cli/data';
+		import { applyFixes } from '@octanejs/cli/fix';
+		import { runCodemod } from '@octanejs/codemod';
+		import { createServer, issueContext } from '@octanejs/mcp-server';
+		import { scanSource } from '@octanejs/mcp-server/bridge';
+		import { explainStrong } from '@octanejs/mcp-server/strong';
+
+		const exitCode: number = await main(['--version']);
+		defineCommand({ async run(ctx, input) { ctx.ui.log(input.positionals.join(' ')); return exitCode; } });
+		searchBindings('router')[0].name.toUpperCase();
+		applyFixes('abc', [{ code: 'a', edits: [{ start: 1, end: 2, text: 'B' }] }]).text.toUpperCase();
+		const result = await runCodemod(['src'], { target: 'tsrx', write: false });
+		result.files[0].diagnostics[0].message.toUpperCase();
+		createServer({ repoRoot: '.' }).close();
+		const issue = await issueContext('.', { issue: 123 });
+		// @ts-expect-error successful lookups do not expose subprocess output
+		issue.stdout.toUpperCase();
+		if ('triage' in issue) issue.triage.labels.join(', ');
+		else issue.stderr.toUpperCase();
+		scanSource('useState').apis.get('useState')?.toFixed();
+		explainStrong({ recipe: 'lazy-ref' }).text.toUpperCase();
+		// @ts-expect-error main takes an argv array
+		main('--version');
+		// @ts-expect-error unknown command flag kind
+		defineCommand({ flags: { size: { type: 'array', description: 'size' } } });
+		// @ts-expect-error programmatic codemod targets are checked
+		runCodemod(['src'], { target: 'jsx' });
+		// @ts-expect-error the compiler diagnostics are structured
+		result.files[0].diagnostics[0].nonexistent;
+	`,
+	);
+	writeJson(path.join(consumer, 'tsconfig.json'), {
+		compilerOptions: {
+			strict: true,
+			noEmit: true,
+			module: 'NodeNext',
+			target: 'ES2022',
+			types: ['node'],
+		},
+		files: ['index.mts'],
+	});
+	execFileSync(
+		process.execPath,
+		[require.resolve('typescript/bin/tsc'), '-p', consumer, '--pretty', 'false'],
+		{ stdio: 'inherit' },
 	);
 });
 
@@ -108,8 +288,8 @@ test('a validation project the typecheck chain never reaches is still checked', 
 	// A package the chain never names still ships source a consumer compiles.
 	const absent = createRepository({
 		manifest: { files: ['src'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/octane/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'] } } },
+		rootScripts: { typecheck: 'octane-tsc -p packages/octane/tsconfig.json' },
+		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } } },
 		sources: { 'index.ts': 'export const a = 1;\n' },
 	});
 	assert.deepEqual(
@@ -122,7 +302,7 @@ test('a validation project the typecheck chain never reaches is still checked', 
 	const wrapped = createRepository({
 		manifest: { files: ['src'] },
 		rootScripts: { typecheck: 'pnpm --dir packages/demo typecheck' },
-		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'] } } },
+		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } } },
 		sources: { 'index.ts': 'export const a = 1;\n' },
 	});
 	writeJson(path.join(wrapped.repo, 'packages/demo/package.json'), {
@@ -155,37 +335,50 @@ test('a package-root project scoped away from src is not the validation project'
 		sources: { 'index.ts': 'export const a = 1;\n' },
 	});
 
-	assert.deepEqual(findSourcePublicationViolations(repo, packages), []);
+	// Neither project's Node types is reported, and with no project validating
+	// src, the shipped module is reported as unchecked by the unused flags.
+	assert.deepEqual(rulesAndIds(findSourcePublicationViolations(repo, packages)), [
+		[RULES.unusedFlags, '@demo/binding'],
+	]);
 });
 
 test('nested type-test projects are not treated as the validation project', () => {
 	const { repo, packages } = createRepository({
 		manifest: { files: ['src'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/typetests/tsconfig.json' },
-		tsconfigs: { 'typetests/tsconfig.json': { compilerOptions: { types: ['node'] } } },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/typetests/tsconfig.json' },
+		tsconfigs: {
+			'typetests/tsconfig.json': { compilerOptions: { types: ['node'], ...unusedFlags } },
+		},
 		sources: { 'index.ts': 'export const a = 1;\n' },
 	});
 
-	assert.deepEqual(findSourcePublicationViolations(repo, packages), []);
+	assert.deepEqual(rulesAndIds(findSourcePublicationViolations(repo, packages)), [
+		[RULES.unusedFlags, '@demo/binding'],
+	]);
 });
 
 test('the validation project may not exclude source that still ships', () => {
 	const { repo, packages } = createRepository({
 		manifest: { files: ['src'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/tsconfig.json' },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
 		tsconfigs: {
-			'tsconfig.json': { exclude: ['node_modules', 'src/broken.ts', 'src/absent.ts'] },
+			'tsconfig.json': {
+				compilerOptions: unusedFlags,
+				exclude: ['node_modules', 'src/broken.ts', 'src/absent.ts'],
+			},
 		},
 		sources: { 'index.ts': 'export const a = 1;\n', 'broken.ts': 'export const b = 2;\n' },
 	});
 
 	const violations = findSourcePublicationViolations(repo, packages);
-	assert.deepEqual(
-		violations.map(({ rule, id }) => [rule, id]),
-		[[RULES.excluded, 'packages/demo/tsconfig.json']],
-	);
-	// Only the file that exists in the packed tree is reported.
+	assert.deepEqual(rulesAndIds(violations), [
+		[RULES.excluded, 'packages/demo/tsconfig.json'],
+		[RULES.unusedFlags, '@demo/binding'],
+	]);
+	// Only the file that exists in the packed tree is reported, and the excluded
+	// module is the one the unused flags never check.
 	assert.match(violations[0].detail, /src\/broken\.ts$/);
+	assert.match(violations[1].detail, /1 shipped module\(s\), starting with broken\.ts,/);
 });
 
 test('a directory or glob exclude drops shipped source the same way a file name does', () => {
@@ -195,15 +388,22 @@ test('a directory or glob exclude drops shipped source the same way a file name 
 			manifest: { files: ['src'] },
 			rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
 			tsconfigs: {
-				'tsconfig.json': { include: ['src'], exclude: ['node_modules', 'dist', entry] },
+				'tsconfig.json': {
+					compilerOptions: unusedFlags,
+					include: ['src'],
+					exclude: ['node_modules', 'dist', entry],
+				},
 			},
 			sources: { 'index.tsrx': 'export const a = 1;\n' },
 		});
 
 		const violations = findSourcePublicationViolations(repo, packages);
 		assert.deepEqual(
-			violations.map(({ rule, id }) => [rule, id]),
-			[[RULES.excluded, 'packages/demo/tsconfig.json']],
+			rulesAndIds(violations),
+			[
+				[RULES.excluded, 'packages/demo/tsconfig.json'],
+				[RULES.unusedFlags, '@demo/binding'],
+			],
 			`exclude ${JSON.stringify(entry)} must be reported`,
 		);
 		assert.match(
@@ -218,7 +418,9 @@ test('a directory or glob exclude drops shipped source the same way a file name 
 		const { repo, packages } = createRepository({
 			manifest: { files: ['src'] },
 			rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
-			tsconfigs: { 'tsconfig.json': { include: ['src'], exclude: [entry] } },
+			tsconfigs: {
+				'tsconfig.json': { compilerOptions: unusedFlags, include: ['src'], exclude: [entry] },
+			},
 			sources: { 'index.tsrx': 'export const a = 1;\n' },
 		});
 
@@ -233,7 +435,7 @@ test('a directory or glob exclude drops shipped source the same way a file name 
 test('published JavaScript modules must ship a sibling declaration file', () => {
 	const { repo, packages } = createRepository({
 		manifest: { files: ['src'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/tsconfig.json' },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
 		tsconfigs: { 'tsconfig.json': {} },
 		sources: {
 			'typed.js': 'export const typed = 1;\n',
@@ -255,7 +457,7 @@ test('published JavaScript modules must ship a sibling declaration file', () => 
 test('packages that do not ship source are outside the contract', () => {
 	const { repo, packages } = createRepository({
 		manifest: { files: ['dist'] },
-		rootScripts: { typecheck: 'tsgo --noEmit -p packages/demo/tsconfig.json' },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
 		tsconfigs: { 'tsconfig.json': { compilerOptions: { types: ['node'] } } },
 		sources: { 'index.tsrx': 'export const a = 1;\n', 'legacy.js': 'export const b = 2;\n' },
 	});
@@ -264,9 +466,9 @@ test('packages that do not ship source are outside the contract', () => {
 });
 
 test('the debt allowlist admits known violations and rejects new ones', () => {
-	const known = { rule: RULES.tsgo, id: 'packages/demo/tsconfig.json', detail: 'known' };
-	const fresh = { rule: RULES.tsgo, id: 'packages/other/tsconfig.json', detail: 'new' };
-	const debt = { [RULES.tsgo]: [known.id] };
+	const known = { rule: RULES.nodeTypes, id: 'packages/demo/tsconfig.json', detail: 'known' };
+	const fresh = { rule: RULES.nodeTypes, id: 'packages/other/tsconfig.json', detail: 'new' };
+	const debt = { [RULES.nodeTypes]: [known.id] };
 
 	assert.deepEqual(partitionAgainstDebt([known], debt), { unexpected: [], stale: [] });
 	assert.deepEqual(partitionAgainstDebt([known, fresh], debt), {
@@ -276,11 +478,11 @@ test('the debt allowlist admits known violations and rejects new ones', () => {
 });
 
 test('a fixed package must be removed from the debt allowlist', () => {
-	const debt = { [RULES.tsgo]: ['packages/demo/tsconfig.json'] };
+	const debt = { [RULES.nodeTypes]: ['packages/demo/tsconfig.json'] };
 
 	assert.deepEqual(partitionAgainstDebt([], debt), {
 		unexpected: [],
-		stale: [{ rule: RULES.tsgo, id: 'packages/demo/tsconfig.json' }],
+		stale: [{ rule: RULES.nodeTypes, id: 'packages/demo/tsconfig.json' }],
 	});
 });
 
@@ -289,6 +491,104 @@ test('the committed allowlist only names rules this check reports', () => {
 	for (const ids of Object.values(SOURCE_PUBLICATION_DEBT)) {
 		assert.deepEqual([...ids], [...new Set(ids)]);
 	}
+});
+
+test('shipped .ts and .tsrx must be checked by a project with both unused-declaration flags', () => {
+	const sources = {
+		'index.ts': 'export const a = 1;\n',
+		'View.tsrx': 'export const b = 2;\n',
+		'index.d.ts': 'export declare const a: number;\n',
+	};
+	const violationsFor = (compilerOptions) => {
+		const { repo, packages } = createRepository({
+			manifest: { files: ['src'] },
+			rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
+			tsconfigs: { 'tsconfig.json': { compilerOptions, include: ['src'] } },
+			sources,
+		});
+		return findSourcePublicationViolations(repo, packages);
+	};
+
+	assert.deepEqual(violationsFor(unusedFlags), []);
+	// Either flag alone leaves the other consumer flag unchecked.
+	for (const compilerOptions of [{}, { noUnusedLocals: true }, { noUnusedParameters: true }]) {
+		const violations = violationsFor(compilerOptions);
+		assert.deepEqual(
+			rulesAndIds(violations),
+			[[RULES.unusedFlags, '@demo/binding']],
+			JSON.stringify(compilerOptions),
+		);
+		// Declaration files give neither flag anything to check.
+		assert.match(
+			violations[0].detail,
+			/^2 shipped module\(s\), starting with View\.tsrx, index\.ts,/,
+		);
+	}
+});
+
+test('the unused-declaration flags may come from a relative base the project extends', () => {
+	const { repo, packages } = createRepository({
+		manifest: { files: ['src'] },
+		rootScripts: {},
+		tsconfigs: {
+			'tsconfig.base.json': { compilerOptions: unusedFlags, include: ['scripts'] },
+			'tsconfig.json': { extends: './tsconfig.base', include: ['src'] },
+		},
+		sources: { 'index.ts': 'export const a = 1;\n' },
+	});
+	assert.deepEqual(findSourcePublicationViolations(repo, packages), []);
+
+	// A test project that turns the flags back off does not undo the project
+	// that validates src with them on.
+	const withTests = createRepository({
+		manifest: { files: ['src'] },
+		rootScripts: {},
+		tsconfigs: {
+			'tsconfig.json': { compilerOptions: unusedFlags, include: ['src'] },
+			'tsconfig.tests.json': {
+				extends: './tsconfig.json',
+				compilerOptions: { noUnusedLocals: false, noUnusedParameters: false },
+				include: ['src', 'tests'],
+			},
+		},
+		sources: { 'index.ts': 'export const a = 1;\n' },
+	});
+	assert.deepEqual(findSourcePublicationViolations(withTests.repo, withTests.packages), []);
+});
+
+test('a flagged project must include every shipped module, not only some of them', () => {
+	const { repo, packages } = createRepository({
+		manifest: { files: ['src'] },
+		rootScripts: { typecheck: 'octane-tsc -p packages/demo/tsconfig.json' },
+		tsconfigs: {
+			// Declarations alone leave the shipped `.tsrx` beside them unchecked.
+			'tsconfig.json': { compilerOptions: unusedFlags, include: ['./src/**/*.d.ts'] },
+		},
+		sources: {
+			'Hydrate.tsrx': 'export const a = 1;\n',
+			'Hydrate.tsrx.d.ts': 'export declare const a: number;\n',
+			'index.js': 'export * from "./Hydrate.tsrx";\n',
+			'index.d.ts': 'export * from "./Hydrate.tsrx";\n',
+		},
+	});
+
+	const violations = findSourcePublicationViolations(repo, packages);
+	assert.deepEqual(rulesAndIds(violations), [[RULES.unusedFlags, '@demo/binding']]);
+	assert.match(violations[0].detail, /^1 shipped module\(s\), starting with Hydrate\.tsrx,/);
+});
+
+test('a package that ships only JavaScript and declarations gives the flags nothing to check', () => {
+	const { repo, packages } = createRepository({
+		manifest: { files: ['src'] },
+		rootScripts: {},
+		tsconfigs: {},
+		sources: {
+			'index.js': 'export const value = 2;\n',
+			'index.d.ts': 'export declare const value: number;\n',
+		},
+	});
+
+	assert.deepEqual(findSourcePublicationViolations(repo, packages), []);
 });
 
 test('tsconfig files with comments and trailing commas are read, not skipped', () => {
@@ -309,12 +609,14 @@ test('a wildcard final segment matches one path segment, the way tsc treats it',
 	const shallow = createRepository({
 		manifest: { files: ['src'] },
 		rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { include: ['src'], exclude: ['src/*'] } },
+		tsconfigs: {
+			'tsconfig.json': { compilerOptions: unusedFlags, include: ['src'], exclude: ['src/*'] },
+		},
 		sources: { 'index.tsrx': 'export const a = 1;\n' },
 	});
 	assert.deepEqual(
 		findSourcePublicationViolations(shallow.repo, shallow.packages).map(({ rule }) => rule),
-		[RULES.excluded],
+		[RULES.excluded, RULES.unusedFlags],
 	);
 
 	// The same entry must NOT reach a nested file: `*` does not cross `/`. Only
@@ -323,7 +625,9 @@ test('a wildcard final segment matches one path segment, the way tsc treats it',
 	const nested = createRepository({
 		manifest: { files: ['src'] },
 		rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { include: ['src'], exclude: ['src/*'] } },
+		tsconfigs: {
+			'tsconfig.json': { compilerOptions: unusedFlags, include: ['src'], exclude: ['src/*'] },
+		},
 		sources: { 'deep/nested/index.tsrx': 'export const a = 1;\n' },
 	});
 	assert.deepEqual(findSourcePublicationViolations(nested.repo, nested.packages), []);
@@ -331,11 +635,13 @@ test('a wildcard final segment matches one path segment, the way tsc treats it',
 	const spanning = createRepository({
 		manifest: { files: ['src'] },
 		rootScripts: { typecheck: 'tsrx-tsc --noEmit -p packages/demo/tsconfig.json' },
-		tsconfigs: { 'tsconfig.json': { include: ['src'], exclude: ['src/**'] } },
+		tsconfigs: {
+			'tsconfig.json': { compilerOptions: unusedFlags, include: ['src'], exclude: ['src/**'] },
+		},
 		sources: { 'deep/nested/index.tsrx': 'export const a = 1;\n' },
 	});
 	assert.deepEqual(
 		findSourcePublicationViolations(spanning.repo, spanning.packages).map(({ rule }) => rule),
-		[RULES.excluded],
+		[RULES.excluded, RULES.unusedFlags],
 	);
 });

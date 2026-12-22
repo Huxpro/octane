@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Fold a compile-time-known text child onto a host that accepts the text itself.

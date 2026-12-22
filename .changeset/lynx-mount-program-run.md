@@ -1,8 +1,6 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 '@octanejs/rspack-plugin': patch
-'@octanejs/rspeedy-plugin': patch
 ---
 
 Mount a main-thread-resident compiled program by name.

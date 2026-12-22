@@ -1,14 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import {
-	hmr,
-	HMR,
-	useState,
-	flushSync,
-	hydrateRoot,
-	type ComponentBody,
-	type Scope,
-} from '../src/index.js';
-import { mount } from './_helpers';
+import { describe, it, expect, vi } from 'vitest';
+import { renderToString } from 'octane/server';
+import { useState, flushSync, hydrateRoot, type ComponentBody } from '../src/index.js';
+import { bagOf, clone, hmr, HMR, template, type Scope } from '../src/internal/client.js';
+import { setRenderText } from '../src/runtime.js';
+import { flushEffects, mount } from './_helpers';
+import { loadCompiledFixtureSource } from './_server-fixture';
 
 /**
  * Runtime tests for the `hmr(...)` wrapper. The focused unit cases use direct
@@ -17,26 +13,26 @@ import { mount } from './_helpers';
  * cases run the emitted handoff and the bundler's current accept callback.
  *
  * The component bodies here use the same `(props, scope, extra)` signature
- * the octane compiler emits. They follow the standard
- * "clear-range-then-insert" pattern that compiled bodies use on re-render.
+ * the octane compiler emits, in its staged form: a render writes no committed
+ * DOM, so the bag factory places the root at commit and an update stages its
+ * text (setRenderText). update() resets each live block's slots, so the next
+ * body mounts from its own template.
  */
 
-function clearBlockRange(scope: Scope): void {
-	const block = scope.block;
-	// Root blocks have null markers and own the whole parentNode; non-root
-	// blocks own just the inclusive range between markers.
-	if (!block.startMarker || !block.endMarker) {
-		while (block.parentNode.firstChild) {
-			block.parentNode.removeChild(block.parentNode.firstChild);
+function leafBody(html: string, text: (scope: Scope) => string): ComponentBody<any> {
+	const source = template(html);
+	return ((_props: any, scope: Scope) => {
+		const value = text(scope);
+		let bag = scope.slots[0];
+		if (bag === undefined) {
+			const root = clone(source);
+			bag = bagOf(scope, root, { text: root.firstChild, value: undefined });
 		}
-		return;
-	}
-	let n: Node | null = block.startMarker.nextSibling;
-	while (n && n !== block.endMarker) {
-		const next: Node | null = n.nextSibling;
-		block.parentNode.removeChild(n);
-		n = next;
-	}
+		if (bag.value !== value) {
+			setRenderText(bag.text, value);
+			bag.value = value;
+		}
+	}) as ComponentBody<any>;
 }
 
 interface TestHotContext {
@@ -46,19 +42,47 @@ interface TestHotContext {
 	invalidate(): void;
 }
 
+type HmrTestOptions = { hmr?: 'vite' | 'webpack'; hot?: TestHotContext; dev?: boolean };
+
 async function compileHmrComponent(
 	source: string,
 	exportName = 'App',
+	filename?: string,
+	modules?: Record<string, Record<string, unknown>>,
+	options?: HmrTestOptions,
+): Promise<ComponentBody<any>> {
+	return (await compileHmrModule(source, [exportName], filename, modules, options))[exportName];
+}
+
+/** Evaluates compiled output and returns the namespace of `exportNames`. */
+async function compileHmrModule(
+	source: string,
+	exportNames: readonly string[],
 	filename = '/src/App.tsrx',
 	modules: Record<string, Record<string, unknown>> = {},
-	options: { hmr?: 'vite' | 'webpack'; hot?: TestHotContext } = {},
-): Promise<ComponentBody<any>> {
+	options: HmrTestOptions = {},
+): Promise<Record<string, any>> {
 	const [{ compile }, runtime, internalRuntime] = await Promise.all([
 		import('octane/compiler'),
 		import('../src/index.js'),
 		import('octane/internal/client'),
 	]);
-	const code = compile(source, filename, { hmr: options.hmr ?? 'webpack' }).code;
+	const code = compile(source, filename, { hmr: options.hmr ?? 'webpack', dev: options.dev }).code;
+	// Export clauses name the module binding behind a renamed export, including
+	// an anonymous default export, which has no authored binding.
+	const locals = new Map<string, string>();
+	for (const [, clause] of code.matchAll(/^export\s*\{([^}]*)\};?\s*$/gm)) {
+		for (const specifier of clause.split(',')) {
+			const [local, exported = local] = specifier.trim().split(/\s+as\s+/);
+			if (local) locals.set(exported, local);
+		}
+	}
+	const namespace = exportNames.map((name) => {
+		if (name === 'default' && !locals.has(name)) {
+			throw new Error('The compiled module has no default export binding');
+		}
+		return `${JSON.stringify(name)}: ${locals.get(name) ?? name}`;
+	});
 	const transformed =
 		code
 			.replace(
@@ -72,7 +96,7 @@ async function compileHmrComponent(
 				},
 			)
 			.replace(
-				/^import\s*\{([\s\S]*?)\}\s*from\s*(['"])(\.\.?\/[^'"]+)\2;/gm,
+				/^import\s*\{([\s\S]*?)\}\s*from\s*(['"])(\.\.?\/[^'"]+|octane\/signals(?:\/client)?)\2;/gm,
 				(_match: string, imports: string, _quote: string, request: string) => {
 					const properties = imports
 						.split(',')
@@ -86,7 +110,7 @@ async function compileHmrComponent(
 			// instead of `export let X = …`; drop the list form the same way.
 			.replace(/^export\s*\{[^}]*\};?\s*$/gm, '')
 			.replaceAll('import.meta.webpackHot', 'hot')
-			.replaceAll('import.meta.hot', 'hot') + `\nreturn ${exportName};`;
+			.replaceAll('import.meta.hot', 'hot') + `\nreturn { ${namespace.join(', ')} };`;
 	const hot = options.hot ?? {
 		data: undefined,
 		dispose() {},
@@ -99,18 +123,65 @@ async function compileHmrComponent(
 		'hot',
 		'modules',
 		transformed,
-	)(runtime, internalRuntime, hot, modules) as ComponentBody<any>;
+	)(runtime, internalRuntime, hot, modules);
+}
+
+/**
+ * One webpack module across successive saves: each `load` runs the previous
+ * evaluation's dispose handler, then evaluates the edit, which hands every
+ * export to its canonical wrapper and invalidates when one declines.
+ * `accepted` reports whether the latest evaluation is its own update boundary.
+ */
+function webpackHotModule(filename: string) {
+	const data: Record<string, unknown> = {};
+	let dispose: ((data: Record<string, unknown>) => void) | undefined;
+	const module = {
+		accepted: false,
+		invalidated: false,
+		load(source: string): Promise<ComponentBody<any>> {
+			dispose?.(data);
+			dispose = undefined;
+			module.accepted = false;
+			return compileHmrComponent(
+				source,
+				'App',
+				filename,
+				{},
+				{
+					hmr: 'webpack',
+					hot: {
+						data,
+						dispose(callback) {
+							dispose = callback;
+						},
+						accept() {
+							module.accepted = true;
+						},
+						invalidate() {
+							module.invalidated = true;
+						},
+					},
+				},
+			);
+		},
+	};
+	return module;
 }
 
 describe('hmr — runtime wrapper', () => {
 	it.each([
-		{ dialect: 'vite', name: 'App' },
-		{ dialect: 'webpack', name: 'App' },
-		{ dialect: 'vite', name: 'module' },
-		{ dialect: 'vite', name: '_$hmrModule' },
+		{ dialect: 'vite', name: 'App', declaration: 'function App(props)' },
+		{ dialect: 'webpack', name: 'App', declaration: 'function App(props)' },
+		{ dialect: 'vite', name: 'module', declaration: 'function module(props)' },
+		{ dialect: 'vite', name: '_$hmrModule', declaration: 'function _$hmrModule(props)' },
+		// Anonymous default components, function or arrow, register under their export.
+		{ dialect: 'vite', name: 'default', declaration: 'default function (props)' },
+		{ dialect: 'webpack', name: 'default', declaration: 'default function (props)' },
+		{ dialect: 'vite', name: 'default', declaration: 'default (props) =>' },
+		{ dialect: 'webpack', name: 'default', declaration: 'default (props) =>' },
 	] as const)(
-		'preserves state and live events for $name across consecutive $dialect replacements',
-		async ({ dialect, name }) => {
+		'preserves state and live events for export $declaration across consecutive $dialect replacements',
+		async ({ dialect, name, declaration }) => {
 			const data: Record<string, unknown> = {};
 			let dispose: Parameters<TestHotContext['dispose']>[0] | undefined;
 			let accept: Parameters<TestHotContext['accept']>[0];
@@ -124,7 +195,7 @@ describe('hmr — runtime wrapper', () => {
 				accept = undefined;
 				const App = await compileHmrComponent(
 					`import { useState } from 'octane';
-					 export function ${name}(props) @{
+					 export ${declaration} @{
 					   const [count, setCount] = useState(0);
 					   ${incompatible ? "if (props.empty) return 'empty';" : ''}
 					   <main><p>version ${version}</p><button onClick={() => setCount(count + 1)}>{count as string}</button></main>
@@ -234,14 +305,90 @@ describe('hmr — runtime wrapper', () => {
 		},
 	);
 
+	it.each([
+		['a declaration', 'label', (label: string) => `export const label = '${label}';`],
+		[
+			'a renamed binding',
+			'value',
+			(label: string) => `const value = '${label}';\nexport { value as label };`,
+		],
+		[
+			'a destructuring',
+			'label',
+			(label: string) => `export const { label } = { label: '${label}' };`,
+		],
+	])(
+		'sends a value exported by %s beside a component to its Vite importers',
+		async (_form, local, exportLabel) => {
+			let accept: Parameters<TestHotContext['accept']>[0];
+			let invalidations = 0;
+			const hot: TestHotContext = {
+				data: {},
+				dispose() {},
+				accept(callback) {
+					accept = callback;
+				},
+				invalidate() {
+					invalidations++;
+				},
+			};
+			const load = async (label: string, prefix: string) => {
+				const previousAccept = accept;
+				const module = await compileHmrModule(
+					`${exportLabel(label)}
+					 export function App() @{ <p>{'${prefix} ' + ${local}}</p> }`,
+					['App', 'label'],
+					'/src/App.tsrx',
+					{},
+					{ hmr: 'vite', hot },
+				);
+				flushSync(() => previousAccept?.(module));
+				return module;
+			};
+			const r = mount((await load('v1', 'first')).App);
+			try {
+				// Importers still hold the previous evaluation's bindings. An unchanged
+				// value keeps them current, so the module stays its own boundary.
+				await load('v1', 'second');
+				expect(r.find('p').textContent).toBe('second v1');
+				expect(invalidations).toBe(0);
+				// A changed value must propagate the update to those importers.
+				await load('v2', 'second');
+				expect(r.find('p').textContent).toBe('second v2');
+				expect(invalidations).toBe(1);
+			} finally {
+				r.unmount();
+			}
+		},
+	);
+
+	it('lets webpack re-execute the importers of a module exporting values beside a component', async () => {
+		const hot = webpackHotModule('/src/App.tsrx');
+		const source = (label: string) =>
+			`export const label = '${label}';
+			 export function App() @{ <p>{label as string}</p> }`;
+		const App = await hot.load(source('v1'));
+		const r = mount(App);
+		try {
+			// A replacement cannot see what its importers last read, and comparing
+			// against its previous evaluation would invalidate every re-execution.
+			expect(hot.accepted).toBe(false);
+			expect(await hot.load(source('v2'))).toBe(App);
+			flushSync(() => {});
+			expect(r.find('p').textContent).toBe('v2');
+			expect(hot.accepted).toBe(false);
+			expect(hot.invalidated).toBe(false);
+		} finally {
+			r.unmount();
+		}
+		// Another name for a component exports the same handed-off wrapper.
+		const aliased = webpackHotModule('/src/Aliased.tsrx');
+		await aliased.load(`export function App() @{ <p>app</p> }\nexport { App as Main };`);
+		expect(aliased.accepted).toBe(true);
+	});
+
 	it('renders the initial component body', () => {
-		const Foo = hmr(((_props: any, scope: Scope, _extra: any) => {
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf';
-			root.textContent = 'initial';
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>);
+		const Foo = hmr(leafBody('<span class="leaf"> </span>', () => 'initial'));
 		const r = mount(Foo);
 		expect(r.find('.leaf').textContent).toBe('initial');
 		r.unmount();
@@ -255,36 +402,64 @@ describe('hmr — runtime wrapper', () => {
 		expect(meta.liveBlocks instanceof Set).toBe(true);
 	});
 
-	it('declines a lite-scope handoff so the bundler can reload safely', () => {
-		const initialBody = (() => {}) as ComponentBody<any>;
-		const Foo = hmr(initialBody);
-		const parent = document.createElement('div');
-		const anchor = document.createComment('anchor');
-		parent.appendChild(anchor);
-		const liteScope = {
-			block: { parentNode: parent, endMarker: anchor, parentBlock: null },
-		} as unknown as Scope;
-		Foo({}, liteScope, undefined);
+	it('declines a handoff for a hookless inline child so the bundler can reload safely', async () => {
+		// A same-module hookless child renders into its parent's element without a
+		// range of its own, so there is nothing its replacement could reset.
+		const source = (version: number) =>
+			`export function Leaf() @{ <b>leaf v${version}</b> }
+			 export function App() @{ <div><Leaf /></div> }`;
+		const hot = webpackHotModule('/src/App.tsrx');
+		const r = mount(await hot.load(source(1)));
+		try {
+			expect(r.find('b').textContent).toBe('leaf v1');
+			await hot.load(source(2));
+			expect(hot.invalidated).toBe(true);
+		} finally {
+			r.unmount();
+		}
+	});
 
-		expect((Foo as any)[HMR].update(hmr((() => {}) as ComponentBody<any>))).toBe(false);
-		expect((Foo as any)[HMR].fn).toBe(initialBody);
+	it('forwards direct calls verbatim and keeps later hot updates working', () => {
+		const calls: unknown[][] = [];
+		const initial = function (this: unknown, ...args: unknown[]) {
+			calls.push([this, ...args]);
+			return `v1/${args.length}`;
+		};
+		const renderRow = hmr(initial as unknown as ComponentBody<any>) as unknown as (
+			...args: unknown[]
+		) => unknown;
+		let blockReads = 0;
+		const lookalike = {
+			get block() {
+				blockReads++;
+				return undefined;
+			},
+		};
+		const receiver = { renderRow };
+
+		// Arguments in the render-call positions are ordinary values here: an
+		// index, a null placeholder while nothing renders, or an object whose
+		// `block` getter belongs to the caller.
+		expect(renderRow('a', 0)).toBe('v1/2');
+		expect(renderRow('b', null)).toBe('v1/2');
+		expect(renderRow('c', lookalike, 'x', 'y')).toBe('v1/4');
+		expect(receiver.renderRow('d')).toBe('v1/1');
+		expect(calls).toEqual([
+			[undefined, 'a', 0],
+			[undefined, 'b', null],
+			[undefined, 'c', lookalike, 'x', 'y'],
+			[receiver, 'd'],
+		]);
+		expect(blockReads).toBe(0);
+
+		const next = (...args: unknown[]) => `v2/${args.join(',')}`;
+		expect((renderRow as any)[HMR].update(hmr(next as unknown as ComponentBody<any>))).toBe(true);
+		expect(renderRow('e', 1, 'x', 'y')).toBe('v2/e,1,x,y');
 	});
 
 	it('update() swaps the body of live blocks + re-renders', () => {
-		const v1: ComponentBody<any> = ((_props: any, scope: Scope, _extra: any) => {
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf v1';
-			root.textContent = 'A';
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>;
-		const v2: ComponentBody<any> = ((_props: any, scope: Scope, _extra: any) => {
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf v2';
-			root.textContent = 'B';
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>;
+		const v1 = leafBody('<span class="leaf v1"> </span>', () => 'A');
+		const v2 = leafBody('<span class="leaf v2"> </span>', () => 'B');
 
 		const Foo = hmr(v1);
 		const r = mount(Foo);
@@ -301,6 +476,59 @@ describe('hmr — runtime wrapper', () => {
 		expect(r.find('.leaf').classList.contains('v2')).toBe(true);
 
 		r.unmount();
+	});
+
+	it.each([
+		[
+			'a template with several roots',
+			'<><p id="lede">{TEXT}</p><output>{count as string}</output></>',
+		],
+		['a single root', '<p id="lede">{TEXT}<output>{count as string}</output></p>'],
+	])('keeps the outgoing output until the re-render commits (%s)', async (_name, template) => {
+		const source = (text: string) => `
+				import { useState } from 'octane';
+				export function App(props) @{
+					const [count, setCount] = useState(0);
+					props.expose(setCount);
+					props.probe();
+					${template.replace('{TEXT}', `{'${text}'}`)}
+				}
+			`;
+		const initial = await compileHmrComponent(source('before'));
+		const updated = await compileHmrComponent(source('after'));
+		let setCount!: (value: number) => void;
+		let armed = false;
+		const during: { records: MutationRecord[]; text: string }[] = [];
+		const observer = new MutationObserver(() => {});
+		let container!: HTMLElement;
+		const probe = () => {
+			if (armed) during.push({ records: observer.takeRecords(), text: container.textContent! });
+		};
+		const r = mount(initial, { expose: (setter: typeof setCount) => (setCount = setter), probe });
+		container = r.container;
+		try {
+			flushSync(() => setCount(7));
+			const output = r.find('output');
+			observer.observe(container, {
+				subtree: true,
+				childList: true,
+				characterData: true,
+				attributes: true,
+			});
+			armed = true;
+			flushSync(() => {
+				expect((initial as any)[HMR].update(updated)).toBe(true);
+			});
+			// Its re-render rendered over the outgoing output and wrote none of it.
+			expect(during).toEqual([{ records: [], text: 'before7' }]);
+			expect(container.textContent).toBe('after7');
+			expect(r.find('output')).not.toBe(output);
+			flushSync(() => setCount(8));
+			expect(r.find('output').textContent).toBe('8');
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
 	});
 
 	it('replaces compiled static output while preserving hook state', async () => {
@@ -345,7 +573,7 @@ describe('hmr — runtime wrapper', () => {
 			}
 		`);
 		const container = document.createElement('div');
-		container.innerHTML = '<main><p id="lede">before</p></main>';
+		container.innerHTML = '<!--3--><main><p id="lede">before</p></main>';
 		document.body.appendChild(container);
 		const adopted = container.firstElementChild;
 		const root = hydrateRoot(container, initial);
@@ -359,6 +587,59 @@ describe('hmr — runtime wrapper', () => {
 		expect(container.querySelector('#lede')?.textContent).toBe('after');
 		root.unmount();
 		container.remove();
+	});
+
+	it('refreshes a split Hydrate child with current captured props', async () => {
+		const filename = '/src/HydrateHmr.tsrx';
+		const query = './HydrateHmr.tsrx?octane-hydrate=0';
+		const source = (step: number) => `
+			import { Hydrate } from 'octane';
+			import { load } from 'octane/hydration';
+			export function App({ label, ready }) @{
+				<Hydrate when={load()}><span ref={ready}>{label as string} step${step}</span></Hydrate>
+			}
+		`;
+		const [initial, firstEdit, secondEdit] = await Promise.all(
+			[0, 1, 2].map((step) =>
+				compileHmrComponent(source(step), 'default', filename + '?octane-hydrate=0'),
+			),
+		);
+		const server = loadCompiledFixtureSource(source(0), {
+			id: filename,
+			mode: 'server',
+			compileOptions: { hmr: false },
+		});
+		const client = loadCompiledFixtureSource(source(0), {
+			id: filename,
+			mode: 'client',
+			compileOptions: { hmr: false },
+			runtimeModules: { [query]: { default: initial } },
+		});
+		const ready = vi.fn();
+		const props = { label: 'captured', ready };
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server.App, props).html;
+		const serverNode = container.querySelector('span');
+		expect(serverNode?.textContent).toBe('captured step0');
+		document.body.append(container);
+		const errors: unknown[] = [];
+		const root = hydrateRoot(container, client.App, props, {
+			onUncaughtError: (error) => errors.push(error),
+		});
+		try {
+			await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(serverNode));
+			expect(container.querySelector('span')).toBe(serverNode);
+			flushSync(() => expect((initial as any)[HMR].update(firstEdit)).toBe(true));
+			expect(container.textContent).toBe('captured step1');
+			flushSync(() => root.render(client.App, { label: 'fresh', ready }));
+			expect(container.textContent).toBe('fresh step1');
+			flushSync(() => expect((initial as any)[HMR].update(secondEdit)).toBe(true));
+			expect(container.textContent).toBe('fresh step2');
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+			container.remove();
+		}
 	});
 
 	it('mounts a component call introduced by a compiled update', async () => {
@@ -421,6 +702,170 @@ describe('hmr — runtime wrapper', () => {
 
 		expect(r.findAll('.row').map((el) => el.textContent)).toEqual(['v2:a', '(none)']);
 		r.unmount();
+	});
+
+	it('refreshes a return-JSX helper called directly with positional arguments', async () => {
+		// Production has no wrapper, so each call must see exactly the arguments
+		// it was given. The index in the second position must not break the edit.
+		const source = (version: number) => `/** @jsxImportSource octane */
+			export function renderRow(item: string, index: number, ...rest: string[]) {
+				return <li key={item} className="row">{'v${version} ' + item + ' #' + index + ' +' + rest.length + ' ' + rest.join('|')}</li>;
+			}
+			export function App(props: { items: string[] }) {
+				return (
+					<ul>
+						{props.items.map((item, index) =>
+							index === 0 ? renderRow(item, index) : renderRow(item, index, 'x', 'y'),
+						)}
+					</ul>
+				);
+			}
+		`;
+		const hot = webpackHotModule('/src/App.tsx');
+		const r = mount(await hot.load(source(1)), { items: ['a', 'b'] });
+		try {
+			expect(r.findAll('.row').map((el) => el.textContent)).toEqual([
+				'v1 a #0 +0 ',
+				'v1 b #1 +2 x|y',
+			]);
+			await hot.load(source(2));
+			flushSync(() => {});
+			expect(hot.invalidated).toBe(false);
+			expect(r.findAll('.row').map((el) => el.textContent)).toEqual([
+				'v2 a #0 +0 ',
+				'v2 b #1 +2 x|y',
+			]);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('refreshes a component in a root that fell back from hydration', async () => {
+		// The server rendered the other arm, a mismatch with no boundary around
+		// it, so the whole root renders on the client, as in React 19, and none
+		// of the server's nodes stay. The hook keeps Leaf a component with a
+		// Block of its own, which a handoff resets.
+		const source = (label: string) => `
+			import { useState } from 'octane';
+			export function Leaf() @{
+				useState(0);
+				<i>{'${label}'}</i>
+			}
+			function Em() @{
+				<em>{'e'}</em>
+			}
+			export function App(props: { server?: boolean }) @{
+				<div>
+					@if (props.server) {
+						<>
+							<b>{'server'}</b>
+							<Em />
+						</>
+					} @else {
+						<>
+							<Leaf />
+							<Em />
+						</>
+					}
+				</div>
+			}
+		`;
+		const filename = '/src/Rebuilt.tsrx';
+		const server = loadCompiledFixtureSource(source('v1'), { id: filename, mode: 'server' });
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server.App, { server: true }).html;
+		document.body.appendChild(container);
+		const serverNodes = [...container.querySelectorAll('*')];
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const hot = webpackHotModule(filename);
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			await hot.load(source('v1')),
+			{},
+			{
+				onRecoverableError: (error) => recoverable.push(error),
+			},
+		);
+		const children = () => Array.from(container.firstElementChild!.children, (el) => el.outerHTML);
+		try {
+			flushSync(() => {});
+			expect(children()).toEqual(['<i>v1</i>', '<em>e</em>']);
+			expect(serverNodes.filter((node) => node.isConnected)).toEqual([]);
+
+			await hot.load(source('v2'));
+			flushSync(() => {});
+			expect(hot.invalidated).toBe(false);
+			expect(children()).toEqual(['<i>v2</i>', '<em>e</em>']);
+			expect(recoverable).toHaveLength(1);
+		} finally {
+			root.unmount();
+			container.remove();
+			errSpy.mockRestore();
+		}
+	});
+
+	it('refreshes a component that a hydration fallback rendered past the server arm', async () => {
+		// The server arm ends after its Em; the client's adds a Leaf, a mismatch
+		// with no boundary around it, so the whole root renders on the client.
+		// A handoff then resets the Leaf alone.
+		const source = (label: string) => `
+			import { useState } from 'octane';
+			export function Leaf() @{
+				useState(0);
+				<i>{'${label}'}</i>
+			}
+			function Em() @{
+				<em>{'e'}</em>
+			}
+			export function App(props: { server?: boolean }) @{
+				<div>
+					@if (props.server) {
+						<>
+							<Em />
+						</>
+					} @else {
+						<>
+							<Em />
+							<Leaf />
+						</>
+					}
+				</div>
+			}
+		`;
+		const filename = '/src/Appended.tsrx';
+		const server = loadCompiledFixtureSource(source('v1'), { id: filename, mode: 'server' });
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server.App, { server: true }).html;
+		document.body.appendChild(container);
+		const serverNodes = [...container.querySelectorAll('*')];
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const hot = webpackHotModule(filename);
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			await hot.load(source('v1')),
+			{},
+			{
+				onRecoverableError: (error) => recoverable.push(error),
+			},
+		);
+		const children = () => Array.from(container.firstElementChild!.children, (el) => el.outerHTML);
+		try {
+			flushSync(() => {});
+			expect(children()).toEqual(['<em>e</em>', '<i>v1</i>']);
+			expect(serverNodes.filter((node) => node.isConnected)).toEqual([]);
+
+			await hot.load(source('v2'));
+			flushSync(() => {});
+			expect(hot.invalidated).toBe(false);
+			expect(children()).toEqual(['<em>e</em>', '<i>v2</i>']);
+			expect(recoverable).toHaveLength(1);
+		} finally {
+			root.unmount();
+			container.remove();
+			errSpy.mockRestore();
+		}
 	});
 
 	it('refreshes a compiled child in place without duplicating its single root', async () => {
@@ -680,6 +1125,83 @@ describe('hmr — runtime wrapper', () => {
 		r.unmount();
 	});
 
+	// #3479: a Strong module's development build registers each component's
+	// long-task advice as it evaluates, so the edited module's registrations
+	// replace the earlier version's, including for a component left with none.
+	it('replaces the long-task advice an earlier Strong module version registered', async () => {
+		let clock = 0;
+		const modules = {
+			'./clock': {
+				record() {},
+				work(ms: number) {
+					clock += ms;
+				},
+			},
+		};
+		const source = (effects: string) => `'use strong';
+import { useEffect } from 'octane';
+import { record, work } from './clock';
+export function App(props: { steps: number }) @{
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});${effects}
+	<p>{String(props.steps)}</p>
+}`;
+		const options = { hmr: 'vite', dev: true } as const;
+		const load = (effects: string) =>
+			compileHmrComponent(source(effects), 'App', '/src/Notes.tsrx', modules, options);
+		const nodeEnv = process.env.NODE_ENV;
+		process.env.NODE_ENV = 'development';
+		vi.spyOn(Date, 'now').mockImplementation(() => clock);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			// One effect: the advice names its loop.
+			const initial = await load('');
+			const r = mount(initial, { steps: 10 });
+			flushEffects();
+			// A second, slow effect: the warning cannot tell which effect ran.
+			const updated = await load('\n\tuseEffect(() => work(80));');
+			flushSync(() => {
+				expect((initial as any)[HMR].update(updated)).toBe(true);
+			});
+			flushEffects();
+			r.unmount();
+			expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+				expect.stringContaining(
+					'took 80 ms. The page cannot respond to input during a task over 50 ms. Make the work cheaper, split it up, or move it into a `module worker` block.',
+				),
+			]);
+		} finally {
+			process.env.NODE_ENV = nodeEnv;
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('publishes an edited signal declaration closure during refresh', async () => {
+		const modules = { 'octane/signals': await import('octane/signals') };
+		const source = (suffix: string) => `
+			import { derived$ } from 'octane/signals';
+			export function App(props) @{
+				const label$ = derived$(() => props.label + '${suffix}');
+				<p>{label$.get() as string}</p>
+			}
+		`;
+		const initial = await compileHmrComponent(source(' before'), 'App', '/src/App.tsrx', modules);
+		const updated = await compileHmrComponent(source(' after'), 'App', '/src/App.tsrx', modules);
+		const r = mount(initial, { label: 'a' });
+		expect(r.find('p').textContent).toBe('a before');
+
+		// The captured props are unchanged, but the edited closure replaces the old one.
+		flushSync(() => {
+			expect((initial as any)[HMR].update(updated)).toBe(true);
+		});
+
+		expect(r.find('p').textContent).toBe('a after');
+		r.unmount();
+	});
+
 	it('keeps hook-owned resources active while replacing render-owned output', async () => {
 		const initial = await compileHmrComponent(`
 			import { useEffectEvent } from 'octane';
@@ -736,20 +1258,8 @@ describe('hmr — runtime wrapper', () => {
 	});
 
 	it('rejects an update whose compiled output ABI is incompatible', () => {
-		const v1: ComponentBody<any> = ((_props: any, scope: Scope) => {
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf';
-			root.textContent = 'committed';
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>;
-		const v2: ComponentBody<any> = ((_props: any, scope: Scope) => {
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf';
-			root.textContent = 'incompatible';
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>;
+		const v1 = leafBody('<span class="leaf"> </span>', () => 'committed');
+		const v2 = leafBody('<span class="leaf"> </span>', () => 'incompatible');
 		(v2 as any).__octaneReturnedOutput = true;
 
 		const Foo = hmr(v1);
@@ -764,27 +1274,59 @@ describe('hmr — runtime wrapper', () => {
 		r.unmount();
 	});
 
+	it('reloads instead of swapping a memo template body that gains or loses an early return', async () => {
+		const hot = webpackHotModule('/src/App.tsrx');
+		const source = (guard: string, label: string) =>
+			`import { memo } from 'octane';
+			 export const Panel = memo(function Panel({ shown }: { shown: boolean }) @{
+				${guard}
+				<p>{'${label}'}</p>
+			 });
+			 export function App() @{ <main><Panel shown={true} /></main> }`;
+		const App = await hot.load(source('if (!shown) return null;', 'v1'));
+		const r = mount(App);
+		try {
+			expect(r.find('p').textContent).toBe('v1');
+			for (const [guard, label] of [
+				['', 'v2'],
+				['if (!shown) return null;', 'v3'],
+			]) {
+				hot.invalidated = false;
+				await hot.load(source(guard, label));
+				flushSync(() => {});
+				expect(hot.invalidated).toBe(true);
+				// The declined body is not reused; App mounts the replacement wrapper fresh.
+				expect(r.find('p').textContent).toBe(label);
+			}
+		} finally {
+			r.unmount();
+		}
+	});
+
 	it('preserves hook state across update() — stable Symbol.for keys', () => {
 		// Both bodies use the SAME hook symbol (simulating the compiler's
 		// `Symbol.for('octane:file.tsrx:Foo.useState#0')`-stable emit).
 		const HOOK_SYM = Symbol.for('octane:hmr.test.ts:Counter.useState#0');
-		const v1: ComponentBody<any> = ((_props: any, scope: Scope, _extra: any) => {
+		const v1 = leafBody('<span class="leaf"> </span>', () => {
 			const [n] = useState(0, HOOK_SYM as any);
-			clearBlockRange(scope);
-			const root = document.createElement('span');
-			root.className = 'leaf';
-			root.textContent = 'v1:' + n;
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
-		}) as ComponentBody<any>;
-		const v2: ComponentBody<any> = ((_props: any, scope: Scope, _extra: any) => {
+			return 'v1:' + n;
+		});
+		const bump = template('<button class="leaf" id="bump"> </button>');
+		const v2: ComponentBody<any> = ((_props: any, scope: Scope) => {
 			const [n, setN] = useState(0, HOOK_SYM as any);
-			clearBlockRange(scope);
-			const root = document.createElement('button');
-			root.className = 'leaf';
-			root.id = 'bump';
-			root.textContent = 'v2:' + n;
-			root.onclick = () => setN((c: number) => c + 1);
-			scope.block.parentNode.insertBefore(root, scope.block.endMarker);
+			let bag = scope.slots[0];
+			if (bag === undefined) {
+				const root = clone(bump) as HTMLButtonElement;
+				// The click reads the latest setter from the bag.
+				root.onclick = () => bag.setN((c: number) => c + 1);
+				bag = bagOf(scope, root, { text: root.firstChild, value: undefined, setN });
+			}
+			bag.setN = setN;
+			const value = 'v2:' + n;
+			if (bag.value !== value) {
+				setRenderText(bag.text, value);
+				bag.value = value;
+			}
 		}) as ComponentBody<any>;
 
 		const Counter = hmr(v1);
@@ -841,6 +1383,40 @@ describe('hmr — runtime wrapper', () => {
 		}
 	});
 
+	it('retains an initial snapshot across edits without reusing an earlier mutable ref', async () => {
+		const oldRef = await compileHmrComponent(
+			`"use strong";
+import { useLazyRef } from 'octane';
+export function Value({ report }) @{
+  const initial = useLazyRef(() => ({ label: 'old' }));
+  <button onClick={() => report(initial)}>{'old'}</button>
+}`,
+			'Value',
+		);
+		const source = (version: string) => `"use strong";
+import { useInitialValue } from 'octane';
+export function Value() @{
+  const initial = useInitialValue(() => ({ label: '${version}' }));
+  <button>{('${version}:' + initial.label) as string}</button>
+}`;
+		const first = await compileHmrComponent(source('first'), 'Value');
+		const second = await compileHmrComponent(source('second'), 'Value');
+		const report = vi.fn();
+		const view = mount(oldRef, { report });
+		try {
+			view.click('button');
+			const holder = report.mock.calls[0][0];
+			flushSync(() => expect((oldRef as any)[HMR].update(first)).toBe(true));
+			expect(view.find('button').textContent).toBe('first:first');
+
+			holder.current = { label: 'external' };
+			flushSync(() => expect((oldRef as any)[HMR].update(second)).toBe(true));
+			expect(view.find('button').textContent).toBe('second:first');
+		} finally {
+			view.unmount();
+		}
+	});
+
 	it('webpack HMR preserves named and default wrapper identity across repeated updates', async () => {
 		const { compile } = await import('octane/compiler');
 		const runtime = new Proxy(
@@ -862,7 +1438,7 @@ describe('hmr — runtime wrapper', () => {
 			const transformed =
 				code
 					.replace(
-						/^import\s*\{([\s\S]*?)\}\s*from\s*(['"])octane\2;/m,
+						/^import\s*\{([\s\S]*?)\}\s*from\s*(['"])octane(?:\/internal\/client)?\2;/gm,
 						(_match, imports: string) => {
 							const properties = imports
 								.split(',')
@@ -941,6 +1517,261 @@ describe('hmr — runtime wrapper', () => {
 		expect(webpack).toContain('_$webpackHot.dispose');
 	});
 
+	// Exported `const X = () => <jsx/>` compiled without an accept boundary, so
+	// every edit to such a module reloaded the page.
+	it('hot-updates an exported arrow component in place, keeping its state', async () => {
+		const source = (version: number) => `/** @jsxImportSource octane */
+			import { useState } from 'octane';
+			export const App = () => {
+				const [count, setCount] = useState(0);
+				return <button id="bump" onClick={() => setCount(count + 1)}>{'v${version}:' + count}</button>;
+			};
+		`;
+		const hot = webpackHotModule('/src/App.tsx');
+		const r = mount(await hot.load(source(1)));
+		try {
+			r.click('#bump');
+			expect(r.find('#bump').textContent).toBe('v1:1');
+			await hot.load(source(2));
+			flushSync(() => {});
+			expect(hot.accepted).toBe(true);
+			expect(hot.invalidated).toBe(false);
+			expect(r.find('#bump').textContent).toBe('v2:1');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	// A TypeScript wrapper on the default export must not hide the binding.
+	it.each([
+		['Page'],
+		['Page as typeof Page'],
+		['Page satisfies typeof Page'],
+		['Page!'],
+		['(Page)'],
+	])('hot-updates an arrow component exported through export default %s', async (exported) => {
+		const source = (version: number) => `/** @jsxImportSource octane */
+			const Page = (props: { label: string }) => <p>{'v${version} ' + props.label}</p>;
+			export default ${exported};
+		`;
+		const load = async (version: number) =>
+			(await compileHmrModule(source(version), ['default'], '/src/Page.tsx', {}, { hmr: 'vite' }))[
+				'default'
+			];
+		const initial = await load(1);
+		const r = mount(initial, { label: 'a' });
+		try {
+			expect(r.find('p').textContent).toBe('v1 a');
+			const updated = await load(2);
+			flushSync(() => expect((initial as any)[HMR].update(updated)).toBe(true));
+			expect(r.find('p').textContent).toBe('v2 a');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	// Vite's accept callback compared a wrapped default as an anonymous value,
+	// so it invalidated every update even after the binding was registered.
+	it.each(['Page as typeof Page', 'Page satisfies typeof Page', 'Page!'])(
+		'accepts a Vite update of export default %s without invalidating',
+		async (exported) => {
+			let accept: Parameters<TestHotContext['accept']>[0];
+			let invalidated = false;
+			const data: Record<string, unknown> = {};
+			const load = async (version: number) => {
+				const previousAccept = accept;
+				accept = undefined;
+				const Page = await compileHmrComponent(
+					`/** @jsxImportSource octane */
+					const Page = () => <p>{'v${version}'}</p>;
+					export default ${exported};`,
+					'default',
+					'/src/Page.tsx',
+					{},
+					{
+						hmr: 'vite',
+						hot: {
+							data,
+							dispose() {},
+							accept(callback) {
+								accept = callback;
+							},
+							invalidate() {
+								invalidated = true;
+							},
+						},
+					},
+				);
+				flushSync(() => previousAccept?.({ default: Page }));
+				return Page;
+			};
+			const r = mount(await load(1));
+			try {
+				await load(2);
+				expect(invalidated).toBe(false);
+				expect(r.find('p').textContent).toBe('v2');
+			} finally {
+				r.unmount();
+			}
+		},
+	);
+
+	// `export const X = memo(() => <jsx/>)` compiled without an accept boundary.
+	it.each(['memo', 'aliasedMemo'])(
+		'hot-updates a %s(arrow) export in place, keeping state and its memo wrapper',
+		async (callee) => {
+			const source = (version: number) => `/** @jsxImportSource octane */
+				import { memo, memo as aliasedMemo, useState } from 'octane';
+				export const Item = ${callee}((props: { label: string }) => {
+					const [count, setCount] = useState(0);
+					return <button id="bump" onClick={() => setCount(count + 1)}>{'v${version} ' + props.label + ':' + count}</button>;
+				});
+			`;
+			const data: Record<string, unknown> = {};
+			let accept: Parameters<TestHotContext['accept']>[0];
+			let invalidated = false;
+			const load = async (version: number) => {
+				const previousAccept = accept;
+				accept = undefined;
+				const namespace = await compileHmrModule(
+					source(version),
+					['Item'],
+					'/src/Item.tsx',
+					{},
+					{
+						hmr: 'vite',
+						hot: {
+							data,
+							dispose() {},
+							accept(callback) {
+								accept = callback;
+							},
+							invalidate() {
+								invalidated = true;
+							},
+						},
+					},
+				);
+				flushSync(() => previousAccept?.(namespace));
+				return namespace['Item'];
+			};
+			const Item = await load(1);
+			const r = mount(Item, { label: 'a' });
+			try {
+				r.click('#bump');
+				expect(r.find('#bump').textContent).toBe('v1 a:1');
+				expect(await load(2)).toBe(Item);
+				expect(invalidated).toBe(false);
+				expect(r.find('#bump').textContent).toBe('v2 a:1');
+				expect((Item as any).__memo).toBe(true);
+				r.update(Item, { label: 'b' });
+				expect(r.find('#bump').textContent).toBe('v2 b:1');
+			} finally {
+				r.unmount();
+			}
+		},
+	);
+
+	// A `memo(hmr(fn))` block's body is the memo wrapper, so its hook cleanups
+	// were not kept across a refresh and a retained signal read its disposed scope.
+	it('keeps a hook-owned signal alive across a memo(arrow) refresh', async () => {
+		const modules = { 'octane/signals/client': await import('octane/signals/client') };
+		const source = (version: number) => `/** @jsxImportSource octane */
+			import { memo } from 'octane';
+			import { useSignal$ } from 'octane/signals/client';
+			export const Item = memo(() => {
+				const label$ = useSignal$('kept');
+				return <p>{'v${version} ' + label$.get()}</p>;
+			});
+		`;
+		const Item = await compileHmrComponent(source(1), 'Item', '/src/Item.tsx', modules, {
+			hmr: 'vite',
+		});
+		const updated = await compileHmrComponent(source(2), 'Item', '/src/Item.tsx', modules, {
+			hmr: 'vite',
+		});
+		const r = mount(Item);
+		try {
+			flushSync(() => expect((Item as any).type[HMR].update((updated as any).type)).toBe(true));
+			expect(r.find('p').textContent).toBe('v2 kept');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	// `function X() {…}; export default X` compiled without an accept boundary.
+	it.each([
+		[
+			'/src/Page.tsx',
+			'function Page() { const [n, setN] = useState(0); return <button onClick={() => setN(n + 1)}>{VERSION + n}</button>; }',
+		],
+		[
+			'/src/Page.tsrx',
+			'function Page() @{ const [n, setN] = useState(0); <button onClick={() => setN(n + 1)}>{(VERSION + n) as string}</button> }',
+		],
+	])(
+		'hot-updates a function declaration in %s exported through export default',
+		async (filename, component) => {
+			const data: Record<string, unknown> = {};
+			let accept: Parameters<TestHotContext['accept']>[0];
+			let invalidated = false;
+			const load = async (version: number) => {
+				const previousAccept = accept;
+				accept = undefined;
+				const Page = await compileHmrComponent(
+					`/** @jsxImportSource octane */
+				import { useState } from 'octane';
+				${component.replace('VERSION', `'v${version}:'`)}
+				export default Page;`,
+					'default',
+					filename,
+					{},
+					{
+						hmr: 'vite',
+						hot: {
+							data,
+							dispose() {},
+							accept(callback) {
+								accept = callback;
+							},
+							invalidate() {
+								invalidated = true;
+							},
+						},
+					},
+				);
+				flushSync(() => previousAccept?.({ default: Page }));
+				return Page;
+			};
+			const Page = await load(1);
+			const r = mount(Page);
+			try {
+				r.click('button');
+				expect(r.find('button').textContent).toBe('v1:1');
+				expect(await load(2)).toBe(Page);
+				expect(invalidated).toBe(false);
+				expect(r.find('button').textContent).toBe('v2:1');
+			} finally {
+				r.unmount();
+			}
+		},
+	);
+
+	it('leaves non-component arrow exports unwrapped', async () => {
+		const { compile } = await import('octane/compiler');
+		const source =
+			`export const renderRow = () => <li />;\n` +
+			`export const Label = 'label';\n` +
+			`function helper() { return 1; }\nexport default helper;\n` +
+			`export let Mutable = () => <b />;\n`;
+		const { code } = compile(source, 'file.tsx', { hmr: 'vite' });
+		expect(code).not.toContain('_$hmr(');
+		expect(code).not.toContain('import.meta.hot');
+		const off = compile(`export const Foo = () => <span />;\n`, 'file.tsx').code;
+		expect(off).toContain('export const Foo =');
+		expect(off).not.toContain('import.meta.hot');
+	});
+
 	it('hmr option off → no wrapping, no accept block', async () => {
 		const { compile } = await import('octane/compiler');
 		const src = "export function Foo() @{ <span>{'hi'}</span> }\n";
@@ -949,12 +1780,9 @@ describe('hmr — runtime wrapper', () => {
 		expect(code).not.toMatch(/import\.meta\.hot/);
 	});
 
-	it('hmr option off → proven render-scope hooks use tiny local numbers', async () => {
-		// Only HMR's re-import needs Symbol.for registry identity. Production
-		// component bodies run in a fresh Scope, so direct base hooks need only a
-		// local integer. The app output carries neither a range reservation nor the
-		// module id (an absolute Vite path). Arbitrary helpers and custom-hook
-		// boundaries retain runtime-ranged Symbols.
+	it('hmr option off omits registry identities and source paths for direct hooks', async () => {
+		// Production module ownership must not embed absolute development paths
+		// or retain HMR's global Symbol registry entries.
 		const { compile } = await import('octane/compiler');
 		const src =
 			"import { useState } from 'octane';\n" +
@@ -963,9 +1791,6 @@ describe('hmr — runtime wrapper', () => {
 			'  <button onClick={() => setN(n + 1)}>{n as string}</button>\n' +
 			'}\n';
 		const { code } = compile(src, '/abs/path/to/file.tsrx'); // no { hmr: true }
-		expect(code).toMatch(/useState\(0, 0\)/);
-		expect(code).not.toMatch(/const _h\$\d+ = \d+;/);
-		expect(code).not.toContain('_$hookSlots');
 		expect(code).not.toMatch(/Symbol\(/);
 		expect(code).not.toMatch(/Symbol\.for/);
 		expect(code).not.toMatch(/abs\/path/);
@@ -1011,10 +1836,10 @@ describe('hmr — runtime wrapper', () => {
 			const _$hookSlots = 'user helper';
 			export function helper() { const _h$0 = 'user site'; return useState(1); }`;
 		const full = compile(source, 'slot-names.tsrx', { hmr: false }).code;
-		expect(full).toContain('hookSlots as _$hookSlots$');
-		expect(full).toContain('const _hs$$ = /* @__PURE__ */ _$hookSlots$(1);');
-		expect(full).toMatch(/const _h\$0\$ = \/\* @__PURE__ \*\/ Symbol\(_hs\$\$\);/);
-		expect(full).toContain('useStateWithGetter(1, _h$0$)');
+		expect(full).toContain('hookSlots as _$hookSlots$1');
+		expect(full).toContain('const _hs$$1 = /* @__PURE__ */ _$hookSlots$1(1);');
+		expect(full).toMatch(/const _h\$0\$1 = \/\* @__PURE__ \*\/ Symbol\(_hs\$\$1\);/);
+		expect(full).toContain('useStateWithGetter(1, _h$0$1)');
 
 		const { slotHooks } = await import('../src/compiler/slot-hooks.js');
 		const surgical = slotHooks(source, 'slot-names.ts')!.code;
@@ -1034,8 +1859,8 @@ describe('hmr — runtime wrapper', () => {
 			}`;
 		for (const mode of ['client', 'server'] as const) {
 			const code = compile(source, `slot-helper-${mode}.tsrx`, { mode, hmr: false }).code;
-			expect(code).toContain('hookSlots as _$hookSlots$');
-			expect(code).toContain('/* @__PURE__ */ _$hookSlots$(1)');
+			expect(code).toContain('hookSlots as _$hookSlots$1');
+			expect(code).toContain('/* @__PURE__ */ _$hookSlots$1(1)');
 		}
 	});
 });

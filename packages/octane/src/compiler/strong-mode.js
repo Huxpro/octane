@@ -1,7 +1,61 @@
-import { collectReassignedBindings } from './hook-deps.js';
+import {
+	analyzeStrongHookBindings,
+	analyzeStrongHookPolicies,
+	collectReassignedBindings,
+} from './hook-deps.js';
+import { LAYOUT_SNAPSHOT_HOOKS, REF_HOOKS } from './hook-names.js';
+import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
+import { createRendererRegionResolver } from './renderer-boundaries.js';
+import { analyzeStrongHTML } from './strong-html.js';
+import { analyzeStrongDOM, classifyDomWrite } from './strong-dom.js';
+import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
+import { createStrongTemplatePolicy } from './strong-template-policy.js';
+import { createStrongEffectPolicy } from './strong-effects.js';
+import { analyzeStrongWorkerNotes } from './strong-worker.js';
+import { moveToWorker } from './strong-worker-move.js';
+import {
+	createStrongStatePolicy,
+	SNAPSHOT_MUTATION_MESSAGE,
+	STRONG_SNAPSHOT_MUTATION,
+} from './strong-state.js';
+import { analyzeStrongStateUsage } from './strong-state-usage.js';
+import { analyzeStrongExternalStore } from './strong-external-store.js';
+import {
+	analyzeStrongReact,
+	STRONG_REACT_HOOK_ORDER,
+	STRONG_WRONG_RENDERER_HOOK,
+} from './strong-react.js';
+import { createStrongRenderPolicy } from './strong-render-policy.js';
+import {
+	collectLazyRefIdioms,
+	lazyRefSuggestion,
+	layoutSnapshotEdits,
+	hookImportEditor,
+	readsLayout,
+} from './strong-fixes.js';
+import { strongDocsUrl } from './docs-url.js';
 
+export {
+	STRONG_EFFECT_DATA_FETCH,
+	STRONG_EFFECT_HIDDEN_DEPENDENCY,
+	STRONG_EFFECT_RESOURCE_LEAK,
+} from './strong-effects.js';
+export { STRONG_REACT_HOOK_ORDER, STRONG_WRONG_RENDERER_HOOK };
+
+const LINKED_STATE_EXAMPLE =
+	'For an editable title, useLinkedState(item.id, () => item.title) keeps edits for the same id and resets to the new title when the id changes.';
 const STATE_HOOKS = new Set(['useState', 'useReducer', 'useLinkedState']);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+const SIGNAL_MODULES = new Set([
+	'octane/signals',
+	'octane/signals/client',
+	'octane/signals/server',
+	'octane/signals/core',
+]);
+const DOCUMENT_ELEMENT_PROPERTIES = new Set(['body', 'documentElement', 'head']);
+const DOCUMENT_QUERY_METHODS = new Set(['getElementById', 'querySelector']);
+const DOCUMENT_WRITE_PROPERTIES = new Set(['title', 'cookie']);
+const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'any', 'race']);
 const ARRAY_MUTATORS = new Set([
 	'copyWithin',
 	'fill',
@@ -12,6 +66,25 @@ const ARRAY_MUTATORS = new Set([
 	'sort',
 	'splice',
 	'unshift',
+]);
+const LOCAL_VALUE_HOOKS = new Set([
+	...STATE_HOOKS,
+	'useMemo',
+	'useCallback',
+	'useRef',
+	'useLazyRef',
+	'useInitialValue',
+	'useId',
+	'useEffectEvent',
+	'useDebouncedValue',
+	'useDeferredValue',
+	'useTransition',
+	'useSyncExternalStore',
+	...LAYOUT_SNAPSHOT_HOOKS,
+	'useActionState',
+	'useFormState',
+	'useFormStatus',
+	'useOptimistic',
 ]);
 const FUNCTION_TYPES = new Set([
 	'FunctionDeclaration',
@@ -33,14 +106,118 @@ const NULLISH_VALUE = UNDEFINED_VALUE | NULL_VALUE;
 const FALSY_VALUE = 4;
 const TRUTHY_VALUE = 8;
 const UNKNOWN_VALUE = NULLISH_VALUE | FALSY_VALUE | TRUTHY_VALUE;
+// Ways a statement can finish before its first guaranteed await: by throwing, by
+// return/break/continue, or by completing normally.
+const SYNC_THROW = 1;
+const SYNC_EXIT = 2;
+const SYNC_NORMAL = 4;
+const SYNC_ANY = SYNC_THROW | SYNC_EXIT | SYNC_NORMAL;
 const UNKNOWN_PRIMITIVE = Symbol('unknown primitive');
 const NO_RETURN_VALUE = Symbol('no return value');
+const NORMAL_COMPLETIONS = new Set(['normal']);
 const OTHER_BINDING = { kind: 'other' };
 const SNAPSHOT_BINDING = { kind: 'snapshot' };
-const ARRAY_SNAPSHOT_BINDING = { kind: 'snapshot', array: true };
-const STATE_TUPLE_BINDING = { kind: 'state-tuple', snapshot: SNAPSHOT_BINDING };
-const ARRAY_STATE_TUPLE_BINDING = { kind: 'state-tuple', snapshot: ARRAY_SNAPSHOT_BINDING };
+const STATE_GETTER_BINDING = { kind: 'getter' };
+const PROP_BINDING = { kind: 'prop' };
+const DIRECT_PROP_BINDING = { kind: 'prop', direct: true };
+const HELPER_PROP_BINDING = { kind: 'prop-ref' };
+const COLLECTION_MUTATORS = new Map([
+	['Map', new Set(['set', 'delete', 'clear'])],
+	['Set', new Set(['add', 'delete', 'clear'])],
+]);
+const TARGET_MUTATORS = new Map([
+	['Object', new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'])],
+	['Reflect', new Set(['set', 'deleteProperty', 'defineProperty', 'setPrototypeOf'])],
+]);
+const TRANSITION_START_BINDING = { kind: 'transition-start' };
+const TRANSITION_TUPLE_BINDING = { kind: 'transition-tuple' };
 const UNDEFINED_BINDING = { kind: 'constant', value: UNDEFINED_VALUE, primitive: undefined };
+const GLOBAL_OBJECT_BINDING = { kind: 'global-object' };
+const FETCH_BINDING = { kind: 'fetch' };
+// `handle$.set(value)` writes a signal. It follows the state setter rules, but
+// belongs to no state tuple.
+const SIGNAL_SETTER_BINDING = { kind: 'setter', state: null, signal: true };
+// Array callbacks receive (item, index, array) or (accumulator, item, index, array).
+const ARRAY_CALLBACK_ARGUMENTS = [OTHER_BINDING, OTHER_BINDING, OTHER_BINDING, OTHER_BINDING];
+const AMBIENT_GLOBAL_BINDINGS = new Map(
+	[
+		'window',
+		'document',
+		'localStorage',
+		'sessionStorage',
+		'navigator',
+		'location',
+		'matchMedia',
+	].map((name) => [name, { kind: 'ambient', name }]),
+);
+// Reading a standard language builtin is permitted here. Its calls still
+// follow the separate clock/randomness rules; this is not a purity whitelist.
+const LANGUAGE_GLOBALS = new Set([
+	'undefined',
+	'NaN',
+	'Infinity',
+	'globalThis',
+	'Object',
+	'Function',
+	'Boolean',
+	'Symbol',
+	'Error',
+	'AggregateError',
+	'EvalError',
+	'RangeError',
+	'ReferenceError',
+	'SyntaxError',
+	'TypeError',
+	'URIError',
+	'Number',
+	'BigInt',
+	'Math',
+	'Date',
+	'String',
+	'RegExp',
+	'Array',
+	'Int8Array',
+	'Uint8Array',
+	'Uint8ClampedArray',
+	'Int16Array',
+	'Uint16Array',
+	'Int32Array',
+	'Uint32Array',
+	'BigInt64Array',
+	'BigUint64Array',
+	'Float16Array',
+	'Float32Array',
+	'Float64Array',
+	'Map',
+	'Set',
+	'WeakMap',
+	'WeakSet',
+	'ArrayBuffer',
+	'SharedArrayBuffer',
+	'DataView',
+	'Atomics',
+	'JSON',
+	'Promise',
+	'Reflect',
+	'Proxy',
+	'WeakRef',
+	'FinalizationRegistry',
+	'Intl',
+	'Iterator',
+	'AsyncIterator',
+	'DisposableStack',
+	'AsyncDisposableStack',
+	'isFinite',
+	'isNaN',
+	'parseFloat',
+	'parseInt',
+	'decodeURI',
+	'decodeURIComponent',
+	'encodeURI',
+	'encodeURIComponent',
+	'escape',
+	'unescape',
+]);
 const SKIP_KEYS = new Set([
 	'type',
 	'start',
@@ -51,19 +228,40 @@ const SKIP_KEYS = new Set([
 	'metadata',
 	'comments',
 	'tokens',
+	'tsrx_tokens',
+	'tsrx_keyword_tokens',
 	'typeAnnotation',
 	'returnType',
 	'typeParameters',
 ]);
 
 export const STRONG_RENDER_STATE_UPDATE = 'OCTANE_STRONG_RENDER_STATE_UPDATE';
+export const STRONG_RENDER_STATE_GETTER_CALL = 'OCTANE_STRONG_RENDER_STATE_GETTER_CALL';
+export const STRONG_RENDER_MODULE_STATE_READ = 'OCTANE_STRONG_RENDER_MODULE_STATE_READ';
+export const STRONG_RENDER_MODULE_STATE_WRITE = 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE';
+export const STRONG_RENDER_AMBIENT_READ = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
 export const STRONG_EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
+export const STRONG_REF_STATE_UPDATE = 'OCTANE_STRONG_REF_STATE_UPDATE';
+export const STRONG_FLUSH_SYNC = 'OCTANE_STRONG_FLUSH_SYNC';
 export const STRONG_RENDER_REF_WRITE = 'OCTANE_STRONG_RENDER_REF_WRITE';
+export const STRONG_RENDER_REF_READ = 'OCTANE_STRONG_RENDER_REF_READ';
 export const STRONG_RENDER_SNAPSHOT_MUTATION = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
+export const STRONG_RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
+export const STRONG_RETAINED_ROW_MUTATION = 'OCTANE_STRONG_RETAINED_ROW_MUTATION';
 export const STRONG_RENDER_IMPURE_CALL = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
 export const STRONG_RENDER_EFFECT_EVENT_CALL = 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL';
 export const STRONG_EFFECT_EVENT_DEPENDENCY = 'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY';
+export const STRONG_EFFECT_CHAIN = 'OCTANE_STRONG_EFFECT_CHAIN';
+export const STRONG_LAYOUT_SNAPSHOT_ASYNC = 'OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC';
+export const STRONG_UNLINKED_PROP_STATE = 'OCTANE_STRONG_UNLINKED_PROP_STATE';
 export const STRONG_DIRECTIVE_PLACEMENT = 'OCTANE_STRONG_DIRECTIVE_PLACEMENT';
+export const STRONG_TSX_MODULE = 'OCTANE_STRONG_TSX_MODULE';
+export const STRONG_HOOK_LOCALITY = 'OCTANE_STRONG_HOOK_LOCALITY';
+export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY';
+export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
+export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
+export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
 
 function primitiveValueMask(value) {
 	return value === undefined
@@ -123,18 +321,74 @@ function addPatternNames(pattern, bindings, value, overwrite = true) {
 	}
 }
 
-function bindSnapshotPattern(pattern, value, bind) {
+// Whether a declaration, parameter, import, namespace or catch binding anywhere
+// in the tree binds `name`.
+function bindsName(root, name) {
+	const bindings = new Map();
+	(function collect(node) {
+		if (Array.isArray(node)) {
+			for (const child of node) collect(child);
+			return;
+		}
+		if (node === null || typeof node !== 'object' || typeof node.type !== 'string') return;
+		switch (node.type) {
+			case 'VariableDeclarator':
+				addPatternNames(node.id, bindings, true);
+				break;
+			case 'FunctionDeclaration':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression':
+				addPatternNames(node.id, bindings, true);
+				for (const parameter of node.params ?? []) addPatternNames(parameter, bindings, true);
+				break;
+			case 'ClassDeclaration':
+			case 'ClassExpression':
+			case 'TSEnumDeclaration':
+			case 'TSModuleDeclaration':
+			case 'TSImportEqualsDeclaration':
+				addPatternNames(node.id, bindings, true);
+				break;
+			case 'ImportSpecifier':
+			case 'ImportDefaultSpecifier':
+			case 'ImportNamespaceSpecifier':
+				addPatternNames(node.local, bindings, true);
+				break;
+			case 'CatchClause':
+				addPatternNames(node.param, bindings, true);
+				break;
+		}
+		for (const key in node) {
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) collect(node[key]);
+		}
+	})(root);
+	return bindings.has(name);
+}
+
+// A part of a state value keeps its state identity and stale tag.
+function childSnapshot(value) {
+	if (!value.state) return SNAPSHOT_BINDING;
+	return value.stale === true
+		? { kind: 'snapshot', state: value.state, stale: true }
+		: { kind: 'snapshot', state: value.state };
+}
+
+function bindSnapshotPattern(pattern, value, bind, property = null) {
 	if (pattern?.type === 'Identifier') {
 		bind(pattern, value);
 	} else if (pattern?.type === 'ObjectPattern') {
-		for (const property of pattern.properties ?? []) {
-			if (property.type === 'Property') {
-				bindSnapshotPattern(property.value, SNAPSHOT_BINDING, bind);
+		for (const entry of pattern.properties ?? []) {
+			if (entry.type === 'Property') {
+				bindSnapshotPattern(
+					entry.value,
+					property?.(value, entry) ?? childSnapshot(value),
+					bind,
+					property,
+				);
 			}
 		}
 	} else if (pattern?.type === 'ArrayPattern') {
 		for (const element of pattern.elements ?? []) {
-			bindSnapshotPattern(element, SNAPSHOT_BINDING, bind);
+			bindSnapshotPattern(element, childSnapshot(value), bind, property);
 		}
 	}
 	// Rest copies and default expressions can produce new mutable values.
@@ -149,7 +403,9 @@ function declarationOf(statement) {
 
 function nearestFunctionScope(scope) {
 	let current = scope;
-	while (current?.parent && current.kind !== 'function') current = current.parent;
+	while (current?.parent && current.kind !== 'function' && current.kind !== 'retained-row') {
+		current = current.parent;
+	}
 	return current;
 }
 
@@ -193,7 +449,10 @@ function predeclareStatements(statements, scope) {
 	for (const original of statements ?? []) {
 		const node = declarationOf(original);
 		if (node?.type === 'ImportDeclaration') {
-			const octane = node.source?.value === 'octane' && node.importKind !== 'type';
+			const request = node.source?.value;
+			const octane =
+				(request === 'octane' || request === 'octane/server') && node.importKind !== 'type';
+			const signals = SIGNAL_MODULES.has(request) && node.importKind !== 'type';
 			for (const specifier of node.specifiers ?? []) {
 				if (!specifier.local?.name || specifier.importKind === 'type') continue;
 				if (octane && specifier.type === 'ImportNamespaceSpecifier') {
@@ -201,14 +460,26 @@ function predeclareStatements(statements, scope) {
 				} else if (octane && specifier.type === 'ImportSpecifier') {
 					const hook = specifier.imported?.name ?? specifier.imported?.value;
 					scope.bindings.set(specifier.local.name, { kind: 'hook', hook });
+				} else if (signals && specifier.type === 'ImportNamespaceSpecifier') {
+					scope.bindings.set(specifier.local.name, { kind: 'signal-namespace' });
+				} else if (signals && specifier.type === 'ImportSpecifier') {
+					const factory = specifier.imported?.name ?? specifier.imported?.value;
+					if (factory === 'derived$' || factory === 'signal$') {
+						scope.bindings.set(specifier.local.name, { kind: 'signal-factory', factory });
+					} else {
+						scope.bindings.set(specifier.local.name, { kind: 'other' });
+					}
 				} else {
 					scope.bindings.set(specifier.local.name, { kind: 'other' });
 				}
 			}
 		} else if (node?.type === 'VariableDeclaration') {
 			const target = declarationScope(scope, node.kind);
+			const mutable = (node.kind === 'let' || node.kind === 'var') && node.declare !== true;
+			if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 			for (const declaration of node.declarations ?? []) {
 				addPatternNames(declaration.id, target.bindings, OTHER_BINDING, node.kind !== 'var');
+				if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 			}
 		} else if (node?.type === 'FunctionDeclaration' && node.id?.name) {
 			scope.bindings.set(node.id.name, { kind: 'callback', node, scope });
@@ -230,6 +501,7 @@ function createScope(
 		kind,
 		bindings: new BindingMap(parent?.bindings.clock ?? { value: 0 }),
 		isReassigned,
+		hookNames: parent?.hookNames,
 	};
 	for (const param of params) addPatternNames(param, scope.bindings, { kind: 'other' });
 	predeclareStatements(statements, scope);
@@ -254,13 +526,23 @@ function resolve(scope, name) {
 	return null;
 }
 
+function resolveScope(scope, name) {
+	for (let current = scope; current; current = current.parent) {
+		if (current.bindings.has(name)) return current;
+	}
+	return null;
+}
+
 function importedHook(callee, scope) {
+	if (scope.hookNames !== undefined) return scope.hookNames.get(callee) ?? null;
 	const value = unwrap(callee);
 	if (value?.type === 'Identifier') {
 		const binding = resolve(scope, value.name);
 		return binding?.kind === 'hook' ? binding.hook : null;
 	}
-	if (value?.type !== 'MemberExpression' || value.optional === true) return null;
+	// An imported namespace is never nullish. Optional access to its known
+	// hooks has the same execution phase as ordinary namespace access.
+	if (value?.type !== 'MemberExpression') return null;
 	const object = unwrap(value.object);
 	if (object?.type !== 'Identifier' || resolve(scope, object.name)?.kind !== 'namespace') {
 		return null;
@@ -306,8 +588,26 @@ function diagnostic(code, filename, node, message, suggestions = []) {
 	};
 }
 
-function strongDirectives(ast) {
-	let enabled = false;
+/**
+ * Does the module's directive prologue contain `"use strong"`? A directive
+ * anywhere else does not enable Strong mode; compilation reports it as
+ * misplaced instead.
+ *
+ * @param {any} ast
+ * @returns {boolean}
+ */
+export function declaresStrongMode(ast) {
+	for (const statement of ast?.body ?? []) {
+		if (statement.type !== 'ExpressionStatement' || typeof statement.directive !== 'string') {
+			return false;
+		}
+		if (statement.directive === 'use strong') return true;
+	}
+	return false;
+}
+
+function strongDirectives(ast, source) {
+	const enabled = declaresStrongMode(ast);
 	let misplaced = null;
 	let prologue = true;
 	for (const statement of ast?.body ?? []) {
@@ -316,20 +616,862 @@ function strongDirectives(ast) {
 			statement.type === 'ExpressionStatement' &&
 			typeof statement.directive === 'string'
 		) {
-			if (statement.directive === 'use strong') enabled = true;
 			continue;
 		}
 		prologue = false;
-		if (
-			misplaced === null &&
-			statement.type === 'ExpressionStatement' &&
-			statement.expression?.value === 'use strong' &&
-			(statement.expression.raw === '"use strong"' || statement.expression.raw === "'use strong'")
-		) {
+		if (misplaced === null && isStrongDirectiveStatement(statement)) {
 			misplaced = statement.expression;
 		}
 	}
-	return { enabled, misplaced };
+	let nested = null;
+	const first = source.indexOf('use strong');
+	if (
+		misplaced === null &&
+		first !== -1 &&
+		(!enabled || source.indexOf('use strong', first + 1) !== -1)
+	) {
+		for (const statement of ast?.body ?? []) {
+			if (isStrongDirectiveStatement(statement)) continue;
+			nested = nestedStrongDirective(statement);
+			if (nested !== null) break;
+		}
+	}
+	return { enabled, misplaced: misplaced ?? nested, nested: nested !== null };
+}
+
+function isStrongDirectiveStatement(statement) {
+	return (
+		statement.type === 'ExpressionStatement' &&
+		statement.expression?.value === 'use strong' &&
+		(statement.expression.raw === '"use strong"' || statement.expression.raw === "'use strong'")
+	);
+}
+
+// Strong applies per module. A function-body directive would otherwise be ignored
+// and leave the whole module in compat mode with no diagnostic.
+function nestedStrongDirective(node) {
+	if (node === null || typeof node !== 'object') return null;
+	if (Array.isArray(node)) {
+		for (const child of node) {
+			const found = nestedStrongDirective(child);
+			if (found !== null) return found;
+		}
+		return null;
+	}
+	if (isStrongDirectiveStatement(node)) return node.expression;
+	for (const key in node) {
+		if (SKIP_KEYS.has(key) || key.startsWith('_octane')) continue;
+		const found = nestedStrongDirective(node[key]);
+		if (found !== null) return found;
+	}
+	return null;
+}
+
+// Template arms create their own hook lifetimes. A value used only by one arm
+// can be declared there; a value used by siblings belongs to their parent.
+// Keep this source-level check separate from the phase analysis above: it never
+// annotates the parser tree or changes the code emitted for a valid module.
+function strongLocalityDiagnostics(ast, source, filename, isReassigned, hookNames) {
+	const diagnostics = [];
+	const values = [];
+	const effects = [];
+	const handlers = [];
+	const effectByCall = new WeakMap();
+	const valueByCall = new WeakMap();
+	const hostAttributes = new WeakSet();
+	const componentHandlers = new WeakSet();
+	const moduleScope = createScope(null, 'module', ast.body ?? []);
+	moduleScope.hookNames = hookNames;
+	const mayHaveHoistedVars = source.includes('var');
+	let activeHandler = null;
+	let activeDerivedValue = null;
+
+	function predeclareNestedVars(node, functionScope, root = true) {
+		if (node == null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) predeclareNestedVars(child, functionScope, false);
+			return;
+		}
+		if (
+			FUNCTION_TYPES.has(node.type) ||
+			(!root && node.type === 'JSXCodeBlock') ||
+			node.type === 'JSXIfExpression' ||
+			node.type === 'JSXForExpression' ||
+			node.type === 'JSXSwitchExpression' ||
+			node.type === 'JSXTryExpression' ||
+			node.type === 'ClassDeclaration' ||
+			node.type === 'ClassExpression' ||
+			node.type === 'StaticBlock' ||
+			(node.type?.startsWith('TS') && !TRANSPARENT_EXPRESSIONS.has(node.type))
+		)
+			return;
+		if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+			for (const declaration of node.declarations ?? []) {
+				addPatternNames(declaration.id, functionScope.bindings, OTHER_BINDING, false);
+			}
+		}
+		for (const key in node) {
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) {
+				predeclareNestedVars(node[key], functionScope, false);
+			}
+		}
+	}
+
+	function templateArm(node, parent, label, sameLifetime = false) {
+		return { node, parent, label, sameLifetime };
+	}
+
+	function register(statements, scope, region) {
+		if (region === null) return;
+		for (const statement of statements ?? []) {
+			const node = declarationOf(statement);
+			if (node?.type === 'FunctionDeclaration' && node.id?.name) {
+				const handler = { kind: 'locality-handler', node, region, uses: [] };
+				scope.bindings.set(node.id.name, handler);
+				handlers.push(handler);
+			} else if (node?.type === 'VariableDeclaration' && node.kind === 'const') {
+				for (const declaration of node.declarations ?? []) {
+					const init = unwrap(declaration.init);
+					const hook = init?.type === 'CallExpression' ? importedHook(init.callee, scope) : null;
+					if (hook !== null && LOCAL_VALUE_HOOKS.has(hook)) {
+						const value = {
+							kind: 'locality-value',
+							node: init,
+							hook,
+							region,
+							uses: [],
+							dependencies: new Set(),
+							helpers: new Set(),
+						};
+						valueByCall.set(init, value);
+						addPatternNames(declaration.id, scope.bindings, value);
+						values.push(value);
+					} else if (declaration.id?.type === 'Identifier' && FUNCTION_TYPES.has(init?.type)) {
+						const handler = { kind: 'locality-handler', node: declaration, region, uses: [] };
+						scope.bindings.set(declaration.id.name, handler);
+						handlers.push(handler);
+					}
+				}
+			} else if (node?.type === 'ExpressionStatement') {
+				const call = unwrap(node.expression);
+				if (call?.type !== 'CallExpression') continue;
+				const hook = importedHook(call.callee, scope);
+				if (!EFFECT_HOOKS.has(hook)) continue;
+				const effect = { node: call, hook, region, dependencies: new Set(), helpers: new Set() };
+				effectByCall.set(call, effect);
+				effects.push(effect);
+			}
+		}
+	}
+
+	function block(body, parentScope, region, effect = null, template = false, event = null) {
+		const scope = createScope(parentScope, template ? 'function' : 'block', body?.body ?? []);
+		if (template && mayHaveHoistedVars) predeclareNestedVars(body, scope);
+		register(body?.body, scope, region);
+		for (const statement of body?.body ?? []) walk(statement, scope, region, effect, event);
+		if (body?.render) walk(body.render, scope, region, effect, event);
+	}
+
+	function arm(body, scope, parent, directive, label) {
+		if (body == null) return;
+		if (body.type === 'BlockStatement' || body.type === 'JSXCodeBlock') {
+			block(body, scope, templateArm(directive, parent, label), null, true);
+		} else {
+			walk(body, scope, parent);
+		}
+	}
+
+	function conditionalArms(node, scope, region, effect) {
+		walk(node.test, scope, region, effect);
+		arm(node.consequent, scope, region, node, '@if arm');
+		if (node.alternate?.type === 'IfStatement') {
+			conditionalArms(node.alternate, scope, region, effect);
+		} else {
+			arm(node.alternate, scope, region, node, '@else arm');
+		}
+	}
+
+	function useBinding(name, scope, region, effect, event) {
+		const binding = resolve(scope, name);
+		if (binding?.kind === 'locality-value') {
+			if (effect !== null) {
+				effect.dependencies.add(binding);
+			} else if (activeDerivedValue !== null && activeDerivedValue !== binding) {
+				activeDerivedValue.dependencies.add(binding);
+			} else {
+				binding.uses.push(activeHandler ? { viaHandler: activeHandler } : region);
+			}
+		} else if (binding?.kind === 'locality-handler') {
+			if (activeDerivedValue !== null && effect === null) {
+				binding.uses.push({ region, viaHandler: activeHandler, viaDerived: activeDerivedValue });
+				activeDerivedValue.helpers.add(binding);
+			} else {
+				binding.uses.push({ region, event, viaHandler: activeHandler, effect });
+				if (effect !== null) effect.helpers.add(binding);
+			}
+		}
+	}
+
+	function ownsTemplate(body, name) {
+		body = unwrap(body);
+		if (body?.type === 'JSXCodeBlock') return true;
+		if (!/^[A-Z]/.test(name ?? '')) return false;
+		if (body?.type === 'JSXElement' || body?.type === 'JSXFragment') return true;
+		return (
+			body?.type === 'BlockStatement' &&
+			(body.body ?? []).some((statement) => {
+				const argument = statement.type === 'ReturnStatement' ? unwrap(statement.argument) : null;
+				return argument?.type === 'JSXElement' || argument?.type === 'JSXFragment';
+			})
+		);
+	}
+
+	function walkPatternExpressions(pattern, scope, region, effect) {
+		if (pattern == null) return;
+		switch (pattern.type) {
+			case 'AssignmentPattern':
+				walkPatternExpressions(pattern.left, scope, region, effect);
+				walk(pattern.right, scope, region, effect);
+				return;
+			case 'ArrayPattern':
+				for (const element of pattern.elements ?? []) {
+					walkPatternExpressions(element, scope, region, effect);
+				}
+				return;
+			case 'ObjectPattern':
+				for (const property of pattern.properties ?? []) {
+					if (property.type === 'Property') {
+						if (property.computed) walk(property.key, scope, region, effect);
+						walkPatternExpressions(property.value, scope, region, effect);
+					} else walkPatternExpressions(property, scope, region, effect);
+				}
+				return;
+			case 'RestElement':
+				walkPatternExpressions(pattern.argument, scope, region, effect);
+				return;
+			case 'TSParameterProperty':
+				walkPatternExpressions(pattern.parameter, scope, region, effect);
+				return;
+		}
+	}
+
+	function walk(node, scope, region, effect = null, event = null) {
+		if (node == null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) walk(child, scope, region, effect, event);
+			return;
+		}
+		if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
+			walk(node.expression, scope, region, effect, event);
+			return;
+		}
+		if (node.type === 'TSEnumDeclaration') {
+			for (const member of node.body?.members ?? node.members ?? []) {
+				walk(member.initializer, scope, region, effect);
+			}
+			return;
+		}
+		if (node.type === 'TSModuleDeclaration') {
+			walk(node.body, scope, region, effect);
+			return;
+		}
+		if (node.type === 'TSModuleBlock') {
+			const namespaceScope = createScope(scope, 'block', node.body ?? []);
+			for (const statement of node.body ?? []) walk(statement, namespaceScope, region, effect);
+			return;
+		}
+		if (node.type?.startsWith('TS')) return;
+		switch (node.type) {
+			case 'ImportDeclaration':
+			case 'JSXIdentifier':
+			case 'Literal':
+				return;
+			case 'Identifier': {
+				useBinding(node.name, scope, region, effect, event);
+				return;
+			}
+			case 'ExportNamedDeclaration':
+			case 'ExportDefaultDeclaration':
+				walk(node.declaration, scope, region, effect);
+				return;
+			case 'FunctionDeclaration':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression': {
+				const previousHandler = activeHandler;
+				const declared =
+					node.type === 'FunctionDeclaration' && node.id?.name
+						? resolve(scope, node.id.name)
+						: null;
+				const ownTemplate = ownsTemplate(node.body, node.id?.name ?? activeHandler?.node.id?.name);
+				if (ownTemplate) activeHandler = null;
+				else if (declared?.kind === 'locality-handler') activeHandler = declared;
+				try {
+					const body = node.body;
+					// A new component owns its own template; ordinary closures retain the
+					// owner's region so inline event callbacks count as local uses.
+					const owner =
+						ownTemplate || region === null ? templateArm(node, null, 'component') : region;
+					const statements =
+						body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock' ? body.body : [];
+					const functionScope = createScope(scope, 'function', statements, node.params ?? []);
+					if (mayHaveHoistedVars) predeclareNestedVars(body, functionScope);
+					if (node.id?.name) functionScope.bindings.set(node.id.name, OTHER_BINDING);
+					if (ownTemplate || region === null) register(statements, functionScope, owner);
+					const parameterScope = createScope(scope, 'function', [], node.params ?? []);
+					for (const parameter of node.params ?? []) {
+						walkPatternExpressions(parameter, parameterScope, region, effect);
+					}
+					if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
+						for (const statement of statements ?? [])
+							walk(statement, functionScope, owner, effect, event);
+						if (body.render) walk(body.render, functionScope, owner, effect, event);
+					} else {
+						walk(body, functionScope, owner, effect, event);
+					}
+					return;
+				} finally {
+					activeHandler = previousHandler;
+				}
+			}
+			case 'BlockStatement':
+				block(node, scope, region, effect, false, event);
+				return;
+			case 'JSXCodeBlock':
+				block(node, scope, templateArm(node, region, '@{} block', true), effect, true, event);
+				return;
+			case 'CatchClause': {
+				const catchScope = createScope(scope, 'block', [], [node.param]);
+				walkPatternExpressions(node.param, catchScope, region, effect);
+				walk(node.body, catchScope, region, effect);
+				return;
+			}
+			case 'ForStatement': {
+				const loopScope = createScope(
+					scope,
+					'block',
+					node.init?.type === 'VariableDeclaration' ? [node.init] : [],
+				);
+				walk(node.init, loopScope, region, effect);
+				walk(node.test, loopScope, region, effect);
+				walk(node.update, loopScope, region, effect);
+				walk(node.body, loopScope, region, effect);
+				return;
+			}
+			case 'ForInStatement':
+			case 'ForOfStatement': {
+				walk(node.right, scope, region, effect);
+				const loopScope = createScope(
+					scope,
+					'block',
+					node.left?.type === 'VariableDeclaration' ? [node.left] : [],
+				);
+				walk(node.left, loopScope, region, effect);
+				walk(node.body, loopScope, region, effect);
+				return;
+			}
+			case 'SwitchStatement': {
+				walk(node.discriminant, scope, region, effect);
+				const statements = (node.cases ?? []).flatMap((branch) => branch.consequent ?? []);
+				const switchScope = createScope(scope, 'block', statements);
+				register(statements, switchScope, region);
+				for (const branch of node.cases ?? []) {
+					walk(branch.test, switchScope, region, effect);
+					for (const statement of branch.consequent ?? []) {
+						walk(statement, switchScope, region, effect);
+					}
+				}
+				return;
+			}
+			case 'StaticBlock': {
+				const staticScope = createScope(scope, 'block', node.body ?? []);
+				register(node.body, staticScope, region);
+				for (const statement of node.body ?? []) walk(statement, staticScope, region, effect);
+				return;
+			}
+			case 'ClassDeclaration':
+			case 'ClassExpression': {
+				walk(node.superClass, scope, region, effect);
+				const classScope = createScope(scope, 'block', [], node.id ? [node.id] : []);
+				walk(node.body, classScope, region, effect);
+				return;
+			}
+			case 'MethodDefinition':
+			case 'PropertyDefinition':
+			case 'AccessorProperty':
+				if (node.computed) walk(node.key, scope, region, effect);
+				walk(node.value, scope, region, effect);
+				return;
+			case 'LabeledStatement':
+				walk(node.body, scope, region, effect);
+				return;
+			case 'BreakStatement':
+			case 'ContinueStatement':
+				return;
+			case 'JSXIfExpression':
+				conditionalArms(node, scope, region, effect);
+				return;
+			case 'JSXForExpression': {
+				walk(node.right, scope, region, effect);
+				const rowScope = createScope(scope, 'function', [node.left]);
+				addPatternNames(node.index, rowScope.bindings, OTHER_BINDING);
+				for (const declaration of node.left?.declarations ?? []) {
+					walkPatternExpressions(declaration.id, rowScope, region, effect);
+				}
+				walkPatternExpressions(node.index, rowScope, region, effect);
+				walk(node.key, rowScope, region, effect);
+				arm(node.body, rowScope, region, node, '@for row');
+				arm(node.empty, scope, region, node, '@empty arm');
+				return;
+			}
+			case 'JSXSwitchExpression':
+				walk(node.discriminant, scope, region, effect);
+				for (const branch of node.cases ?? []) {
+					walk(branch.test, scope, region, effect);
+					const owner = templateArm(
+						branch,
+						region,
+						branch.test == null ? '@default arm' : '@case arm',
+					);
+					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
+					if (mayHaveHoistedVars) predeclareNestedVars(branch.consequent, caseScope);
+					register(branch.consequent, caseScope, owner);
+					for (const statement of branch.consequent ?? []) walk(statement, caseScope, owner);
+				}
+				return;
+			case 'JSXTryExpression':
+				arm(node.block, scope, region, node, '@try arm');
+				arm(node.pending, scope, region, node, '@pending arm');
+				if (node.handler) {
+					const catchScope = createScope(
+						scope,
+						'block',
+						[],
+						[node.handler.param, node.handler.resetParam],
+					);
+					arm(node.handler.body, catchScope, region, node, '@catch arm');
+				}
+				return;
+			case 'VariableDeclaration':
+				for (const declaration of node.declarations ?? []) {
+					walkPatternExpressions(declaration.id, scope, region, effect);
+					const previousHandler = activeHandler;
+					const declared =
+						declaration.id?.type === 'Identifier' ? resolve(scope, declaration.id.name) : null;
+					if (declared?.kind === 'locality-handler' && declared.node === declaration) {
+						activeHandler = declared;
+					}
+					try {
+						walk(declaration.init, scope, region, effect);
+					} finally {
+						activeHandler = previousHandler;
+					}
+				}
+				return;
+			case 'Property':
+				if (node.computed) walk(node.key, scope, region, effect);
+				walk(node.value, scope, region, effect);
+				return;
+			case 'MemberExpression':
+				walk(node.object, scope, region, effect);
+				if (node.computed) walk(node.property, scope, region, effect);
+				return;
+			case 'JSXElement': {
+				const name = node.openingElement?.name;
+				if (name?.type === 'JSXIdentifier' && /^[a-z]/.test(name.name)) {
+					for (const attribute of node.openingElement.attributes ?? []) {
+						if (attribute.type === 'JSXAttribute') hostAttributes.add(attribute);
+					}
+				}
+				walk(node.openingElement, scope, region, effect);
+				walk(node.children, scope, region, effect);
+				return;
+			}
+			case 'JSXOpeningElement': {
+				let tag = node.name;
+				const member = tag?.type === 'JSXMemberExpression';
+				while (tag?.type === 'JSXMemberExpression') tag = tag.object;
+				if (tag?.type === 'JSXIdentifier' && (member || /^[A-Z]/.test(tag.name))) {
+					const binding = resolve(scope, tag.name);
+					if (!member && binding?.kind === 'locality-handler') componentHandlers.add(binding);
+					useBinding(tag.name, scope, region, effect, null);
+				}
+				walk(node.attributes, scope, region, effect);
+				return;
+			}
+			case 'JSXAttribute': {
+				const name = node.name?.name;
+				const expression = unwrap(node.value?.expression);
+				const attribute =
+					hostAttributes.has(node) &&
+					typeof name === 'string' &&
+					/^on[A-Z]/.test(name) &&
+					(expression?.type === 'Identifier' || FUNCTION_TYPES.has(expression?.type))
+						? node
+						: null;
+				walk(node.value, scope, region, effect, attribute);
+				return;
+			}
+			case 'CallExpression': {
+				const localEffect = effectByCall.get(node) ?? effect;
+				const previousDerived = activeDerivedValue;
+				activeDerivedValue = valueByCall.get(node) ?? previousDerived;
+				try {
+					walk(node.callee, scope, region, localEffect, event);
+					walk(node.arguments, scope, region, localEffect, event);
+				} finally {
+					activeDerivedValue = previousDerived;
+				}
+				return;
+			}
+			case 'MetaProperty':
+				return;
+		}
+		for (const key in node) {
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) {
+				walk(node[key], scope, region, effect, event);
+			}
+		}
+	}
+
+	for (const statement of ast.body ?? []) walk(statement, moduleScope, null);
+
+	function within(region, ancestor) {
+		for (let current = region; current !== null; current = current.parent) {
+			if (current === ancestor) return true;
+		}
+		return false;
+	}
+
+	// A hook, the callbacks that capture it, and effects that observe it must
+	// agree on one owner. Grouping these dependencies once avoids repeatedly
+	// recalculating every owner for a chain of effects.
+	// Only referenced helpers constrain ownership. An unused closure can read
+	// several hooks needed by separate blocks without sharing their lifetime.
+	const consumedHandlers = new Set();
+	const capturedHandlers = new Map();
+	for (const handler of handlers) {
+		if (componentHandlers.has(handler)) consumedHandlers.add(handler);
+		for (const use of handler.uses) {
+			if (use.viaHandler) {
+				let captured = capturedHandlers.get(use.viaHandler);
+				if (captured === undefined) capturedHandlers.set(use.viaHandler, (captured = []));
+				captured.push(handler);
+			} else {
+				consumedHandlers.add(handler);
+			}
+		}
+	}
+	const reachable = [...consumedHandlers];
+	for (let index = 0; index < reachable.length; index++) {
+		for (const captured of capturedHandlers.get(reachable[index]) ?? []) {
+			if (consumedHandlers.has(captured)) continue;
+			consumedHandlers.add(captured);
+			reachable.push(captured);
+		}
+	}
+	const unusedCaptures = new Map();
+	const nodes = [...values, ...effects, ...handlers];
+	const edges = new Map(nodes.map((node) => [node, new Set()]));
+	const directUses = new Map(nodes.map((node) => [node, []]));
+	function connect(left, right) {
+		if (left === right || !edges.has(left) || !edges.has(right)) return;
+		edges.get(left).add(right);
+		edges.get(right).add(left);
+	}
+	for (const value of values) {
+		for (const use of value.uses) {
+			if (use?.viaHandler) {
+				if (consumedHandlers.has(use.viaHandler)) {
+					connect(value, use.viaHandler);
+				} else {
+					let unused = unusedCaptures.get(value);
+					if (unused === undefined) unusedCaptures.set(value, (unused = new Set()));
+					unused.add(use.viaHandler);
+				}
+			} else directUses.get(value).push(use?.region ?? use);
+		}
+		for (const dependency of value.dependencies) connect(value, dependency);
+		for (const helper of value.helpers) connect(value, helper);
+	}
+	for (const effect of effects) {
+		for (const dependency of effect.dependencies) connect(effect, dependency);
+		for (const helper of effect.helpers) connect(effect, helper);
+		// An effect already declared in a nested block uses its dependencies
+		// there. A parent effect can instead move with its dependencies.
+		if (effect.region?.sameLifetime) directUses.get(effect).push(effect.region);
+	}
+	for (const handler of handlers) {
+		for (const use of handler.uses) {
+			if (use.viaHandler) {
+				if (consumedHandlers.has(use.viaHandler)) connect(handler, use.viaHandler);
+			} else if (use.viaDerived) connect(handler, use.viaDerived);
+			else if (use.effect) connect(handler, use.effect);
+			else directUses.get(handler).push(use.region);
+		}
+		// An unused helper does not consume its captured hooks in this region;
+		// keep an actual component reference anchored to its own lifetime.
+		if (componentHandlers.has(handler)) {
+			directUses.get(handler).push(handler.region);
+		}
+	}
+
+	function commonAncestor(left, right) {
+		for (let current = left; current !== null; current = current.parent) {
+			if (within(right, current)) return current;
+		}
+		return null;
+	}
+
+	function canMoveInto(owner, declarationRegion) {
+		for (let current = owner; current !== null; current = current.parent) {
+			if (current === declarationRegion) return true;
+			// A directive arm or keyed row changes hook lifetime. Only a
+			// nested @{} block within the same lifetime can own this value.
+			if (!current.sameLifetime) return false;
+		}
+		return false;
+	}
+
+	const visited = new Set();
+	for (const node of nodes) {
+		if (visited.has(node)) continue;
+		const group = [];
+		const pending = [node];
+		visited.add(node);
+		while (pending.length > 0) {
+			const member = pending.pop();
+			group.push(member);
+			for (const neighbor of edges.get(member)) {
+				if (visited.has(neighbor)) continue;
+				visited.add(neighbor);
+				pending.push(neighbor);
+			}
+		}
+		let common;
+		for (const member of group) {
+			for (const use of directUses.get(member)) {
+				common = common === undefined ? use : commonAncestor(common, use);
+			}
+		}
+		if (common == null) continue;
+		let owner = common;
+		while (owner !== null && !group.every((member) => canMoveInto(owner, member.region))) {
+			owner = owner.parent;
+		}
+		if (owner === null) continue;
+		// A rewritten function declaration is not a stable capture of the hook
+		// values seen in its original body. Check this only for candidate moves,
+		// leaving the expensive reassignment scan lazy on ordinary modules.
+		if (
+			group.some(
+				(member) =>
+					member.kind === 'locality-handler' &&
+					member.region !== owner &&
+					member.node.type === 'FunctionDeclaration' &&
+					isReassigned(member.node.id),
+			)
+		)
+			continue;
+
+		const toMove = group.filter(
+			(member) => member.kind === 'locality-handler' && member.region !== owner,
+		);
+		const names = toMove
+			.slice(0, 3)
+			.map((helper) => helper.node.id?.name)
+			.filter(Boolean);
+		const helperText =
+			toMove.length === 0
+				? ''
+				: ` and ${toMove.length === 1 ? 'its helper' : 'its helpers'} ${names.join(', ')}${toMove.length > 3 ? ` and ${toMove.length - 3} more` : ''}`;
+		for (const member of group) {
+			if (member.region === owner) continue;
+			if (member.kind === 'locality-value') {
+				const unused = unusedCaptures.get(member);
+				const unusedNames = unused
+					? [...unused].slice(0, 3).map((helper) => helper.node.id.name)
+					: [];
+				const unusedText =
+					unusedNames.length === 0
+						? ''
+						: ` Remove unused ${unused.size === 1 ? 'helper' : 'helpers'} ${unusedNames.join(', ')}${unused.size > 3 ? ` and ${unused.size - 3} more` : ''}, which still ${unused.size === 1 ? 'captures' : 'capture'} this value, before moving it.`;
+				diagnostics.push(
+					diagnostic(
+						STRONG_HOOK_LOCALITY,
+						filename,
+						member.node,
+						`Move ${member.hook}${helperText} into the ${owner.label} at line ${owner.node.loc?.start?.line ?? 1}, before the JSX or local effect that uses its value.${unusedText}`,
+					),
+				);
+			} else if (
+				member.kind !== 'locality-handler' &&
+				(member.dependencies.size > 0 || member.helpers.size > 0)
+			) {
+				diagnostics.push(
+					diagnostic(
+						STRONG_HOOK_LOCALITY,
+						filename,
+						member.node,
+						`Move ${member.hook} into the ${owner.label} at line ${owner.node.loc?.start?.line ?? 1}, beside the local hook values it reads and before that scope's JSX output.`,
+					),
+				);
+			}
+		}
+	}
+	// A callback may safely move beside its sole event even when a hook it
+	// captures is also consumed by the parent or by a sibling block. Determine
+	// handler placement from handler uses separately from hook ownership.
+	const eventHandlers = handlers.filter((handler) => handler.uses.some((use) => use.event != null));
+	if (eventHandlers.length === 0) return diagnostics;
+
+	function mergeOwner(left, right) {
+		if (left === undefined) return right;
+		if (right === undefined) return left;
+		return commonAncestor(left, right);
+	}
+	const eventOwners = new Map();
+	if (
+		eventHandlers.length <= 2 ||
+		!handlers.some((handler) => handler.uses.some((use) => use.viaHandler))
+	) {
+		// A couple of walks, or independent handlers, cost less than building
+		// a graph in the common case.
+		for (const handler of eventHandlers) {
+			const seen = new Set();
+			const pending = [handler];
+			let owner;
+			while (pending.length > 0) {
+				const current = pending.pop();
+				if (seen.has(current)) continue;
+				seen.add(current);
+				if (componentHandlers.has(current) || current.uses.length === 0) {
+					owner = mergeOwner(owner, current.region);
+					continue;
+				}
+				for (const use of current.uses) {
+					if (use.viaHandler) pending.push(use.viaHandler);
+					else owner = mergeOwner(owner, use.viaDerived ? current.region : use.region);
+				}
+			}
+			eventOwners.set(handler, owner);
+		}
+	} else {
+		// A helper can be used by several callbacks, including a recursive cycle.
+		// Collapse those cycles, then inherit the common use region through the
+		// resulting DAG once instead of retraversing a chain for every event.
+		const handlerIndex = new Map(handlers.map((handler, index) => [handler, index]));
+		const dependencies = handlers.map(() => []);
+		const dependents = handlers.map(() => []);
+		const directOwners = new Array(handlers.length);
+		for (let index = 0; index < handlers.length; index++) {
+			const handler = handlers[index];
+			if (componentHandlers.has(handler) || handler.uses.length === 0) {
+				directOwners[index] = handler.region;
+				continue;
+			}
+			for (const use of handler.uses) {
+				if (use.viaHandler) {
+					const target = handlerIndex.get(use.viaHandler);
+					if (target !== undefined) {
+						dependencies[index].push(target);
+						dependents[target].push(index);
+					}
+				} else {
+					directOwners[index] = mergeOwner(
+						directOwners[index],
+						use.viaDerived ? handler.region : use.region,
+					);
+				}
+			}
+		}
+		const visitedHandlers = new Uint8Array(handlers.length);
+		const nextDependency = new Uint32Array(handlers.length);
+		const finishOrder = [];
+		for (let index = 0; index < handlers.length; index++) {
+			if (visitedHandlers[index]) continue;
+			visitedHandlers[index] = 1;
+			const pending = [index];
+			while (pending.length > 0) {
+				const current = pending[pending.length - 1];
+				const target = dependencies[current][nextDependency[current]++];
+				if (target !== undefined) {
+					if (!visitedHandlers[target]) {
+						visitedHandlers[target] = 1;
+						pending.push(target);
+					}
+				} else {
+					finishOrder.push(current);
+					pending.pop();
+				}
+			}
+		}
+		const componentByHandler = new Int32Array(handlers.length).fill(-1);
+		const componentOwners = [];
+		for (let index = finishOrder.length - 1; index >= 0; index--) {
+			const start = finishOrder[index];
+			if (componentByHandler[start] !== -1) continue;
+			const component = componentOwners.length;
+			let owner;
+			const pending = [start];
+			componentByHandler[start] = component;
+			while (pending.length > 0) {
+				const current = pending.pop();
+				owner = mergeOwner(owner, directOwners[current]);
+				for (const previous of dependents[current]) {
+					if (componentByHandler[previous] !== -1) continue;
+					componentByHandler[previous] = component;
+					pending.push(previous);
+				}
+			}
+			componentOwners.push(owner);
+		}
+		const componentDependencies = componentOwners.map(() => new Set());
+		const componentDependents = componentOwners.map(() => []);
+		for (let index = 0; index < handlers.length; index++) {
+			const from = componentByHandler[index];
+			for (const target of dependencies[index]) {
+				const to = componentByHandler[target];
+				if (from === to || componentDependencies[from].has(to)) continue;
+				componentDependencies[from].add(to);
+				componentDependents[to].push(from);
+			}
+		}
+		const remainingDependencies = componentDependencies.map((targets) => targets.size);
+		const ready = [];
+		for (let index = 0; index < remainingDependencies.length; index++) {
+			if (remainingDependencies[index] === 0) ready.push(index);
+		}
+		for (let index = 0; index < ready.length; index++) {
+			const current = ready[index];
+			for (const previous of componentDependents[current]) {
+				componentOwners[previous] = mergeOwner(componentOwners[previous], componentOwners[current]);
+				if (--remainingDependencies[previous] === 0) ready.push(previous);
+			}
+		}
+		for (const handler of eventHandlers) {
+			eventOwners.set(handler, componentOwners[componentByHandler[handlerIndex.get(handler)]]);
+		}
+	}
+	for (const handler of eventHandlers) {
+		let owner = eventOwners.get(handler);
+		while (owner != null && !canMoveInto(owner, handler.region)) owner = owner.parent;
+		if (owner == null || owner === handler.region) continue;
+		if (handler.node.type === 'FunctionDeclaration' && isReassigned(handler.node.id)) continue;
+		const name = handler.node.id?.name;
+		const inlineAlternative =
+			handler.uses.length === 1
+				? ' Alternatively, define the callback inline at that event attribute.'
+				: '';
+		diagnostics.push(
+			diagnostic(
+				STRONG_EVENT_HANDLER_LOCALITY,
+				filename,
+				handler.node,
+				`Move the ${name ?? 'event'} handler into the ${owner.label} at line ${owner.node.loc?.start?.line ?? 1}, before the JSX event attribute that uses it.${inlineAlternative}`,
+			),
+		);
+	}
+	return diagnostics;
 }
 
 /**
@@ -347,19 +1489,58 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return { enabled: false, diagnostics: [] };
 	}
 	const diagnostics = [];
-	const directives = strongDirectives(ast);
+	const directives = strongDirectives(ast, source);
 	if (directives.misplaced !== null) {
 		diagnostics.push(
 			diagnostic(
 				STRONG_DIRECTIVE_PLACEMENT,
 				filename,
 				directives.misplaced,
-				'Place "use strong" at the top of the file, before imports or other code.',
+				directives.nested
+					? '"use strong" applies to a whole module, not one function. Move it to the top of the file, before imports or other code.'
+					: 'Place "use strong" at the top of the file, before imports or other code.',
 			),
 		);
 	}
 	const enabled = options.strong === true || directives.enabled;
 	if (!enabled) return { enabled: false, diagnostics };
+	// Strong code renders through compiled templates, and `.tsx`/`.jsx` JSX
+	// lowers to element descriptors. The rest of the analysis still runs, so
+	// tooling lists everything the converted module has to fix.
+	if (/\.[jt]sx(?:[?#]|$)/.test(filename)) {
+		diagnostics.push(
+			diagnostic(
+				STRONG_TSX_MODULE,
+				filename,
+				ast.body?.find((statement) => statement.directive === 'use strong')?.expression,
+				'`.tsx` and `.jsx` modules cannot be Strong: their JSX lowers to element descriptors instead of compiled templates. Rename the module to `.tsrx` and write its markup as template JSX, with `@if`, `@for`, `@switch`, and `@try` blocks for control flow. A module without JSX can be `.ts`; `root.render(App, props)` renders an entry point without JSX.',
+			),
+		);
+	}
+	// Compiled output keeps import provenance. Diagnostics also check calls
+	// through imports a bundler proved to be built-ins under another name.
+	const emittedHookAnalysis = analyzeStrongHookBindings(ast, options);
+	const strongHookAnalysis = options.builtinHookImports?.length
+		? analyzeStrongHookBindings(ast, options, options.builtinHookImports)
+		: emittedHookAnalysis;
+	const hookNames = new WeakMap();
+	for (const [call, name] of strongHookAnalysis.callNames) {
+		if (
+			LOCAL_VALUE_HOOKS.has(name) ||
+			EFFECT_HOOKS.has(name) ||
+			name === 'useImperativeHandle' ||
+			name === 'memo' ||
+			name === 'lazy'
+		)
+			hookNames.set(call.callee, name);
+	}
+	options = {
+		...options,
+		strongHookAnalysis,
+		rendererRegionResolver:
+			options.rendererRegionResolver ??
+			createRendererRegionResolver(ast, source, filename, options),
+	};
 
 	let reassignedBindings;
 	function isReassigned(identifier) {
@@ -367,13 +1548,92 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return reassignedBindings.has(identifier);
 	}
 	const moduleScope = createScope(null, 'module', ast.body ?? [], [], isReassigned);
+	moduleScope.hookNames = hookNames;
+	const mutableModuleDeclarations = new Map();
+	const moduleDeclaredBindings = new Set();
+	const moduleCollectionKinds = new Map();
+	const reassignedModuleNames = new Map();
+	const moduleAmbientAliases = new Map();
+	const activeAmbientAliases = new Set();
+	function recordModuleAmbientAliases(pattern, initializer, properties = []) {
+		if (pattern?.type === 'Identifier') {
+			moduleAmbientAliases.set(pattern.name, { initializer, properties });
+		} else if (pattern?.type === 'AssignmentPattern') {
+			recordModuleAmbientAliases(pattern.left, initializer, properties);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type === 'Property') {
+					recordModuleAmbientAliases(property.value, initializer, [...properties, property]);
+				}
+			}
+		}
+	}
+	function recordModulePattern(pattern, mutable = false) {
+		if (pattern?.type === 'Identifier') {
+			moduleDeclaredBindings.add(pattern.name);
+			if (mutable) {
+				let declarations = mutableModuleDeclarations.get(pattern.name);
+				if (declarations === undefined) {
+					mutableModuleDeclarations.set(pattern.name, (declarations = []));
+				}
+				declarations.push(pattern);
+			}
+		} else if (pattern?.type === 'AssignmentPattern' || pattern?.type === 'RestElement') {
+			recordModulePattern(pattern.left ?? pattern.argument, mutable);
+		} else if (pattern?.type === 'ArrayPattern') {
+			for (const element of pattern.elements ?? []) recordModulePattern(element, mutable);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				recordModulePattern(property.argument ?? property.value, mutable);
+			}
+		}
+	}
+	function recordMutableModulePattern(pattern) {
+		recordModulePattern(pattern, true);
+	}
+	function moduleCollectionKindOf(expression) {
+		const node = unwrap(expression);
+		if (node?.type === 'ArrayExpression') return 'array';
+		if (node?.type === 'NewExpression') {
+			const callee = unwrap(node.callee);
+			if (callee?.type === 'Identifier') {
+				if (callee.name === 'Array') return 'array';
+				if (callee.name === 'Map' || callee.name === 'Set') return callee.name;
+			}
+		}
+		return null;
+	}
 	const activeCallbacks = new Set();
 	const activeReturnCallbacks = new Set();
 	const callResults = new WeakMap();
+	const stateTuples = new WeakMap();
+	const effectRecords = [];
+	const effectBranchExits = new WeakMap();
+	const unlinkedPropInitializers = new Set();
+	// A synchronous call to a local function records what it returned, so a
+	// custom hook's state tuple or updater keeps its provenance in the caller.
+	const callShapes = new WeakMap();
+	// Each call of a local function owns the state it creates. `stateOwners`
+	// holds the calls whose function bodies are being visited, innermost last.
+	const derivedStates = new WeakMap();
+	const derivedTuples = new WeakMap();
+	const stateOwners = [];
+	let returnCollector = null;
+	let renderOwner = null;
+	let currentEffect = null;
+	// Enclosing switches and loops of the function being visited, innermost
+	// first. Each collects the abort-proof flows that break out of it and, for
+	// a loop, those that continue to its next test.
+	let jumpTargets = null;
+	let pendingLabels = null;
+	let currentFunction = null;
+	let collectEffectReads = true;
+	let effectOwnsWrites = true;
 	const reportedDiagnostics = new WeakMap();
 	const hoistedVarNames = new WeakMap();
 	const mayHaveHoistedVars = source.includes('var');
 	const renderRoots = new WeakSet();
+	let hasNestedCodeBlock = false;
 	const renderOutputs = new WeakMap();
 	function hasRenderOutput(fn) {
 		if (!FUNCTION_TYPES.has(fn?.type)) return false;
@@ -406,7 +1666,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		renderOutputs.set(fn, result);
 		return result;
 	}
+	// Hook-named module functions keep unknown arguments even when they build
+	// JSX: their callers, not props, supply the values.
+	const hookNamedRoots = new WeakSet();
 	function addNamedRenderRoot(fn, name) {
+		if (FUNCTION_TYPES.has(fn?.type) && /^(?:unstable_)?use[A-Z0-9]/.test(name)) {
+			hookNamedRoots.add(fn);
+		}
 		if (
 			FUNCTION_TYPES.has(fn?.type) &&
 			(/^(?:unstable_)?use[A-Z0-9]/.test(name) || (/^[A-Z]/.test(name) && hasRenderOutput(fn)))
@@ -417,7 +1683,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	for (const statement of ast.body ?? []) {
 		const declaration = declarationOf(statement);
 		if (declaration?.type === 'VariableDeclaration') {
+			if (declaration.declare !== true) {
+				for (const binding of declaration.declarations ?? []) {
+					recordModulePattern(binding.id, declaration.kind === 'let');
+					if (binding.id?.type === 'Identifier') {
+						const collectionKind = moduleCollectionKindOf(binding.init);
+						if (collectionKind !== null) moduleCollectionKinds.set(binding.id.name, collectionKind);
+					}
+				}
+			}
 			for (const binding of declaration.declarations ?? []) {
+				const initial = unwrap(binding.init);
+				if (
+					declaration.kind === 'const' &&
+					(initial?.type === 'Identifier' ||
+						initial?.type === 'MemberExpression' ||
+						initial?.type === 'Literal' ||
+						initial?.type === 'TemplateLiteral' ||
+						initial?.type === 'BinaryExpression')
+				) {
+					recordModuleAmbientAliases(binding.id, initial);
+				}
 				if (binding.id?.type === 'Identifier') {
 					addNamedRenderRoot(unwrap(binding.init), binding.id.name);
 				}
@@ -432,20 +1718,83 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let returnCycles = 0;
 	let currentFunctionIsAsync = false;
 	let currentFunctionChecksImpureCalls = false;
+	let currentFunctionChecksRenderReads = false;
+	let insideDerivedCallback = false;
+	let currentRetainedRowScope = null;
+	const templatePolicy = createStrongTemplatePolicy({
+		ast,
+		report,
+		resolve,
+		unwrap,
+		callableValue,
+		staticPrimitiveValue,
+		source,
+		filename,
+		options,
+	});
+	function isGlobalObject(node, scope) {
+		const object = ambientReference(node, scope);
+		return object === GLOBAL_OBJECT_BINDING || object === AMBIENT_GLOBAL_BINDINGS.get('window');
+	}
+	// Module aliases must see hoisted bindings that shadow a global.
+	predeclareHoistedVars(ast, moduleScope);
+	const renderPolicy = createStrongRenderPolicy({
+		ast,
+		moduleScope,
+		report,
+		reportImpureCall,
+		resolve,
+		resolveScope,
+		unwrap,
+		staticPrimitiveValue,
+		isReassigned,
+		isGlobalObject,
+	});
+	const effectPolicy = createStrongEffectPolicy({
+		ast,
+		analysis: strongHookAnalysis.analysis,
+		callNames: strongHookAnalysis.callNames,
+		report,
+	});
+	// Updaters and reducers run while their owner renders, and deferred code
+	// reads a render snapshot that later updates may already have replaced.
+	let insidePureCallback = false;
+	// Functions running synchronously inside an Effect Event invocation. An
+	// Effect Event reads the latest committed values, so state these bodies
+	// capture is current; a snapshot passed in from deferred code is tagged stale.
+	const freshFunctions = new Set();
+	const statePolicy = createStrongStatePolicy({
+		report,
+		resolve,
+		unwrap,
+		createScope,
+		snapshotBinding,
+		callableValue,
+		staticPrimitiveValue,
+		ambientPropertyKey,
+		isGlobalObject,
+		fetchFunction,
+		hookOf: (state) => importedHook(rootState(state)?.callee, moduleScope),
+	});
 
 	function predeclareHoistedVars(node, scope) {
 		if (!mayHaveHoistedVars || node == null) return;
 		let names = hoistedVarNames.get(node);
 		if (names === undefined) {
 			names = new Map();
-			function collect(value) {
+			function collect(value, root = true) {
 				if (value == null || typeof value !== 'object') return;
 				if (Array.isArray(value)) {
-					for (const child of value) collect(child);
+					for (const child of value) collect(child, false);
 					return;
 				}
 				if (
 					FUNCTION_TYPES.has(value.type) ||
+					(!root && value.type === 'JSXCodeBlock') ||
+					value.type === 'JSXIfExpression' ||
+					value.type === 'JSXForExpression' ||
+					value.type === 'JSXSwitchExpression' ||
+					value.type === 'JSXTryExpression' ||
 					value.type === 'ClassDeclaration' ||
 					value.type === 'ClassExpression' ||
 					value.type === 'StaticBlock' ||
@@ -456,44 +1805,636 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (value.type === 'VariableDeclaration' && value.kind === 'var') {
 					for (const declaration of value.declarations ?? []) {
 						addPatternNames(declaration.id, names, OTHER_BINDING);
+						if (scope === moduleScope && value.declare !== true) {
+							recordMutableModulePattern(declaration.id);
+						}
 					}
 				}
 				for (const key in value) {
-					if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) collect(value[key]);
+					if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) collect(value[key], false);
 				}
 			}
 			collect(node);
 			hoistedVarNames.set(node, names);
 		}
+		if (names.size !== 0 && scope.mutableNames === undefined) scope.mutableNames = new Map();
 		for (const name of names.keys()) {
 			if (!scope.bindings.has(name)) scope.bindings.set(name, OTHER_BINDING);
+			scope.mutableNames.set(name, true);
 		}
 	}
-	predeclareHoistedVars(ast, moduleScope);
 
-	function report(code, node, message, suggestions = []) {
+	function report(code, node, message, suggestions = [], severity = 'error') {
+		if (insidePureCallback) {
+			const pure = statePolicy.pureDiagnostic(code);
+			if (pure !== null) {
+				code = pure.code;
+				message = pure.message;
+				suggestions = [];
+			}
+		}
 		let codes = reportedDiagnostics.get(node);
 		if (codes?.has(code)) return;
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
 		codes.add(code);
-		diagnostics.push(diagnostic(code, filename, node, message, suggestions));
+		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
 	}
 
-	function reportSetter(node, phase) {
-		const effect = phase === 'effect';
-		const code = effect ? STRONG_EFFECT_STATE_UPDATE : STRONG_RENDER_STATE_UPDATE;
-		const message = effect
-			? 'Strong mode does not allow synchronous state updates inside effect setup. Derive the value during render or use useLinkedState when state follows another value.'
-			: 'Strong mode does not allow state updates during render. Use useLinkedState when state needs to reset or change with another value.';
-		report(code, node, message, [{ hook: 'useLinkedState' }]);
+	function reportDerivedWrite(node, kind, detail) {
+		const what =
+			kind === 'signal'
+				? 'writing a signal inside `derived$`'
+				: kind === 'state'
+					? 'updating component state inside `derived$`'
+					: `mutating the DOM (\`${detail}\`) inside \`derived$\``;
+		report(
+			STRONG_DERIVED_WRITE,
+			node,
+			`Strong mode does not allow ${what}. A \`derived$\` computation must return a derived value without writing to signals, state, or the DOM. Perform writes from an \`action$\`, event handler, or effect instead.`,
+		);
+	}
+
+	function importedSignalFactory(callee, scope) {
+		const node = unwrap(callee);
+		if (node?.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding?.kind === 'signal-factory' ? binding.factory : null;
+		}
+		if (node?.type === 'MemberExpression') {
+			const object = unwrap(node.object);
+			const key = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (
+				object?.type === 'Identifier' &&
+				resolve(scope, object.name)?.kind === 'signal-namespace' &&
+				(key === 'derived$' || key === 'signal$')
+			) {
+				return key;
+			}
+		}
+		return null;
+	}
+
+	function isDocumentExpression(expression, scope) {
+		const ambient = ambientReference(expression, scope);
+		return ambient?.kind === 'ambient' && ambient.name === 'document';
+	}
+
+	function isDomElementExpression(expression, scope) {
+		const node = unwrap(expression);
+		if (node == null) return false;
+		if (currentRef(node, scope)) return true;
+		if (node.type === 'Identifier') {
+			return resolve(scope, node.name)?.kind === 'dom-element';
+		}
+		if (node.type === 'MemberExpression') {
+			const prop = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (DOCUMENT_ELEMENT_PROPERTIES.has(prop) && isDocumentExpression(node.object, scope)) {
+				return true;
+			}
+		}
+		if (node.type === 'CallExpression') {
+			const callee = unwrap(node.callee);
+			if (callee?.type === 'MemberExpression') {
+				const prop = callee.computed
+					? staticPrimitiveValue(callee.property, scope)
+					: callee.property?.name;
+				if (DOCUMENT_QUERY_METHODS.has(prop) && isDocumentExpression(callee.object, scope)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	function derivedWritePhaseActive(phase) {
+		return insideDerivedCallback && (phase === 'render' || phase === 'deferred');
+	}
+
+	function checkDerivedDomWrite(target, reportNode, args, scope, phase) {
+		if (!derivedWritePhaseActive(phase)) return;
+		const path = [];
+		let current = unwrap(target);
+		while (current?.type === 'MemberExpression') {
+			const prop = current.computed
+				? staticPrimitiveValue(current.property, scope)
+				: current.property?.name;
+			if (typeof prop !== 'string') return;
+			path.unshift(prop);
+			current = unwrap(current.object);
+			if (isDomElementExpression(current, scope)) {
+				if (classifyDomWrite(path, args) !== null) {
+					reportDerivedWrite(reportNode, 'dom', path.join('.'));
+				}
+				return;
+			}
+		}
+		if (
+			args === null &&
+			path.length === 1 &&
+			DOCUMENT_WRITE_PROPERTIES.has(path[0]) &&
+			isDocumentExpression(current, scope)
+		) {
+			reportDerivedWrite(reportNode, 'dom', `document.${path[0]}`);
+		}
+	}
+
+	function reportSetter(node, phase, signal) {
+		if (signal) {
+			if (phase !== 'effect') {
+				// Unlike a state setter, a module signal is in scope for every module
+				// helper, and an ordinary helper may run only from events.
+				if (currentFunctionChecksRenderReads)
+					report(
+						STRONG_RENDER_STATE_UPDATE,
+						node,
+						'Strong mode does not allow signal writes during render. Write the signal from an event handler, or compute the value with derived$ instead of storing it.',
+					);
+			} else if (currentEffect?.ref === true) {
+				report(
+					STRONG_REF_STATE_UPDATE,
+					node,
+					'Strong mode does not allow synchronous signal writes in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
+				);
+			} else {
+				report(
+					STRONG_EFFECT_STATE_UPDATE,
+					node,
+					'Strong mode does not allow synchronous signal writes inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the write, so they count as setup too. Write the signal from the event handler that causes the change, starting any delay there, compute the value with derived$, load it with query$, or render from a DOM measurement with useLayoutSnapshot. Writes from external subscription and interval callbacks stay valid.',
+				);
+			}
+			return;
+		}
+		if (phase !== 'effect') {
+			report(
+				STRONG_RENDER_STATE_UPDATE,
+				node,
+				'Strong mode does not allow state updates during render. Use useLinkedState when state needs to reset or change with another value. Reconcile in the same render. Include each input that changes the result in the source. For an editable title, const [title, setTitle] = useLinkedState<typeof item, string>(item, (next, previous) => previous && previous.source.id === next.id ? previous.value : next.title) keeps edits for the same item and resets on a change of owner.',
+				[{ hook: 'useLinkedState', message: 'Follow the source value with useLinkedState.' }],
+			);
+			return;
+		}
+		// Copying a measurement of the committed DOM into state is the job
+		// useLayoutSnapshot does before paint. The read may sit
+		// in the effect's own setup, or in the function the update runs in: a
+		// helper setup calls, or a microtask or transition callback that still
+		// counts as setup. A setter passed directly as the callback runs in no
+		// function of its own, so the enclosing component's reads do not count.
+		const effect = currentEffect;
+		const measures =
+			effect !== null &&
+			!effect.snapshot &&
+			((effect.callback?.kind === 'callback' && measuresLayout(effect.callback.node)) ||
+				(currentFunction !== effect.caller && measuresLayout(currentFunction)));
+		if (effect?.ref === true) {
+			report(
+				STRONG_REF_STATE_UPDATE,
+				node,
+				measures
+					? 'Strong mode does not allow synchronous state updates in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, and this one copies a DOM measurement into state. Pass a ref object and render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes.'
+					: 'Strong mode does not allow synchronous state updates in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
+				[
+					measures
+						? {
+								hook: 'useLayoutSnapshot',
+								message:
+									'Replace the state and the callback ref with a ref object and useLayoutSnapshot.',
+							}
+						: { hook: 'useRef', message: 'Keep the element in a ref object.' },
+				],
+			);
+			return;
+		}
+		if (measures) {
+			const edits = layoutSnapshotEdits(
+				effect,
+				source,
+				strongHookAnalysis.callNames,
+				snapshotImport,
+			);
+			report(
+				STRONG_EFFECT_STATE_UPDATE,
+				node,
+				'Strong mode does not allow synchronous state updates inside effect setup. This effect copies a DOM measurement into state. Render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes. To measure only when the values the measurement reads change, use useTrackedLayoutSnapshot.',
+				[
+					{
+						hook: 'useLayoutSnapshot',
+						message: 'Replace the state and the effect with useLayoutSnapshot.',
+						...(edits && { edits }),
+					},
+				],
+			);
+			return;
+		}
+		report(
+			STRONG_EFFECT_STATE_UPDATE,
+			node,
+			`Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. To debounce a scalar, use useDebouncedValue(value, delayMs). Derive computed values during render. ${LINKED_STATE_EXAMPLE} Render from a DOM measurement with useLayoutSnapshot.`,
+			[{ hook: 'useLinkedState', message: 'Derive the value, or follow it with useLinkedState.' }],
+		);
+	}
+
+	// flushSync commits so that later code in the same task observes an update.
+	// Render and the lifecycle callbacks of a commit are not such code: the
+	// runtime reports the call there in development too.
+	function reportFlushSync(node, phase) {
+		const where =
+			phase === 'render'
+				? 'during render: Octane cannot commit while a component renders'
+				: phase === 'cleanup'
+					? 'in effect cleanup, a lifecycle callback of the commit'
+					: `in ${currentEffect.ref ? 'a callback ref' : 'effect setup'}, a lifecycle callback of the commit. Callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too`;
+		report(
+			STRONG_FLUSH_SYNC,
+			node,
+			`Strong mode does not allow flushSync ${where}. Call flushSync from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit.`,
+		);
+	}
+
+	function reportStateGetterCall(node) {
+		report(
+			STRONG_RENDER_STATE_GETTER_CALL,
+			node,
+			'Strong mode does not allow calling a state getter during render. Render from the state tuple snapshot; call the getter in an event, effect, or deferred callback for the latest scheduled state.',
+		);
+	}
+
+	function reportModuleStateRead(node) {
+		report(
+			STRONG_RENDER_MODULE_STATE_READ,
+			node,
+			'Strong mode does not allow reading a reassigned module variable during render. Move the value into state or context, or pass an immutable snapshot as a prop.',
+		);
+	}
+
+	function reportModuleStateWrite(node) {
+		report(
+			STRONG_RENDER_MODULE_STATE_WRITE,
+			node,
+			'Strong mode does not allow writing to a module-level variable during render. Renders can run more than once or concurrently across instances; keep per-instance data in state or a ref, or update module state in an event handler or effect.',
+		);
+	}
+
+	function moduleTargetRoot(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') {
+			return resolveScope(scope, node.name) === moduleScope &&
+				moduleDeclaredBindings.has(node.name) &&
+				ambientReference(node, scope) === null &&
+				!isDirectSignalHandleExpression(node)
+				? node
+				: null;
+		}
+		if (node?.type === 'MemberExpression') {
+			return isDirectSignalHandleExpression(node.object)
+				? null
+				: moduleTargetRoot(node.object, scope);
+		}
+		return null;
+	}
+
+	function reportModuleTargetWrite(target, scope) {
+		if (!currentFunctionChecksRenderReads) return;
+		const node = unwrap(target);
+		if (node?.type === 'Identifier' || node?.type === 'MemberExpression') {
+			if (moduleTargetRoot(node, scope) !== null) reportModuleStateWrite(node);
+		}
+	}
+
+	function reportModulePatternWrite(pattern, scope) {
+		if (!currentFunctionChecksRenderReads || pattern == null) return;
+		const node = unwrap(pattern);
+		if (node?.type === 'Identifier' || node?.type === 'MemberExpression') {
+			reportModuleTargetWrite(node, scope);
+		} else if (node?.type === 'AssignmentPattern') {
+			reportModulePatternWrite(node.left, scope);
+		} else if (node?.type === 'RestElement') {
+			reportModulePatternWrite(node.argument, scope);
+		} else if (node?.type === 'ArrayPattern') {
+			for (const element of node.elements ?? []) reportModulePatternWrite(element, scope);
+		} else if (node?.type === 'ObjectPattern') {
+			for (const property of node.properties ?? []) {
+				reportModulePatternWrite(property.argument ?? property.value, scope);
+			}
+		}
+	}
+
+	const declaredLocalCallbacks = new WeakSet();
+	const escapedLocalCallbacks = new Set();
+	const localHelperCallEdges = new Map();
+	const syncCallIdentifiers = new WeakSet();
+	const syncInlineCallbacks = new WeakSet();
+	const pendingLocalReassignments = [];
+	let currentDeferredLocalCallback = null;
+
+	function recordLocalHelperCallEdge(caller, calleeFn) {
+		if (!caller || !calleeFn || caller === calleeFn) return;
+		let edges = localHelperCallEdges.get(caller);
+		if (!edges) {
+			edges = new Set();
+			localHelperCallEdges.set(caller, edges);
+		}
+		edges.add(calleeFn);
+	}
+
+	function isComponentOrHookScope(scope) {
+		for (let current = scope; current && current !== moduleScope; current = current.parent) {
+			if (current.kind === 'function') return current.componentOrHookScope === true;
+		}
+		return false;
+	}
+
+	function isComponentOrHookMutableLocal(name, scope) {
+		const owner = resolveScope(scope, name);
+		return (
+			owner !== null &&
+			owner !== moduleScope &&
+			owner.mutableNames?.has(name) === true &&
+			isComponentOrHookScope(owner)
+		);
+	}
+
+	function reportLocalReassignment(node) {
+		report(
+			STRONG_LOCAL_REASSIGNMENT,
+			node,
+			`Strong mode does not allow reassigning \`${node.name}\` after render; the assignment does not trigger a re-render and the next render resets it. Use \`useState\` or \`useSignal$\` if rendering reads it, or \`useRef\` if only events and effects read it.`,
+		);
+	}
+
+	function reportLocalTargetReassignment(target, scope, phase) {
+		if (phase === 'render' || phase === 'module') return;
+		const node = unwrap(target);
+		if (node?.type !== 'Identifier') return;
+		if (!isComponentOrHookMutableLocal(node.name, scope)) return;
+		pendingLocalReassignments.push({
+			fn: phase === 'deferred' ? null : currentDeferredLocalCallback,
+			node,
+		});
+	}
+
+	function reportLocalPatternReassignment(pattern, scope, phase) {
+		if (phase === 'render' || phase === 'module' || pattern == null) return;
+		const node = unwrap(pattern);
+		if (node?.type === 'Identifier') {
+			reportLocalTargetReassignment(node, scope, phase);
+		} else if (node?.type === 'AssignmentPattern') {
+			reportLocalPatternReassignment(node.left, scope, phase);
+		} else if (node?.type === 'RestElement') {
+			reportLocalPatternReassignment(node.argument, scope, phase);
+		} else if (node?.type === 'ArrayPattern') {
+			for (const element of node.elements ?? [])
+				reportLocalPatternReassignment(element, scope, phase);
+		} else if (node?.type === 'ObjectPattern') {
+			for (const property of node.properties ?? []) {
+				reportLocalPatternReassignment(property.argument ?? property.value, scope, phase);
+			}
+		}
+	}
+
+	function reportAmbientRead(node) {
+		report(
+			STRONG_RENDER_AMBIENT_READ,
+			node,
+			'Strong mode does not allow reading browser globals during render. Use useSyncExternalStore with a server snapshot for live browser state, or read it in an effect or a lazy state initializer. Lazy initializers still need to handle server rendering.',
+		);
+	}
+
+	function ambientMemberBinding(object, key) {
+		if (object === GLOBAL_OBJECT_BINDING || object === AMBIENT_GLOBAL_BINDINGS.get('window')) {
+			if (key === 'globalThis') return GLOBAL_OBJECT_BINDING;
+			return AMBIENT_GLOBAL_BINDINGS.get(key) ?? null;
+		}
+		return null;
+	}
+
+	function ambientKeyValue(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type !== 'Identifier' || resolveScope(scope, node.name) !== moduleScope)
+			return UNKNOWN_PRIMITIVE;
+		const alias = moduleAmbientAliases.get(node.name);
+		if (
+			alias === undefined ||
+			alias.properties.length !== 0 ||
+			activeAmbientAliases.has(node.name)
+		) {
+			return UNKNOWN_PRIMITIVE;
+		}
+		// A render root can appear before the module constant used as its key.
+		activeAmbientAliases.add(node.name);
+		try {
+			return staticPrimitiveValue(alias.initializer, moduleScope, true);
+		} finally {
+			activeAmbientAliases.delete(node.name);
+		}
+	}
+
+	function ambientPropertyKey(property, scope) {
+		const key = property.type === 'Property' ? property.key : property.property;
+		return property.computed ? staticPrimitiveValue(key, scope, true) : (key?.name ?? key?.value);
+	}
+
+	function ambientReference(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
+			const binding = resolve(scope, node.name);
+			if (binding?.kind === 'ambient' || binding === GLOBAL_OBJECT_BINDING) return binding;
+			if (binding === null) {
+				return node.name === 'globalThis'
+					? GLOBAL_OBJECT_BINDING
+					: (AMBIENT_GLOBAL_BINDINGS.get(node.name) ?? null);
+			}
+			const alias = moduleAmbientAliases.get(node.name);
+			if (
+				alias !== undefined &&
+				resolveScope(scope, node.name) === moduleScope &&
+				!activeAmbientAliases.has(node.name)
+			) {
+				// Module functions can precede their const aliases. Resolve only
+				// browser handles, never taint a copied scalar module snapshot.
+				activeAmbientAliases.add(node.name);
+				try {
+					let value = ambientReference(alias.initializer, moduleScope);
+					for (const property of alias.properties) {
+						value = ambientMemberBinding(value, ambientPropertyKey(property, moduleScope));
+					}
+					return value;
+				} finally {
+					activeAmbientAliases.delete(node.name);
+				}
+			}
+			return null;
+		}
+		if (node?.type === 'MemberExpression' || node?.type === 'JSXMemberExpression') {
+			const object = ambientReference(node.object, scope);
+			return object === GLOBAL_OBJECT_BINDING || object === AMBIENT_GLOBAL_BINDINGS.get('window')
+				? ambientMemberBinding(object, ambientPropertyKey(node, scope))
+				: null;
+		}
+		return null;
+	}
+
+	function isAmbientMemberRead(node, scope) {
+		const value = unwrap(node);
+		if (value?.type !== 'MemberExpression' && value?.type !== 'JSXMemberExpression') return false;
+		return (
+			ambientReference(value.object, scope) === GLOBAL_OBJECT_BINDING &&
+			!LANGUAGE_GLOBALS.has(ambientPropertyKey(value, scope))
+		);
+	}
+
+	function bindAmbientPattern(pattern, value, scope, bind) {
+		if (value !== GLOBAL_OBJECT_BINDING && value?.kind !== 'ambient') return;
+		if (pattern?.type === 'Identifier') {
+			bind(pattern, value);
+		} else if (pattern?.type === 'AssignmentPattern') {
+			bindAmbientPattern(pattern.left, value, scope, bind);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type !== 'Property') continue;
+				bindAmbientPattern(
+					property.value,
+					ambientMemberBinding(value, ambientPropertyKey(property, scope)),
+					scope,
+					bind,
+				);
+			}
+		}
+	}
+
+	function mutableModuleRead(name, scope) {
+		const declarations = mutableModuleDeclarations.get(name);
+		if (declarations === undefined || resolveScope(scope, name) !== moduleScope) {
+			return false;
+		}
+		let reassigned = reassignedModuleNames.get(name);
+		if (reassigned === undefined) {
+			reassigned = declarations.some(isReassigned);
+			reassignedModuleNames.set(name, reassigned);
+		}
+		return reassigned;
+	}
+
+	function definitelySkippedOptionalContinuation(expression, scope) {
+		let node = expression;
+		while (node != null) {
+			// Grouping ends the chain; the caller decides whether a grouped
+			// undefined value is itself behind an optional access.
+			if (node.type === 'ChainExpression') return false;
+			if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
+				node = node.expression;
+				continue;
+			}
+			if (node.type !== 'CallExpression' && node.type !== 'MemberExpression') return false;
+			const target = node.type === 'CallExpression' ? node.callee : node.object;
+			if (node.optional === true && definitelyNullishOptionalValue(target, scope)) return true;
+			node = target;
+		}
+		return false;
+	}
+
+	function definitelyNullishOptionalValue(expression, scope) {
+		return (
+			(staticExpressionValue(expression, scope) & ~NULLISH_VALUE) === 0 ||
+			definitelySkippedOptionalContinuation(unwrap(expression), scope)
+		);
+	}
+
+	let snapshotImports;
+	function snapshotImport(scope, state, effect) {
+		const existing = resolve(scope, 'useLayoutSnapshot');
+		if (existing && (existing.kind !== 'hook' || existing.hook !== 'useLayoutSnapshot'))
+			return false;
+		snapshotImports ??= hookImportEditor(ast, source, 'useLayoutSnapshot', [
+			'useState',
+			'useLayoutEffect',
+		]);
+		return snapshotImports([state, effect], existing);
+	}
+
+	const layoutReaders = new WeakMap();
+	function measuresLayout(fn) {
+		if (fn == null) return false;
+		let reads = layoutReaders.get(fn);
+		if (reads === undefined) layoutReaders.set(fn, (reads = readsLayout(fn)));
+		return reads;
+	}
+
+	// React's lazy ref idiom reads and writes `current` during render. Both
+	// reports name useLazyRef; only the first carries the edit, so applying
+	// every suggestion in a file rewrites the idiom once.
+	let lazyRefIdioms = null;
+	const suggestedLazyRefs = new Set();
+	function reportLazyRef(code, node) {
+		lazyRefIdioms ??= collectLazyRefIdioms(ast);
+		const idiom = lazyRefIdioms.get(unwrap(node));
+		if (idiom === undefined) return false;
+		const suggestion = suggestedLazyRefs.has(idiom)
+			? { message: 'Create the value once with useLazyRef.' }
+			: lazyRefSuggestion(idiom, ast, source);
+		suggestedLazyRefs.add(idiom);
+		report(
+			code,
+			node,
+			`Strong mode does not allow initializing ${idiom.name}.current during render. Use useLazyRef(() => value) in place of useRef: it creates the value once, when the ref's hook cell is created.`,
+			[{ hook: 'useLazyRef', ...suggestion }],
+		);
+		return true;
 	}
 
 	function reportRef(node) {
+		if (reportLazyRef(STRONG_RENDER_REF_WRITE, node)) return;
 		report(
 			STRONG_RENDER_REF_WRITE,
 			node,
-			'Strong mode does not allow writing to useRef.current during render. Move the write to an event or effect, or express the value as state.',
+			'Strong mode does not allow writing to useRef.current during render. Move the write to an event or effect, or express the value as state. To create a value once, use useLazyRef(() => value).',
 		);
+	}
+
+	function reportRefRead(node) {
+		if (reportLazyRef(STRONG_RENDER_REF_READ, node)) return;
+		report(
+			STRONG_RENDER_REF_READ,
+			node,
+			'Strong mode does not allow reading useRef.current during render. Read the ref in an event or effect, or use state or useLinkedState for values that drive render output. Render from a DOM measurement with useLayoutSnapshot.',
+		);
+	}
+
+	function isRefObject(value, scope) {
+		const object = unwrap(value);
+		if (object?.type === 'Identifier') return resolve(scope, object.name)?.kind === 'ref';
+		if (object?.type === 'SequenceExpression') {
+			return isRefObject(object.expressions?.[object.expressions.length - 1], scope);
+		}
+		return object?.type === 'CallExpression' && REF_HOOKS.has(importedHook(object.callee, scope));
+	}
+
+	// The argument a call receives at `position`, seen through literal array
+	// spreads: `useState(...[init])` passes `init` exactly as `useState(init)`
+	// does. An opaque spread at or before the position hides it.
+	function argumentAt(args, position) {
+		let current = 0;
+		for (const argument of args ?? []) {
+			if (argument.type !== 'SpreadElement') {
+				if (current++ === position) return argument;
+				continue;
+			}
+			const array = unwrap(argument.argument);
+			if (array?.type !== 'ArrayExpression') return null;
+			for (const element of array.elements) {
+				if (element?.type === 'SpreadElement') return null;
+				if (current++ === position) return element;
+			}
+		}
+		return null;
+	}
+
+	function readCurrentRef(member, scope) {
+		const value = unwrap(member);
+		if (value?.type !== 'MemberExpression') return false;
+		const isCurrent = value.computed
+			? staticPrimitiveValue(value.property, scope) === 'current'
+			: value.property?.type === 'Identifier' && value.property.name === 'current';
+		return isCurrent && isRefObject(value.object, scope);
 	}
 
 	function reportSnapshotMutation(node) {
@@ -504,41 +2445,138 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		);
 	}
 
-	function reportSnapshotWrite(target, scope) {
-		const member = unwrap(target);
-		if (member?.type === 'MemberExpression' && snapshotBinding(member.object, scope) !== null) {
-			reportSnapshotMutation(member);
+	function reportSnapshotMutationIn(node, phase) {
+		if (phase === 'render') reportSnapshotMutation(node);
+		else if (phase !== 'module') report(STRONG_SNAPSHOT_MUTATION, node, SNAPSHOT_MUTATION_MESSAGE);
+	}
+
+	function reportPropMutation(node) {
+		report(
+			STRONG_RENDER_PROP_MUTATION,
+			node,
+			'Strong mode does not allow mutating props during render. Props are read-only inputs owned by the parent; derive a local copy instead (for example `{ ...item }` or `[...items]`), or update the value through a callback prop.',
+		);
+	}
+
+	function directPropBinding(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding === DIRECT_PROP_BINDING || binding === HELPER_PROP_BINDING ? binding : null;
+		}
+		if (node?.type === 'MemberExpression') {
+			return directPropBinding(node.object, scope);
+		}
+		if (node?.type === 'SequenceExpression') {
+			return directPropBinding(node.expressions?.at(-1), scope);
+		}
+		if (node?.type === 'ConditionalExpression') {
+			return directPropBinding(node.consequent, scope) ?? directPropBinding(node.alternate, scope);
+		}
+		if (node?.type === 'LogicalExpression') {
+			return (
+				(node.operator !== '&&' ? directPropBinding(node.left, scope) : null) ??
+				directPropBinding(node.right, scope)
+			);
+		}
+		return null;
+	}
+
+	function isInRenderScope(scope) {
+		for (let current = scope; current && current !== moduleScope; current = current.parent) {
+			if (current.kind === 'function') return current.renderScope === true;
+		}
+		return false;
+	}
+
+	function checkTryJsx(node) {
+		if (node == null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) checkTryJsx(child);
+			return;
+		}
+		if (
+			FUNCTION_TYPES.has(node.type) ||
+			node.type === 'ClassDeclaration' ||
+			node.type === 'ClassExpression' ||
+			node.type === 'JSXTryExpression' ||
+			(node.type?.startsWith('TS') && !TRANSPARENT_EXPRESSIONS.has(node.type))
+		) {
+			return;
+		}
+		if (node.type === 'JSXElement' || node.type === 'JSXFragment' || node.type === 'JSXCodeBlock') {
+			report(
+				STRONG_TRY_JSX,
+				node,
+				'Strong mode does not allow creating JSX inside a JavaScript `try`/`catch` during render; `try`/`catch` cannot catch errors thrown while rendering child components. Use a `@try`/`@catch` template boundary or `<ErrorBoundary>` instead, and keep `try`/`catch` around ordinary non-JSX code.',
+			);
+			return;
+		}
+		for (const key in node) {
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) checkTryJsx(node[key]);
 		}
 	}
 
-	function reportImpureCall(node) {
-		report(
-			STRONG_RENDER_IMPURE_CALL,
-			node,
-			'Strong mode does not allow nondeterministic calls during render. Read time or randomness outside render and pass the result as a prop or state snapshot.',
-		);
+	function reportSnapshotWrite(target, scope, phase) {
+		const member = unwrap(target);
+		if (member?.type !== 'MemberExpression') return;
+		if (snapshotBinding(member.object, scope) !== null) {
+			reportSnapshotMutationIn(member, phase);
+		} else if (
+			phase === 'render' &&
+			currentFunctionChecksRenderReads &&
+			directPropBinding(member.object, scope) !== null
+		) {
+			reportPropMutation(member);
+		}
+	}
+
+	function reportRetainedRowMutation(target, scope) {
+		if (currentRetainedRowScope === null) return;
+		const identifiers = [];
+		function collectWriteRoots(value) {
+			const node = unwrap(value);
+			if (node?.type === 'Identifier') {
+				identifiers.push(node);
+			} else if (node?.type === 'MemberExpression') {
+				collectWriteRoots(node.object);
+			} else if (node?.type === 'AssignmentPattern') {
+				collectWriteRoots(node.left);
+			} else if (node?.type === 'ArrayPattern') {
+				for (const element of node.elements ?? []) collectWriteRoots(element);
+			} else if (node?.type === 'ObjectPattern') {
+				for (const property of node.properties ?? []) {
+					collectWriteRoots(property.argument ?? property.value);
+				}
+			} else if (node?.type === 'RestElement' || node?.type === 'TSParameterProperty') {
+				collectWriteRoots(node.argument ?? node.parameter);
+			}
+		}
+		collectWriteRoots(target);
+		for (const identifier of identifiers) {
+			const owner = resolveScope(scope, identifier.name);
+			for (let outer = currentRetainedRowScope.parent; outer; outer = outer.parent) {
+				if (owner !== outer) continue;
+				report(
+					STRONG_RETAINED_ROW_MUTATION,
+					identifier,
+					'Strong mode does not allow a keyed @for row to mutate a binding declared outside that row. Build mutable data before the @for, or derive each row only from its item and witnessed snapshots.',
+				);
+				return;
+			}
+		}
+	}
+
+	function reportImpureCall(
+		node,
+		message = 'Strong mode does not allow nondeterministic calls during render. Read time or randomness outside render and pass the result as a prop or state snapshot.',
+	) {
+		report(STRONG_RENDER_IMPURE_CALL, node, renderPolicy.impureMessage(node, message));
 	}
 
 	function unshadowedGlobal(node, scope, name) {
 		const value = unwrap(node);
 		return value?.type === 'Identifier' && value.name === name && resolve(scope, name) === null;
-	}
-
-	function impureStandardCall(callee, scope) {
-		if (unshadowedGlobal(callee, scope, 'Date')) return true;
-		if (callee?.type !== 'MemberExpression') return false;
-		const object = unwrap(callee.object);
-		if (
-			object?.type !== 'Identifier' ||
-			(object.name !== 'Date' && object.name !== 'Math' && object.name !== 'performance') ||
-			resolve(scope, object.name) !== null
-		) {
-			return false;
-		}
-		const property = callee.computed
-			? staticPrimitiveValue(callee.property, scope)
-			: callee.property?.name;
-		return object.name === 'Math' ? property === 'random' : property === 'now';
 	}
 
 	function reportEffectEventCall(node) {
@@ -549,12 +2587,49 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		);
 	}
 
+	// Every path through `await argument` waits on work that may be pending:
+	// the path's own evaluation awaits, or the value it awaits may not be settled.
+	// Like `if (c) await work;`, a path that resumes in a microtask keeps the
+	// following code in synchronous setup. A local `const` keeps the paths of
+	// its initializer, which ran earlier in the same function; `followedInits`
+	// stops a self-referencing initializer.
+	const followedInits = new Set();
+	function awaitYields(argument) {
+		const node = unwrap(argument);
+		if (node?.type === 'Identifier') {
+			const init = effectPolicy.localInit(node);
+			if (init !== null && !followedInits.has(init)) {
+				followedInits.add(init);
+				try {
+					return awaitYields(init);
+				} finally {
+					followedInits.delete(init);
+				}
+			}
+		}
+		if (alwaysAwaits(node)) return true;
+		if (node?.type === 'ConditionalExpression' || node?.type === 'LogicalExpression') {
+			const only = effectPolicy.selected(node);
+			if (only !== null) return awaitYields(only);
+			// A falsy left operand of `&&` is the awaited value, and it is never a
+			// thenable: that path resumes in a microtask.
+			if (node.operator === '&&') return false;
+			return node.type === 'ConditionalExpression'
+				? awaitYields(node.consequent) && awaitYields(node.alternate)
+				: awaitYields(node.left) && awaitYields(node.right);
+		}
+		if (node?.type === 'SequenceExpression') return awaitYields(node.expressions?.at(-1));
+		return !effectPolicy.zeroDelayAwait(node);
+	}
+
 	function alwaysAwaits(expression) {
 		const node = unwrap(expression);
 		if (node == null) return false;
 		switch (node.type) {
 			case 'AwaitExpression':
-				return true;
+				// Inside effect-owned work, awaiting a settled value resumes in a
+				// microtask, before the next paint: it does not end synchronous setup.
+				return currentEffect === null || awaitYields(node.argument);
 			case 'SequenceExpression':
 				return (node.expressions ?? []).some(alwaysAwaits);
 			case 'CallExpression':
@@ -577,12 +2652,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				);
 			case 'BinaryExpression':
 				return alwaysAwaits(node.left) || alwaysAwaits(node.right);
-			case 'LogicalExpression':
-				return alwaysAwaits(node.left);
-			case 'ConditionalExpression':
+			case 'LogicalExpression': {
+				// A known left operand decides whether the right one runs.
+				const left = effectPolicy.literal(node.left);
+				const right =
+					left !== null &&
+					(node.operator === '??'
+						? left.value == null
+						: node.operator === '&&'
+							? Boolean(left.value)
+							: !left.value);
+				return alwaysAwaits(node.left) || (right && alwaysAwaits(node.right));
+			}
+			case 'ConditionalExpression': {
+				const test = effectPolicy.literal(node.test);
 				return (
-					alwaysAwaits(node.test) || (alwaysAwaits(node.consequent) && alwaysAwaits(node.alternate))
+					alwaysAwaits(node.test) ||
+					(test === null
+						? alwaysAwaits(node.consequent) && alwaysAwaits(node.alternate)
+						: alwaysAwaits(test.value ? node.consequent : node.alternate))
 				);
+			}
 			case 'UnaryExpression':
 			case 'UpdateExpression':
 				return alwaysAwaits(node.argument);
@@ -702,8 +2792,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (statement.finalizer != null && statementAlwaysAwaits(statement.finalizer)) return 0;
 				return (
 					doWhileSynchronousControl(statement.block, nestedBreaks, nestedLoops, labels) |
-					doWhileSynchronousControl(statement.handler?.body, nestedBreaks, nestedLoops, labels) |
-					doWhileSynchronousControl(statement.finalizer, nestedBreaks, nestedLoops, labels)
+					(catchRunsSynchronously(statement)
+						? doWhileSynchronousControl(statement.handler.body, nestedBreaks, nestedLoops, labels)
+						: 0) |
+					(tryClausesSyncOutcome(statement) !== 0
+						? doWhileSynchronousControl(statement.finalizer, nestedBreaks, nestedLoops, labels)
+						: 0)
 				);
 			default:
 				return 0;
@@ -801,10 +2895,282 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return (
 					(statement.finalizer != null && statementAlwaysAwaits(statement.finalizer)) ||
 					(statementAlwaysAwaits(statement.block) &&
-						(statement.handler == null || statementAlwaysAwaits(statement.handler.body)))
+						(!catchRunsSynchronously(statement) || statementAlwaysAwaits(statement.handler.body)))
 				);
 			default:
 				return false;
+		}
+	}
+
+	// A catch clause runs synchronously only when its try block can throw before
+	// the block's first guaranteed await.
+	function catchRunsSynchronously(statement) {
+		return (
+			statement.handler != null && (statementsSyncOutcome(statement.block?.body) & SYNC_THROW) !== 0
+		);
+	}
+
+	// How the try block, and a catch clause it enters synchronously, can finish
+	// before yielding. A finally clause runs synchronously only when this is nonzero.
+	function tryClausesSyncOutcome(statement) {
+		const block = statementsSyncOutcome(statement.block?.body);
+		if (statement.handler == null || (block & SYNC_THROW) === 0) return block;
+		return (
+			(block & ~SYNC_THROW) |
+			(patternThrowsBeforeAwait(statement.handler.param) ? SYNC_THROW : 0) |
+			statementsSyncOutcome(statement.handler.body?.body)
+		);
+	}
+
+	function statementsSyncOutcome(statements) {
+		let outcome = 0;
+		for (const statement of statements ?? []) {
+			const next = statementSyncOutcome(statement);
+			outcome |= next & ~SYNC_NORMAL;
+			if ((next & SYNC_NORMAL) === 0) return outcome;
+		}
+		return outcome | SYNC_NORMAL;
+	}
+
+	function expressionSyncOutcome(expression) {
+		return (
+			(throwsBeforeAwait(expression) ? SYNC_THROW : 0) |
+			(alwaysAwaits(expression) ? 0 : SYNC_NORMAL)
+		);
+	}
+
+	function statementSyncOutcome(statement) {
+		switch (statement?.type) {
+			case 'FunctionDeclaration':
+				return SYNC_NORMAL;
+			case 'ExpressionStatement':
+				return expressionSyncOutcome(statement.expression);
+			case 'VariableDeclaration': {
+				if (statement.kind !== 'const' && statement.kind !== 'let' && statement.kind !== 'var') {
+					return SYNC_ANY;
+				}
+				let outcome = 0;
+				for (const declaration of statement.declarations ?? []) {
+					if (throwsBeforeAwait(declaration.init)) outcome |= SYNC_THROW;
+					if (alwaysAwaits(declaration.init)) return outcome;
+					if (patternThrowsBeforeAwait(declaration.id)) outcome |= SYNC_THROW;
+					if (patternAlwaysAwaits(declaration.id)) return outcome;
+				}
+				return outcome | SYNC_NORMAL;
+			}
+			case 'ReturnStatement':
+				return (
+					(throwsBeforeAwait(statement.argument) ? SYNC_THROW : 0) |
+					(alwaysAwaits(statement.argument) ? 0 : SYNC_EXIT)
+				);
+			case 'ThrowStatement':
+				return throwsBeforeAwait(statement.argument) || !alwaysAwaits(statement.argument)
+					? SYNC_THROW
+					: 0;
+			case 'BreakStatement':
+			case 'ContinueStatement':
+				return SYNC_EXIT;
+			case 'BlockStatement':
+				return statementsSyncOutcome(statement.body);
+			case 'IfStatement': {
+				const test = expressionSyncOutcome(statement.test);
+				if ((test & SYNC_NORMAL) === 0) return test;
+				return (
+					(test & SYNC_THROW) |
+					statementSyncOutcome(statement.consequent) |
+					(statement.alternate == null ? SYNC_NORMAL : statementSyncOutcome(statement.alternate))
+				);
+			}
+			case 'LabeledStatement': {
+				// A break to this label completes the labeled statement normally.
+				const body = statementSyncOutcome(statement.body);
+				return (body & SYNC_EXIT) !== 0 ? body | SYNC_NORMAL : body;
+			}
+			case 'TryStatement': {
+				const clauses = tryClausesSyncOutcome(statement);
+				if (statement.finalizer == null || clauses === 0) return clauses;
+				// A finally clause that completes normally resumes the pending completion.
+				const finalizer = statementsSyncOutcome(statement.finalizer.body);
+				return (finalizer & ~SYNC_NORMAL) | ((finalizer & SYNC_NORMAL) !== 0 ? clauses : 0);
+			}
+			default:
+				// Loops, switches, classes, using declarations and unmodelled syntax.
+				return SYNC_ANY;
+		}
+	}
+
+	// Whether evaluating an expression can throw before it passes a guaranteed
+	// await. As elsewhere in Strong analysis, property reads and implicit
+	// coercions do not run code; invocations, iteration and unmodelled syntax can.
+	function throwsBeforeAwait(expression) {
+		const node = unwrap(expression);
+		if (node == null) return false;
+		switch (node.type) {
+			case 'Literal':
+			case 'Identifier':
+			case 'ThisExpression':
+			case 'Super':
+			case 'MetaProperty':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression':
+				return false;
+			case 'AwaitExpression':
+				// A settled await in effect work resumes before the next paint, so a
+				// rejection it delivers still reaches a catch during setup.
+				return awaitedOperandThrows(node.argument) || !alwaysAwaits(node);
+			case 'ImportExpression':
+				// Dynamic import reports every failure through its promise.
+				return expressionsThrowBeforeAwait([node.source, node.options]);
+			case 'CallExpression':
+			case 'NewExpression':
+				return invocationThrowsBeforeAwait(node, false);
+			case 'MemberExpression':
+				return (
+					throwsBeforeAwait(node.object) ||
+					(node.computed === true && !alwaysAwaits(node.object) && throwsBeforeAwait(node.property))
+				);
+			case 'SequenceExpression':
+			case 'TemplateLiteral':
+				return expressionsThrowBeforeAwait(node.expressions);
+			case 'ArrayExpression':
+				return expressionsThrowBeforeAwait(node.elements);
+			case 'SpreadElement':
+				// Array and argument spreads run the iterator protocol.
+				return throwsBeforeAwait(node.argument) || !alwaysAwaits(node.argument);
+			case 'ObjectExpression':
+				return expressionsThrowBeforeAwait(
+					(node.properties ?? []).flatMap((property) =>
+						property.type === 'SpreadElement'
+							? [property.argument]
+							: [property.computed === true ? property.key : null, property.value],
+					),
+				);
+			case 'UnaryExpression':
+			case 'UpdateExpression':
+				return throwsBeforeAwait(node.argument);
+			case 'BinaryExpression':
+			case 'LogicalExpression':
+				return expressionsThrowBeforeAwait([node.left, node.right]);
+			case 'ConditionalExpression':
+				return (
+					throwsBeforeAwait(node.test) ||
+					(!alwaysAwaits(node.test) &&
+						(throwsBeforeAwait(node.consequent) || throwsBeforeAwait(node.alternate)))
+				);
+			case 'AssignmentExpression': {
+				const target = unwrap(node.left);
+				if (target?.type !== 'ObjectPattern' && target?.type !== 'ArrayPattern') {
+					return expressionsThrowBeforeAwait([node.left, node.right]);
+				}
+				return (
+					throwsBeforeAwait(node.right) ||
+					(!alwaysAwaits(node.right) && patternThrowsBeforeAwait(target))
+				);
+			}
+			default:
+				// Tagged templates, classes, yield, JSX and unmodelled syntax.
+				return true;
+		}
+	}
+
+	function expressionsThrowBeforeAwait(expressions) {
+		for (const expression of expressions ?? []) {
+			if (throwsBeforeAwait(expression)) return true;
+			if (alwaysAwaits(expression)) return false;
+		}
+		return false;
+	}
+
+	// Strong trusts an awaited call, and each call it chains from through
+	// then/catch/finally, to report failure by rejecting. The callee and the
+	// arguments of those calls still evaluate before the function yields.
+	function awaitedOperandThrows(expression) {
+		const node = unwrap(expression);
+		return node?.type === 'CallExpression' || node?.type === 'NewExpression'
+			? invocationThrowsBeforeAwait(node, true)
+			: throwsBeforeAwait(node);
+	}
+
+	function invocationThrowsBeforeAwait(node, awaited) {
+		const callee = unwrap(node.callee);
+		const chained =
+			awaited &&
+			callee?.type === 'MemberExpression' &&
+			callee.computed !== true &&
+			(callee.property?.name === 'then' ||
+				callee.property?.name === 'catch' ||
+				callee.property?.name === 'finally');
+		if (chained ? awaitedOperandThrows(callee.object) : throwsBeforeAwait(callee)) return true;
+		if (alwaysAwaits(callee)) return false;
+		const combinator = awaited && isPromiseCombinator(callee);
+		for (let index = 0; index < (node.arguments?.length ?? 0); index++) {
+			const argument = node.arguments[index];
+			const elements =
+				combinator && index === 0 && unwrap(argument)?.type === 'ArrayExpression'
+					? unwrap(argument).elements
+					: null;
+			if (elements !== null ? promiseElementsThrow(elements) : throwsBeforeAwait(argument)) {
+				return true;
+			}
+			if (alwaysAwaits(argument)) return false;
+		}
+		return !awaited;
+	}
+
+	// Promise.all, allSettled, any and race consume each element of an array
+	// literal as a promise, so a call written as an element is trusted like the
+	// awaited call. Spread elements still iterate synchronously.
+	function promiseElementsThrow(elements) {
+		for (const element of elements ?? []) {
+			if (
+				element?.type === 'SpreadElement'
+					? throwsBeforeAwait(element)
+					: awaitedOperandThrows(element)
+			) {
+				return true;
+			}
+			if (alwaysAwaits(element)) return false;
+		}
+		return false;
+	}
+
+	let promiseBound;
+	function isPromiseCombinator(callee) {
+		if (
+			callee?.type !== 'MemberExpression' ||
+			callee.computed === true ||
+			unwrap(callee.object)?.type !== 'Identifier' ||
+			unwrap(callee.object).name !== 'Promise' ||
+			!PROMISE_COMBINATORS.has(callee.property?.name)
+		) {
+			return false;
+		}
+		// Any binding named Promise in the module turns the combinator trust off.
+		promiseBound ??= bindsName(ast, 'Promise');
+		return !promiseBound;
+	}
+
+	function patternThrowsBeforeAwait(pattern) {
+		if (pattern == null) return false;
+		switch (pattern.type) {
+			case 'Identifier':
+				return false;
+			case 'ObjectPattern':
+				for (const property of pattern.properties ?? []) {
+					const key = property.computed === true ? property.key : null;
+					if (throwsBeforeAwait(key)) return true;
+					if (alwaysAwaits(key)) return false;
+					const target = property.type === 'RestElement' ? property.argument : property.value;
+					if (patternThrowsBeforeAwait(target)) return true;
+					if (patternAlwaysAwaits(target)) return false;
+				}
+				return false;
+			case 'AssignmentPattern':
+				// A default evaluates only for undefined values, before the binding.
+				return throwsBeforeAwait(pattern.right) || patternThrowsBeforeAwait(pattern.left);
+			default:
+				// Array patterns run the iterator protocol.
+				return true;
 		}
 	}
 
@@ -852,16 +3218,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function visitStatements(statements, scope, phase) {
 		let executionPhase = phase;
+		const guards = currentEffect === null ? undefined : effectPolicy.saveGuards();
 		for (const statement of statements ?? []) {
 			visit(statement, scope, executionPhase);
+			if (executionPhase !== 'render' && executionPhase !== 'effect') {
+				statePolicy.recordUpdate(statement, scope);
+			}
 			if (
 				statement.type === 'ReturnStatement' ||
 				statement.type === 'ThrowStatement' ||
 				statement.type === 'BreakStatement' ||
-				statement.type === 'ContinueStatement'
+				statement.type === 'ContinueStatement' ||
+				(currentEffect !== null && branchAlwaysExits(statement))
 			) {
 				break;
 			}
+			if (currentEffect !== null) effectPolicy.statementGuard(statement, branchAlwaysExits);
 			if (
 				currentFunctionIsAsync &&
 				executionPhase !== 'deferred' &&
@@ -870,6 +3242,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				executionPhase = 'deferred';
 			}
 		}
+		if (guards !== undefined) effectPolicy.restoreGuards(guards);
 		return executionPhase;
 	}
 
@@ -894,6 +3267,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function definitelyDefined(value) {
+		if (value === GLOBAL_OBJECT_BINDING) return true;
 		if (value?.kind === 'constant' && value.primitive !== UNKNOWN_PRIMITIVE) {
 			return value.primitive !== undefined;
 		}
@@ -908,6 +3282,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitParameters(node, parentScope, phase, args) {
 		const parameters = node.params ?? [];
 		const parameterScope = createScope(parentScope, 'function', [], parameters);
+		function bindGetter(identifier, binding) {
+			if (identifier?.type === 'Identifier' && !isReassigned(identifier)) {
+				parameterScope.bindings.set(identifier.name, binding);
+			}
+		}
 		if (
 			node.type === 'FunctionExpression' &&
 			node.id?.name &&
@@ -920,17 +3299,53 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (parameter.type === 'TSParameterProperty') parameter = parameter.parameter;
 			let value = args === null ? OTHER_BINDING : (args[index] ?? UNDEFINED_BINDING);
 			if (parameter.type === 'AssignmentPattern') {
-				visitPatternExpressions(parameter.left, parameterScope, phase);
-				if (!definitelyDefined(value)) visit(parameter.right, parameterScope, phase);
+				const usesDefault = !definitelyDefined(value);
+				if (usesDefault) visit(parameter.right, parameterScope, phase);
+				const defaultValue = usesDefault
+					? expressionBinding(parameter.right, parameterScope)
+					: null;
+				// A default replaces only `undefined`; otherwise the parameter is the
+				// state value the updater, reducer, or helper received.
 				value =
-					value.kind === 'constant' && value.primitive === undefined
-						? expressionBinding(parameter.right, parameterScope)
-						: definitelyDefined(value)
-							? value
-							: OTHER_BINDING;
+					value?.kind === 'prop' || value?.kind === 'snapshot' || value?.kind === 'derived-state'
+						? value
+						: value.kind === 'constant' && value.primitive === undefined
+							? defaultValue
+							: definitelyDefined(value)
+								? value
+								: defaultValue?.kind === 'getter' ||
+									  defaultValue?.kind === 'state-tuple' ||
+									  defaultValue === GLOBAL_OBJECT_BINDING ||
+									  defaultValue?.kind === 'ambient'
+									? defaultValue
+									: OTHER_BINDING;
+				visitPatternExpressions(
+					parameter.left,
+					parameterScope,
+					usesDefault ? phaseAfter(parameter.right, phase) : phase,
+					parameter.left.type === 'ObjectPattern' &&
+						(value?.kind === 'ref' ||
+							(usesDefault && isRefObject(parameter.right, parameterScope))),
+					value,
+				);
+				bindStateGetterPattern(parameter.left, value, parameterScope, bindGetter);
+				bindAmbientPattern(parameter.left, value, parameterScope, bindGetter);
+				if (value?.kind === 'prop')
+					bindPropPattern(parameter.left, bindGetter, value === DIRECT_PROP_BINDING);
+				else if (value === HELPER_PROP_BINDING) bindHelperPropPattern(parameter.left, bindGetter);
 				parameter = parameter.left;
 			} else {
-				visitPatternExpressions(parameter, parameterScope, phase);
+				visitPatternExpressions(parameter, parameterScope, phase, value?.kind === 'ref', value);
+				bindStateGetterPattern(parameter, value, parameterScope, bindGetter);
+				bindAmbientPattern(parameter, value, parameterScope, bindGetter);
+				if (value?.kind === 'prop')
+					bindPropPattern(parameter, bindGetter, value === DIRECT_PROP_BINDING);
+				else if (value === HELPER_PROP_BINDING) bindHelperPropPattern(parameter, bindGetter);
+			}
+			if (value?.kind === 'snapshot' && parameter.type !== 'Identifier') {
+				bindSnapshotPattern(parameter, value, bindGetter, snapshotPatternProperty(parameterScope));
+			} else if (value?.kind === 'state-tuple') {
+				bindTuplePattern(parameter, value, parameterScope, bindGetter);
 			}
 			if (parameter.type === 'Identifier' && !isReassigned(parameter)) {
 				parameterScope.bindings.set(parameter.name, value);
@@ -940,13 +3355,33 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function visitFunction(node, parentScope, phase, args = null) {
+		const enclosingFunction = currentFunction;
+		const enclosingOwner = renderOwner;
+		// A caller resumes synchronously when its callee first yields.
+		const enclosingFlow = effectPolicy.saveFlow();
+		const enclosingJumpTargets = jumpTargets;
+		jumpTargets = null;
+		if (currentEffect !== null && phase === 'effect')
+			effectPolicy.setupFunction(currentEffect, node);
+		currentFunction = node;
+		if (
+			(phase === 'render' && renderOwner === null) ||
+			(!activeCallbacks.has(node) && hasRenderOutput(node))
+		)
+			renderOwner = node;
+		if (args === null && phase === 'render' && hasRenderOutput(node) && !hookNamedRoots.has(node)) {
+			// Component arguments are immutable prop projections. Custom hook
+			// arguments remain unknown unless a caller supplies a proven value.
+			args = (node.params ?? []).map(() => DIRECT_PROP_BINDING);
+		}
 		const enclosingFunctionIsAsync = currentFunctionIsAsync;
 		const enclosingFunctionChecksImpureCalls = currentFunctionChecksImpureCalls;
+		const enclosingFunctionChecksRenderReads = currentFunctionChecksRenderReads;
 		currentFunctionIsAsync = node.async === true;
 		if (phase === 'render' && !activeCallbacks.has(node)) {
 			// Ordinary module helpers may be used only by events. Check their
 			// standard calls when a known render root invokes them synchronously.
-			currentFunctionChecksImpureCalls =
+			currentFunctionChecksImpureCalls = currentFunctionChecksRenderReads =
 				renderRoots.has(node) || node.body?.type === 'JSXCodeBlock';
 		}
 		try {
@@ -969,49 +3404,130 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				predeclareHoistedVars(body, functionScope);
 			}
+			if (phase === 'render' && currentFunctionChecksRenderReads) {
+				functionScope.renderScope = true;
+				if (renderRoots.has(node) || node.body?.type === 'JSXCodeBlock') {
+					functionScope.componentOrHookScope = true;
+				}
+			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
 				const executionPhase = visitStatements(body.body, functionScope, phase);
 				if (body.render) visit(body.render, functionScope, executionPhase);
 			} else {
 				visit(body, functionScope, phase);
+				// An expression body returns its value, so it can supply the cleanup
+				// exactly like a block body's return statement.
+				if (
+					currentEffect !== null &&
+					!currentEffect.snapshot &&
+					effectCallbackIsCurrent(currentEffect.callback)
+				) {
+					markEffectCleanup(body, functionScope);
+				}
+				if (returnCollector?.fn === node) {
+					returnCollector.shapes.push(returnShape(body, functionScope));
+				}
 			}
 		} finally {
+			currentFunction = enclosingFunction;
+			renderOwner = enclosingOwner;
+			effectPolicy.restoreFlow(enclosingFlow);
+			jumpTargets = enclosingJumpTargets;
 			currentFunctionIsAsync = enclosingFunctionIsAsync;
 			currentFunctionChecksImpureCalls = enclosingFunctionChecksImpureCalls;
+			currentFunctionChecksRenderReads = enclosingFunctionChecksRenderReads;
 		}
 	}
 
-	function visitPatternExpressions(pattern, scope, phase) {
+	function visitPatternExpressions(pattern, scope, phase, refSource = false, ambientSource = null) {
 		let executionPhase = phase;
 		if (pattern?.type === 'TSParameterProperty') {
-			return visitPatternExpressions(pattern.parameter, scope, phase);
+			return visitPatternExpressions(pattern.parameter, scope, phase, refSource, ambientSource);
+		} else if (pattern?.type === 'Identifier') {
+			if (executionPhase === 'render') reportRetainedRowMutation(pattern, scope);
 		} else if (pattern?.type === 'AssignmentPattern') {
-			executionPhase = visitPatternExpressions(pattern.left, scope, executionPhase);
+			executionPhase = visitPatternExpressions(
+				pattern.left,
+				scope,
+				executionPhase,
+				refSource,
+				ambientSource,
+			);
 			visit(pattern.right, scope, executionPhase);
 		} else if (pattern?.type === 'ArrayPattern') {
 			for (const element of pattern.elements ?? []) {
 				executionPhase = visitPatternExpressions(element, scope, executionPhase);
 			}
 		} else if (pattern?.type === 'ObjectPattern') {
+			let currentExcluded = false;
 			for (const property of pattern.properties ?? []) {
 				if (property.computed) {
 					visit(property.key, scope, executionPhase);
 					executionPhase = phaseAfter(property.key, executionPhase);
 				}
+				if (
+					ambientSource === GLOBAL_OBJECT_BINDING &&
+					executionPhase === 'render' &&
+					currentFunctionChecksImpureCalls &&
+					(property.type === 'RestElement' ||
+						!LANGUAGE_GLOBALS.has(ambientPropertyKey(property, scope)))
+				) {
+					reportAmbientRead(property.type === 'RestElement' ? property : property.key);
+				}
+				const currentProperty =
+					refSource &&
+					property.type === 'Property' &&
+					(property.computed
+						? staticPrimitiveValue(property.key, scope)
+						: (property.key?.name ?? property.key?.value)) === 'current';
+				if (
+					refSource &&
+					executionPhase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					(currentProperty || (property.type === 'RestElement' && !currentExcluded))
+				) {
+					reportRefRead(currentProperty ? property.key : property);
+				}
+				if (currentProperty) currentExcluded = true;
 				executionPhase = visitPatternExpressions(
 					property.argument ?? property.value,
 					scope,
 					executionPhase,
+					false,
+					ambientSource === null
+						? null
+						: ambientMemberBinding(ambientSource, ambientPropertyKey(property, scope)),
 				);
 			}
 		} else if (pattern?.type === 'RestElement') {
 			executionPhase = visitPatternExpressions(pattern.argument, scope, executionPhase);
 		} else if (pattern?.type === 'MemberExpression') {
-			visit(pattern, scope, executionPhase);
+			visit(pattern, scope, executionPhase, false);
 			executionPhase = phaseAfter(pattern, executionPhase, true);
-			if (executionPhase === 'render') reportSnapshotWrite(pattern, scope);
+			reportSnapshotWrite(pattern, scope, executionPhase);
+			if (executionPhase === 'render') reportRetainedRowMutation(pattern, scope);
 		}
 		return executionPhase;
+	}
+
+	function bindStateGetterPattern(pattern, tuple, scope, bind) {
+		if (tuple?.kind !== 'state-tuple') return;
+		if (pattern?.type === 'ArrayPattern') {
+			const element = pattern.elements?.[2];
+			bind(element?.type === 'AssignmentPattern' ? element.left : element, tuple.getter);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type !== 'Property') continue;
+				const key = property.computed
+					? staticPrimitiveValue(property.key, scope)
+					: property.key?.type === 'Identifier'
+						? property.key.name
+						: property.key?.value;
+				if (key !== 2 && key !== '2') continue;
+				const value = property.value;
+				bind(value?.type === 'AssignmentPattern' ? value.left : value, tuple.getter);
+			}
+		}
 	}
 
 	function bindDeclarationValue(declaration, declarationKind, scope) {
@@ -1024,14 +3540,39 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				declarationKind === 'const' || !isReassigned(identifier) ? value : OTHER_BINDING,
 			);
 		}
+		const ambient = ambientReference(initial, scope);
+		if (ambient !== null) {
+			bindAmbientPattern(declaration.id, ambient, scope, bind);
+			return;
+		}
+		if (
+			initial?.type === 'CallExpression' &&
+			importedHook(initial.callee, scope) === 'useTransition'
+		) {
+			bindTransitionPattern(declaration.id, scope, bind);
+			return;
+		}
+		if (
+			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+			fetchFunction(initial, scope)
+		) {
+			bind(declaration.id, FETCH_BINDING);
+			return;
+		}
 		const stateTuple = stateTupleBinding(initial, scope);
 		const snapshot =
 			stateTuple === null && declarationKind === 'const' ? snapshotBinding(initial, scope) : null;
 		if (declaration.id?.type === 'ArrayPattern' && stateTuple) {
-			bindSnapshotPattern(declaration.id.elements?.[0], stateTuple.snapshot, bind);
+			bindSnapshotPattern(
+				declaration.id.elements?.[0],
+				stateTuple.snapshot,
+				bind,
+				snapshotPatternProperty(scope),
+			);
 			const element = declaration.id.elements?.[1];
 			const setter = element?.type === 'AssignmentPattern' ? element.left : element;
-			bind(setter, { kind: 'setter' });
+			bind(setter, stateTuple.setter);
+			bindStateGetterPattern(declaration.id, stateTuple, scope, bind);
 		} else if (declaration.id?.type === 'ObjectPattern' && stateTuple) {
 			for (const property of declaration.id.properties ?? []) {
 				if (property.type !== 'Property') continue;
@@ -1043,41 +3584,69 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const value = property.value;
 				const setter = value?.type === 'AssignmentPattern' ? value.left : value;
 				if ((key === 1 || key === '1') && setter?.type === 'Identifier') {
-					bind(setter, { kind: 'setter' });
+					bind(setter, stateTuple.setter);
 				} else if (key === 0 || key === '0') {
-					bindSnapshotPattern(value, stateTuple.snapshot, bind);
+					bindSnapshotPattern(value, stateTuple.snapshot, bind, snapshotPatternProperty(scope));
 				}
 			}
+			bindStateGetterPattern(declaration.id, stateTuple, scope, bind);
 		} else if (declaration.id?.type === 'Identifier') {
 			if (stateTuple) {
 				bind(declaration.id, stateTuple);
 			} else if (
 				initial?.type === 'CallExpression' &&
-				importedHook(initial.callee, scope) === 'useRef'
+				REF_HOOKS.has(importedHook(initial.callee, scope))
 			) {
-				bind(declaration.id, { kind: 'ref' });
+				bind(declaration.id, { kind: 'ref', declaration: declaration.id });
+			} else if (
+				initial?.type === 'CallExpression' &&
+				importedSignalFactory(initial.callee, scope) === 'signal$'
+			) {
+				bind(declaration.id, { kind: 'signal' });
+			} else if (isDomElementExpression(initial, scope)) {
+				bind(declaration.id, { kind: 'dom-element' });
+			} else if (declarationKind === 'const' && transitionStart(initial, scope)) {
+				target.bindings.set(declaration.id.name, TRANSITION_START_BINDING);
 			} else if (declarationKind === 'const' && stateTupleUpdater(initial, scope)) {
-				target.bindings.set(declaration.id.name, { kind: 'setter' });
+				target.bindings.set(declaration.id.name, stateTupleUpdater(initial, scope));
+			} else if (declarationKind === 'const' && stateTupleGetter(initial, scope)) {
+				target.bindings.set(declaration.id.name, STATE_GETTER_BINDING);
 			} else if (snapshot !== null) {
 				target.bindings.set(declaration.id.name, snapshot);
 			} else if (declarationKind === 'const' && initial?.type === 'Identifier') {
 				const value = resolve(scope, initial.name);
 				if (
 					value?.kind === 'setter' ||
+					value?.kind === 'getter' ||
 					value?.kind === 'ref' ||
 					value?.kind === 'callback' ||
 					value?.kind === 'callback-choice' ||
 					value?.kind === 'effect-event' ||
-					value?.kind === 'linked-options' ||
+					value?.kind === 'comparator-options' ||
 					value?.kind === 'linked-key' ||
-					value?.kind === 'constant'
+					value?.kind === 'constant' ||
+					value?.kind === 'transition-start' ||
+					value?.kind === 'transition-tuple' ||
+					value?.kind === 'returned-array' ||
+					value?.kind === 'returned-object'
 				) {
 					target.bindings.set(declaration.id.name, value);
 				} else if (value == null && initial.name === 'undefined') {
 					target.bindings.set(declaration.id.name, UNDEFINED_BINDING);
 				}
-			} else if (declarationKind === 'const' && FUNCTION_TYPES.has(initial?.type)) {
+			} else if (
+				(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+				FUNCTION_TYPES.has(initial?.type)
+			) {
 				target.bindings.set(declaration.id.name, { kind: 'callback', node: initial, scope });
+			} else if (
+				(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+				initial?.type === 'CallExpression' &&
+				(importedHook(initial.callee, scope) === 'memo' ||
+					importedHook(initial.callee, scope) === 'lazy') &&
+				isInRenderScope(scope)
+			) {
+				target.bindings.set(declaration.id.name, { kind: 'render-component', scope });
 			} else if (
 				declarationKind === 'const' &&
 				staticLinkedStateComparatorKey(initial, scope) !== null
@@ -1092,10 +3661,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					initial?.type === 'ConditionalExpression' ||
 					initial?.type === 'LogicalExpression' ||
 					initial?.type === 'SequenceExpression') &&
-				linkedStateOptionsExpression(initial, scope)
+				hookComparatorOptionsExpression(initial, scope)
 			) {
 				target.bindings.set(declaration.id.name, {
-					kind: 'linked-options',
+					kind: 'comparator-options',
 					node: initial,
 					scope,
 				});
@@ -1110,7 +3679,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (value === UNKNOWN_VALUE && primitive !== UNKNOWN_PRIMITIVE) {
 					value = primitiveValueMask(primitive);
 				}
-				if (value !== UNKNOWN_VALUE) {
+				if (value !== UNKNOWN_VALUE && directPropBinding(initial, scope) === null) {
 					target.bindings.set(declaration.id.name, {
 						kind: 'constant',
 						value,
@@ -1119,8 +3688,354 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 			}
 		} else if (snapshot !== null) {
-			bindSnapshotPattern(declaration.id, snapshot, bind);
+			bindSnapshotPattern(declaration.id, snapshot, bind, snapshotPatternProperty(scope));
 		}
+		// Proven callable, tuple and option bindings must keep their original
+		// semantics. Projection provenance fills only otherwise unknown values.
+		if (
+			stateTuple === null &&
+			snapshot === null &&
+			(declarationKind === 'const' || !isReassigned(declaration.id))
+		) {
+			const known =
+				declaration.id?.type === 'Identifier' ? target.bindings.get(declaration.id.name) : null;
+			if (known == null || known.kind === 'other') {
+				const directProp = directPropBinding(initial, scope);
+				const prop = directProp !== null || propProjection(initial, scope);
+				// A value mixing props and state keeps its state provenance so effect
+				// reads still link to the writer; the prop flag keeps the eager
+				// initializer check.
+				const states =
+					declaration.id?.type === 'Identifier' ? projectedStates(initial, scope) : null;
+				if (states !== null) {
+					// The initializer lets an Effect Event tell a stale input from a captured one.
+					bind(declaration.id, { kind: 'derived-state', states, prop, init: initial, scope });
+				} else if (directProp === HELPER_PROP_BINDING) {
+					bindHelperPropPattern(declaration.id, bind);
+				} else if (prop) bindPropPattern(declaration.id, bind, directProp === DIRECT_PROP_BINDING);
+			}
+		}
+		const shape = initial?.type === 'CallExpression' ? callShapes.get(initial) : undefined;
+		if (shape !== undefined && stateTuple === null) {
+			bindReturnedShape(declaration.id, shape, scope, bind);
+		}
+	}
+
+	function bindTransitionPattern(pattern, scope, bind) {
+		if (pattern?.type === 'Identifier') {
+			bind(pattern, TRANSITION_TUPLE_BINDING);
+		} else if (pattern?.type === 'ArrayPattern') {
+			const element = pattern.elements?.[1];
+			bind(
+				element?.type === 'AssignmentPattern' ? element.left : element,
+				TRANSITION_START_BINDING,
+			);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type !== 'Property') continue;
+				const key = property.computed
+					? staticPrimitiveValue(property.key, scope)
+					: (property.key?.name ?? property.key?.value);
+				const value = property.value;
+				if (key === 1 || key === '1') {
+					bind(value?.type === 'AssignmentPattern' ? value.left : value, TRANSITION_START_BINDING);
+				}
+			}
+		}
+	}
+
+	function transitionStart(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') return resolve(scope, node.name)?.kind === 'transition-start';
+		if (returnedMember(node, scope)?.kind === 'transition-start') return true;
+		if (node?.type !== 'MemberExpression' || node.computed !== true) return false;
+		const object = unwrap(node.object);
+		const key = staticPrimitiveValue(node.property, scope);
+		return (
+			(key === 1 || key === '1') &&
+			((object?.type === 'Identifier' &&
+				resolve(scope, object.name)?.kind === 'transition-tuple') ||
+				transitionTuple(object, scope))
+		);
+	}
+
+	// A `useTransition()` call, or a local call that returned its tuple.
+	function transitionTuple(node, scope) {
+		return (
+			node?.type === 'CallExpression' &&
+			(importedHook(node.callee, scope) === 'useTransition' ||
+				callShapes.get(node) === TRANSITION_TUPLE_BINDING)
+		);
+	}
+
+	// Only values whose provenance matters to effect checks cross a custom-hook
+	// return: state tuples and updaters, getters, callbacks, and transitions.
+	function shapeMember(expression, scope) {
+		const value = expressionBinding(expression, scope);
+		if (
+			isCallableValue(value) ||
+			value?.kind === 'state-tuple' ||
+			value?.kind === 'transition-start'
+		) {
+			return value;
+		}
+		const node = unwrap(expression);
+		if (
+			transitionTuple(node, scope) ||
+			(node?.type === 'Identifier' && resolve(scope, node.name)?.kind === 'transition-tuple')
+		) {
+			return TRANSITION_TUPLE_BINDING;
+		}
+		return transitionStart(expression, scope) ? TRANSITION_START_BINDING : null;
+	}
+
+	function returnShape(expression, scope) {
+		const node = unwrap(expression);
+		if (node == null) return null;
+		const tuple = stateTupleBinding(node, scope);
+		if (tuple !== null) return tuple;
+		// A nested local call already recorded the shape it returned.
+		const nested = node.type === 'CallExpression' ? callShapes.get(node) : undefined;
+		if (nested !== undefined) return nested;
+		if (node.type === 'ArrayExpression') {
+			const elements = [];
+			for (const element of node.elements ?? []) {
+				// Positions after a spread depend on its runtime length.
+				if (element?.type === 'SpreadElement') break;
+				elements.push(element == null ? null : shapeMember(element, scope));
+			}
+			return elements.some((element) => element !== null)
+				? { kind: 'returned-array', elements }
+				: null;
+		}
+		if (node.type === 'ObjectExpression') {
+			const properties = new Map();
+			for (const property of node.properties ?? []) {
+				// A spread or unknown computed key can replace any earlier property.
+				if (property.type !== 'Property') {
+					properties.clear();
+					continue;
+				}
+				const key = property.computed
+					? staticPrimitiveValue(property.key, scope)
+					: (property.key?.name ?? property.key?.value);
+				if (key === UNKNOWN_PRIMITIVE) {
+					properties.clear();
+					continue;
+				}
+				properties.set(
+					String(key),
+					property.kind === 'init' && property.method !== true
+						? shapeMember(property.value, scope)
+						: null,
+				);
+			}
+			return [...properties.values()].some((value) => value !== null)
+				? { kind: 'returned-object', properties }
+				: null;
+		}
+		return shapeMember(node, scope);
+	}
+
+	// Every return must agree. Each `return [value, update]` builds a fresh
+	// shape, so arrays and objects agree on the provenance values they share.
+	function mergeShapes(shapes) {
+		const [first] = shapes;
+		if (first == null || shapes.some((shape) => shape?.kind !== first.kind)) return null;
+		if (shapes.every((shape) => shape === first)) return first;
+		if (first.kind === 'returned-array') {
+			const length = Math.min(...shapes.map((shape) => shape.elements.length));
+			const elements = [];
+			for (let index = 0; index < length; index++) {
+				const value = first.elements[index];
+				elements.push(shapes.every((shape) => shape.elements[index] === value) ? value : null);
+			}
+			return elements.some((element) => element !== null)
+				? { kind: 'returned-array', elements }
+				: null;
+		}
+		if (first.kind === 'returned-object') {
+			const properties = new Map();
+			for (const [key, value] of first.properties) {
+				if (value !== null && shapes.every((shape) => shape.properties.get(key) === value)) {
+					properties.set(key, value);
+				}
+			}
+			return properties.size === 0 ? null : { kind: 'returned-object', properties };
+		}
+		return null;
+	}
+
+	function bindReturnedShape(pattern, shape, scope, bind) {
+		if (shape === TRANSITION_TUPLE_BINDING) {
+			bindTransitionPattern(pattern, scope, bind);
+		} else if (pattern?.type === 'Identifier') {
+			// A stored array or object keeps its members for later member access.
+			bind(pattern, shape);
+		} else if (pattern?.type === 'ArrayPattern' && shape.kind === 'returned-array') {
+			pattern.elements?.forEach((element, index) => {
+				const value = shape.elements[index];
+				if (value != null)
+					bind(element?.type === 'AssignmentPattern' ? element.left : element, value);
+			});
+		} else if (pattern?.type === 'ObjectPattern' && shape.kind === 'returned-object') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type !== 'Property' || property.computed) continue;
+				const value = shape.properties.get(property.key?.name ?? String(property.key?.value));
+				const target =
+					property.value?.type === 'AssignmentPattern' ? property.value.left : property.value;
+				if (value != null) bind(target, value);
+			}
+		}
+	}
+
+	// A member of a same-module hook's returned array or object, read from the
+	// stored result or from the call itself.
+	function returnedMember(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type !== 'MemberExpression') return null;
+		const object = unwrap(node.object);
+		const shape =
+			object?.type === 'Identifier'
+				? resolve(scope, object.name)
+				: object?.type === 'CallExpression'
+					? callShapes.get(object)
+					: null;
+		if (shape?.kind !== 'returned-array' && shape?.kind !== 'returned-object') return null;
+		const key = node.computed
+			? staticPrimitiveValue(node.property, scope)
+			: (node.property?.name ?? null);
+		if (typeof key !== 'string' && typeof key !== 'number') return null;
+		if (shape.kind === 'returned-object') return shape.properties.get(String(key)) ?? null;
+		const index = Number(key);
+		return Number.isInteger(index) && index >= 0 ? (shape.elements[index] ?? null) : null;
+	}
+
+	// Each call of a custom hook owns separate state. Keep the provenance, but
+	// never let two calls of one hook read as the same state in effect graphs.
+	// A value the hook received from its caller keeps the caller's identity.
+	function derivedState(owner, state) {
+		const anchor = state.type === undefined ? state.call : state;
+		if (!(anchor?.start >= owner.fn.start && anchor.end <= owner.fn.end)) return state;
+		let states = derivedStates.get(owner.call);
+		if (states === undefined) derivedStates.set(owner.call, (states = new Map()));
+		let derived = states.get(state);
+		if (derived === undefined) states.set(state, (derived = { call: owner.call, state }));
+		return derived;
+	}
+
+	function rootState(state) {
+		while (state != null && state.type === undefined) state = state.state;
+		return state;
+	}
+
+	// The identity an effect reads or writes, seen from the calls being visited.
+	function ownedState(state) {
+		for (let index = stateOwners.length - 1; index >= 0; index--) {
+			state = derivedState(stateOwners[index], state);
+		}
+		return state;
+	}
+
+	function deriveMember(owner, value) {
+		switch (value?.kind) {
+			case 'state-tuple': {
+				const state = derivedState(owner, value.snapshot.state);
+				if (state === value.snapshot.state) return value;
+				let tuple = derivedTuples.get(state);
+				if (tuple === undefined) {
+					tuple = {
+						kind: 'state-tuple',
+						snapshot: { kind: 'snapshot', state, array: value.snapshot.array },
+						setter: { kind: 'setter', state },
+						getter: STATE_GETTER_BINDING,
+					};
+					derivedTuples.set(state, tuple);
+				}
+				return tuple;
+			}
+			case 'setter':
+				return value.state ? { kind: 'setter', state: derivedState(owner, value.state) } : value;
+			case 'callback':
+				// Its body is visited again where the caller invokes it.
+				return { ...value, owners: [...(value.owners ?? []), owner] };
+			case 'callback-choice':
+				return { ...value, values: value.values.map((choice) => deriveMember(owner, choice)) };
+			case 'effect-event':
+				return { ...value, callback: deriveMember(owner, value.callback) };
+			case 'returned-array':
+				return {
+					...value,
+					elements: value.elements.map((element) => deriveMember(owner, element)),
+				};
+			case 'returned-object': {
+				const properties = new Map();
+				for (const [key, member] of value.properties) {
+					properties.set(key, deriveMember(owner, member));
+				}
+				return { ...value, properties };
+			}
+			default:
+				return value;
+		}
+	}
+
+	// A property of a literal-initialized state keeps the literal's shape, so
+	// known mutators on nested arrays and collections remain provable.
+	function snapshotProperty(snapshot, key) {
+		if (snapshot.shape == null) return null;
+		const shape = statePolicy.memberShape(snapshot.shape, key);
+		return shape === null
+			? null
+			: {
+					kind: 'snapshot',
+					state: snapshot.state,
+					shape,
+					array: statePolicy.shapeIsArray(shape),
+					stale: snapshot.stale === true,
+				};
+	}
+
+	function snapshotPatternProperty(scope) {
+		return (snapshot, property) =>
+			snapshotProperty(
+				snapshot,
+				property.computed
+					? staticPrimitiveValue(property.key, scope)
+					: property.key?.type === 'Identifier'
+						? property.key.name
+						: property.key?.value,
+			);
+	}
+
+	// A destructured tuple parameter binds its state value and setter like a
+	// declaration; a default replaces only `undefined`.
+	function bindTuplePattern(pattern, tuple, scope, bind) {
+		const project = snapshotPatternProperty(scope);
+		const target = (node) => (node?.type === 'AssignmentPattern' ? node.left : node);
+		if (pattern?.type === 'ArrayPattern') {
+			bindSnapshotPattern(target(pattern.elements?.[0]), tuple.snapshot, bind, project);
+			bind(target(pattern.elements?.[1]), tuple.setter);
+		} else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type !== 'Property') continue;
+				const key = property.computed
+					? staticPrimitiveValue(property.key, scope)
+					: property.key?.type === 'Identifier'
+						? property.key.name
+						: property.key?.value;
+				if (key === 0 || key === '0') {
+					bindSnapshotPattern(target(property.value), tuple.snapshot, bind, project);
+				} else if (key === 1 || key === '1') {
+					bind(target(property.value), tuple.setter);
+				}
+			}
+		}
+	}
+
+	function stateSnapshot(node, hook, scope) {
+		const shape = statePolicy.initialShape(hook, node, scope);
+		return { kind: 'snapshot', state: node, array: statePolicy.shapeIsArray(shape), shape };
 	}
 
 	function stateTupleBinding(expression, scope) {
@@ -1131,12 +4046,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		if (node?.type !== 'CallExpression') return null;
 		const hook = importedHook(node.callee, scope);
-		if (!STATE_HOOKS.has(hook)) return null;
+		if (!STATE_HOOKS.has(hook)) {
+			const shape = hook === null ? callShapes.get(node) : undefined;
+			return shape?.kind === 'state-tuple' ? shape : null;
+		}
 		// A known array initializer is a narrow mutator check, not a judgment
 		// about arbitrary methods on object snapshots or opaque hook outputs.
-		return hook === 'useState' && unwrap(node.arguments?.[0])?.type === 'ArrayExpression'
-			? ARRAY_STATE_TUPLE_BINDING
-			: STATE_TUPLE_BINDING;
+		let tuple = stateTuples.get(node);
+		if (tuple === undefined) {
+			tuple = {
+				kind: 'state-tuple',
+				snapshot: stateSnapshot(node, hook, scope),
+				setter: { kind: 'setter', state: node },
+				getter: STATE_GETTER_BINDING,
+			};
+			stateTuples.set(node, tuple);
+		}
+		return tuple;
 	}
 
 	function snapshotBinding(expression, scope) {
@@ -1145,44 +4071,93 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const binding = resolve(scope, node.name);
 			return binding?.kind === 'snapshot' ? binding : null;
 		}
+		if (node?.type === 'CallExpression' && importedHook(node.callee, scope) === 'useInitialValue') {
+			return stateSnapshot(node, 'useInitialValue', scope);
+		}
 		if (node?.type !== 'MemberExpression') return null;
 		const tuple = stateTupleBinding(node.object, scope);
 		if (tuple !== null && node.computed === true) {
 			const key = staticPrimitiveValue(node.property, scope);
 			if (key === 0 || key === '0') return tuple.snapshot;
 		}
-		return snapshotBinding(node.object, scope) !== null ? SNAPSHOT_BINDING : null;
+		const parent = snapshotBinding(node.object, scope);
+		if (parent === null) return null;
+		if (!parent.state) return SNAPSHOT_BINDING;
+		return (
+			(parent.shape == null
+				? null
+				: snapshotProperty(
+						parent,
+						node.computed
+							? staticPrimitiveValue(node.property, scope)
+							: node.property?.type === 'Identifier'
+								? node.property.name
+								: null,
+					)) ?? childSnapshot(parent)
+		);
 	}
 
 	function bindDeclaration(declaration, declarationKind, scope, phase) {
 		bindDeclarationValue(declaration, declarationKind, scope);
+		const initValue = unwrap(declaration.init);
+		if (
+			(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+			declaration.id?.type === 'Identifier' &&
+			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+			FUNCTION_TYPES.has(initValue?.type) &&
+			initValue.generator !== true
+		) {
+			declaredLocalCallbacks.add(initValue);
+		}
 		visit(declaration.init, scope, phase);
-		return visitPatternExpressions(declaration.id, scope, phaseAfter(declaration.init, phase));
+		// Visiting a local call records what it returned; bind that provenance.
+		if (callShapes.has(unwrap(declaration.init))) {
+			bindDeclarationValue(declaration, declarationKind, scope);
+		}
+		return visitPatternExpressions(
+			declaration.id,
+			scope,
+			phaseAfter(declaration.init, phase),
+			declaration.id?.type === 'ObjectPattern' && isRefObject(declaration.init, scope),
+			declaration.id?.type === 'ObjectPattern' ? ambientReference(declaration.init, scope) : null,
+		);
 	}
 
 	function visitCallback(node, parentScope, phase, args = null) {
 		// Calling a generator creates an iterator; its body has not run yet.
 		if (node.generator === true || activeCallbacks.has(node)) return;
+		const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
+		currentDeferredLocalCallback =
+			phase === 'event' && syncInlineCallbacks.has(node) ? enclosingDeferredLocalCallback : null;
 		activeCallbacks.add(node);
 		try {
 			visitFunction(node, parentScope, phase, args);
 		} finally {
 			activeCallbacks.delete(node);
+			currentDeferredLocalCallback = enclosingDeferredLocalCallback;
 		}
 	}
 
 	function stateTupleUpdater(value, scope) {
 		const member = unwrap(value);
-		if (member?.type !== 'MemberExpression' || member.computed !== true) return false;
+		if (member?.type !== 'MemberExpression' || member.computed !== true) return null;
 		const property = staticPrimitiveValue(member.property, scope);
+		return property === 1 || property === '1'
+			? (stateTupleBinding(member.object, scope)?.setter ?? null)
+			: null;
+	}
+
+	function stateTupleGetter(value, scope) {
+		const member = unwrap(value);
+		if (member?.type !== 'MemberExpression' || member.computed !== true) return false;
+		const key = staticPrimitiveValue(member.property, scope);
 		return (
-			(property === 1 || property === '1') &&
-			unwrap(member.object)?.type === 'Identifier' &&
-			resolve(scope, unwrap(member.object).name)?.kind === 'state-tuple'
+			(key === 2 || key === '2') &&
+			stateTupleBinding(member.object, scope)?.getter === STATE_GETTER_BINDING
 		);
 	}
 
-	function staticPrimitiveValue(value, scope) {
+	function staticPrimitiveValue(value, scope, moduleConstantKeys = false) {
 		const expression = unwrap(value);
 		if (expression?.type === 'CallExpression') {
 			const result = callResult(expression, scope);
@@ -1194,7 +4169,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (binding?.kind === 'linked-key') return binding.value;
 			if (binding?.kind === 'constant') return binding.primitive;
 			if (binding == null && expression.name === 'undefined') return undefined;
-			return UNKNOWN_PRIMITIVE;
+			return moduleConstantKeys ? ambientKeyValue(expression, scope) : UNKNOWN_PRIMITIVE;
 		}
 		if (expression?.type === 'TemplateLiteral') {
 			let result = '';
@@ -1203,7 +4178,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (text == null) return UNKNOWN_PRIMITIVE;
 				result += text;
 				if (index < (expression.expressions?.length ?? 0)) {
-					const part = staticPrimitiveValue(expression.expressions[index], scope);
+					const part = staticPrimitiveValue(
+						expression.expressions[index],
+						scope,
+						moduleConstantKeys,
+					);
 					if (
 						part === UNKNOWN_PRIMITIVE ||
 						(part !== null && typeof part === 'object') ||
@@ -1218,8 +4197,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			return result;
 		}
 		if (expression?.type === 'BinaryExpression' && expression.operator === '+') {
-			const left = staticPrimitiveValue(expression.left, scope);
-			const right = staticPrimitiveValue(expression.right, scope);
+			const left = staticPrimitiveValue(expression.left, scope, moduleConstantKeys);
+			const right = staticPrimitiveValue(expression.right, scope, moduleConstantKeys);
 			if (
 				left === UNKNOWN_PRIMITIVE ||
 				right === UNKNOWN_PRIMITIVE ||
@@ -1244,7 +4223,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		if (expression?.type === 'UnaryExpression') {
 			if (expression.operator === 'void') return undefined;
-			const argument = staticPrimitiveValue(expression.argument, scope);
+			const argument = staticPrimitiveValue(expression.argument, scope, moduleConstantKeys);
 			if (expression.operator === '!') {
 				if (argument !== UNKNOWN_PRIMITIVE) return !argument;
 				const value = staticExpressionValue(expression.argument, scope);
@@ -1270,22 +4249,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		if (expression?.type === 'SequenceExpression') {
 			const expressions = expression.expressions ?? [];
-			return staticPrimitiveValue(expressions[expressions.length - 1], scope);
+			return staticPrimitiveValue(expressions[expressions.length - 1], scope, moduleConstantKeys);
 		}
 		if (expression?.type === 'ConditionalExpression') {
 			const branches = conditionalExpressionBranches(expression, scope);
 			return branches === 1
-				? staticPrimitiveValue(expression.consequent, scope)
+				? staticPrimitiveValue(expression.consequent, scope, moduleConstantKeys)
 				: branches === 2
-					? staticPrimitiveValue(expression.alternate, scope)
+					? staticPrimitiveValue(expression.alternate, scope, moduleConstantKeys)
 					: UNKNOWN_PRIMITIVE;
 		}
 		if (expression?.type === 'LogicalExpression') {
 			const branches = logicalExpressionBranches(expression, scope);
 			return branches === 1
-				? staticPrimitiveValue(expression.left, scope)
+				? staticPrimitiveValue(expression.left, scope, moduleConstantKeys)
 				: branches === 2
-					? staticPrimitiveValue(expression.right, scope)
+					? staticPrimitiveValue(expression.right, scope, moduleConstantKeys)
 					: UNKNOWN_PRIMITIVE;
 		}
 		return UNKNOWN_PRIMITIVE;
@@ -1307,7 +4286,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			FUNCTION_TYPES.has(expression?.type) ||
 			expression?.type === 'ObjectExpression' ||
 			expression?.type === 'ArrayExpression' ||
-			stateTupleUpdater(expression, scope)
+			stateTupleUpdater(expression, scope) ||
+			stateTupleGetter(expression, scope)
 		) {
 			return TRUTHY_VALUE;
 		} else if (
@@ -1326,6 +4306,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				binding?.kind === 'callback' ||
 				binding?.kind === 'effect-event' ||
 				binding?.kind === 'setter' ||
+				binding?.kind === 'getter' ||
 				binding?.kind === 'ref' ||
 				binding?.kind === 'state-tuple' ||
 				binding?.kind === 'linked-key' ||
@@ -1335,7 +4316,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return TRUTHY_VALUE;
 			}
 			if (binding?.kind === 'callback-choice') return binding.value;
-			if (binding?.kind === 'linked-options') {
+			if (binding?.kind === 'comparator-options') {
 				if (activeCallbacks.has(binding.node)) return UNKNOWN_VALUE;
 				activeCallbacks.add(binding.node);
 				try {
@@ -1424,7 +4405,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			value?.kind === 'callback' ||
 			value?.kind === 'callback-choice' ||
 			value?.kind === 'effect-event' ||
-			value?.kind === 'setter'
+			value?.kind === 'setter' ||
+			value?.kind === 'getter'
 		);
 	}
 
@@ -1451,7 +4433,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (scopes === undefined) functions.set(callback.node, (scopes = new Set()));
 				scopes.add(callback.scope);
 			} else {
-				const identity = callback.kind === 'setter' ? 'setter' : callback;
+				const identity = callback.kind === 'getter' ? callback.kind : callback;
 				if (seen.has(identity)) return;
 				seen.add(identity);
 			}
@@ -1514,7 +4496,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const binding = resolve(scope, node.name);
 			return isCallableValue(binding) ? binding : null;
 		}
-		if (stateTupleUpdater(node, scope)) return { kind: 'setter' };
+		const setter = stateTupleUpdater(node, scope);
+		if (setter !== null) return setter;
+		if (stateTupleGetter(node, scope)) return STATE_GETTER_BINDING;
+		// A `$` name marks a signal handle, the capability syntax direct DOM
+		// bindings also recognize.
+		if (
+			node?.type === 'MemberExpression' &&
+			(node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name) ===
+				'set' &&
+			(isDirectSignalHandleExpression(node.object) ||
+				(unwrap(node.object)?.type === 'Identifier' &&
+					resolve(scope, unwrap(node.object).name)?.kind === 'signal'))
+		) {
+			return SIGNAL_SETTER_BINDING;
+		}
+		const member = returnedMember(node, scope);
+		if (isCallableValue(member)) return member;
 		if (node?.type === 'SequenceExpression') {
 			return callableValue(node.expressions?.[node.expressions.length - 1], scope);
 		}
@@ -1617,15 +4615,24 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function expressionBinding(expression, scope) {
 		const node = unwrap(expression);
+		const ambient = ambientReference(node, scope);
+		if (ambient !== null) return ambient;
 		if (node?.type === 'Identifier') {
 			const binding = resolve(scope, node.name);
 			if (
 				isCallableValue(binding) ||
 				binding?.kind === 'ref' ||
 				binding?.kind === 'snapshot' ||
+				binding?.kind === 'prop' ||
+				binding?.kind === 'prop-ref' ||
+				binding?.kind === 'derived-state' ||
 				binding?.kind === 'state-tuple' ||
 				binding?.kind === 'constant' ||
-				binding?.kind === 'linked-key'
+				binding?.kind === 'linked-key' ||
+				binding?.kind === 'transition-start' ||
+				binding?.kind === 'transition-tuple' ||
+				binding?.kind === 'returned-array' ||
+				binding?.kind === 'returned-object'
 			) {
 				return binding;
 			}
@@ -1643,7 +4650,30 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function argumentValues(args, scope) {
 		if (args?.some((argument) => argument.type === 'SpreadElement')) return null;
-		return (args ?? []).map((argument) => expressionBinding(argument, scope));
+		return (args ?? []).map((argument) => {
+			const value = expressionBinding(argument, scope);
+			// Prop-state intent belongs to the component's own initializer. A
+			// helper's parameter is supplied by callers, independently of spelling.
+			// Direct prop references still carry a non-prop-state marker so render-time
+			// mutation inside a synchronous helper is caught.
+			if (
+				value === DIRECT_PROP_BINDING ||
+				value === HELPER_PROP_BINDING ||
+				directPropBinding(argument, scope) !== null
+			) {
+				return HELPER_PROP_BINDING;
+			}
+			if (value?.kind === 'prop') return OTHER_BINDING;
+			if (value?.kind === 'derived-state' && value.prop) return { ...value, prop: false };
+			if (value?.kind === 'other') {
+				// A value computed from state at the call site, like `apply(n + 1)`,
+				// carries that state as a derived local would.
+				const states = projectedStates(argument, scope);
+				if (states !== null)
+					return { kind: 'derived-state', states, prop: false, init: argument, scope };
+			}
+			return value;
+		});
 	}
 
 	function mergePrimitive(left, right) {
@@ -1790,28 +4820,617 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return result;
 	}
 
+	function bindPropPattern(pattern, bind, direct = false) {
+		if (pattern?.type === 'Identifier') bind(pattern, direct ? DIRECT_PROP_BINDING : PROP_BINDING);
+		else if (pattern?.type === 'AssignmentPattern') bindPropPattern(pattern.left, bind, direct);
+		// Rest copies create a fresh shallow object/array, so mutating the rest object
+		// does not mutate the parent's prop container.
+		else if (pattern?.type === 'RestElement') bindPropPattern(pattern.argument, bind, false);
+		else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? [])
+				bindPropPattern(property.type === 'RestElement' ? property : property.value, bind, direct);
+		} else if (pattern?.type === 'ArrayPattern') {
+			for (const element of pattern.elements ?? []) bindPropPattern(element, bind, direct);
+		}
+	}
+
+	function bindHelperPropPattern(pattern, bind) {
+		if (pattern?.type === 'Identifier') bind(pattern, HELPER_PROP_BINDING);
+		else if (pattern?.type === 'AssignmentPattern') bindHelperPropPattern(pattern.left, bind);
+		else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type === 'Property') bindHelperPropPattern(property.value, bind);
+			}
+		} else if (pattern?.type === 'ArrayPattern') {
+			for (const element of pattern.elements ?? []) {
+				if (element?.type !== 'RestElement') bindHelperPropPattern(element, bind);
+			}
+		}
+	}
+
+	function propProjection(expression, scope) {
+		const node = unwrap(expression);
+		if (node == null || FUNCTION_TYPES.has(node.type)) return false;
+		if (node.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding?.kind === 'prop' || binding?.prop === true;
+		}
+		if (node.type === 'MemberExpression')
+			return (
+				propProjection(node.object, scope) ||
+				(node.computed && propProjection(node.property, scope))
+			);
+		if (node.type === 'CallExpression' || node.type === 'NewExpression')
+			return (
+				(unwrap(node.callee)?.type === 'MemberExpression' &&
+					propProjection(unwrap(node.callee).object, scope)) ||
+				(node.arguments ?? []).some((argument) => propProjection(argument, scope))
+			);
+		if (node.type === 'Property')
+			return (
+				propProjection(node.value, scope) || (node.computed && propProjection(node.key, scope))
+			);
+		if (node.type === 'ObjectExpression')
+			return (node.properties ?? []).some((property) => propProjection(property, scope));
+		if (node.type === 'ArrayExpression')
+			return (node.elements ?? []).some((element) => propProjection(element, scope));
+		if (node.type === 'TemplateLiteral')
+			return (node.expressions ?? []).some((value) => propProjection(value, scope));
+		if (node.type === 'SequenceExpression') return propProjection(node.expressions?.at(-1), scope);
+		if (node.type === 'ConditionalExpression')
+			return (
+				propProjection(node.test, scope) ||
+				propProjection(node.consequent, scope) ||
+				propProjection(node.alternate, scope)
+			);
+		if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression')
+			return propProjection(node.left, scope) || propProjection(node.right, scope);
+		if (node.type === 'UnaryExpression' || node.type === 'SpreadElement')
+			return propProjection(node.argument, scope);
+		return false;
+	}
+
+	function projectedStates(expression, scope, states = null) {
+		const node = unwrap(expression);
+		if (node == null || typeof node !== 'object' || FUNCTION_TYPES.has(node.type)) return states;
+		if (node.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			if (binding?.state && binding.kind === 'snapshot') (states ??= new Set()).add(binding.state);
+			if (binding?.kind === 'derived-state') {
+				for (const state of binding.states) (states ??= new Set()).add(state);
+			}
+			return states;
+		}
+		if (node.type === 'MemberExpression') {
+			const snapshot = snapshotBinding(node, scope);
+			if (snapshot?.state) (states ??= new Set()).add(snapshot.state);
+			states = projectedStates(node.object, scope, states);
+			return node.computed ? projectedStates(node.property, scope, states) : states;
+		}
+		if (node.type === 'Property') {
+			states = projectedStates(node.value, scope, states);
+			return node.computed ? projectedStates(node.key, scope, states) : states;
+		}
+		if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+			if (unwrap(node.callee)?.type === 'MemberExpression')
+				states = projectedStates(unwrap(node.callee).object, scope, states);
+			for (const argument of node.arguments ?? [])
+				states = projectedStates(argument, scope, states);
+			return states;
+		}
+		if (Array.isArray(node)) {
+			for (const child of node) states = projectedStates(child, scope, states);
+		} else if (!node.type?.startsWith('TS')) {
+			for (const key in node) {
+				if (!SKIP_KEYS.has(key) && !key.startsWith('_octane'))
+					states = projectedStates(node[key], scope, states);
+			}
+		}
+		return states;
+	}
+
+	// Only paths that reach the next statement share its flow.
+	// `loop` is true for a loop, false for a switch, and null for a labeled block.
+	function enterJumpTarget(loop) {
+		const labels = pendingLabels;
+		pendingLabels = null;
+		if (currentEffect === null) return null;
+		jumpTargets = { loop, labels, breaks: [], continues: [], next: jumpTargets };
+		return jumpTargets;
+	}
+
+	// The flow after a switch or loop also joins every jump out of it, such as
+	// a `break` inside an `if`. A `continue` reaches the next test instead, so it
+	// leaves the loop only when that test (or a for update) does not await.
+	function exitJumpTarget(target, flow, continuesExit = false) {
+		if (target === null) return flow;
+		jumpTargets = target.next;
+		const flows = continuesExit ? [...target.breaks, ...target.continues] : target.breaks;
+		if (flows.length === 0) return flow;
+		return flow === null
+			? flows.reduce(effectPolicy.joinFlow)
+			: flows.reduce(effectPolicy.joinFlow, flow);
+	}
+
+	function recordJump(node) {
+		if (currentEffect === null) return;
+		const flow = effectPolicy.saveFlow();
+		const label = node.label?.name ?? null;
+		// A jump skips every target between it and the one it names: it never
+		// reaches the code after them. Only a labeled jump can name a block.
+		for (let target = jumpTargets; target !== null; target = target.next) {
+			const own =
+				label === null
+					? target.loop === true || (target.loop === false && node.type === 'BreakStatement')
+					: target.labels?.includes(label) === true;
+			if (own) {
+				(node.type === 'ContinueStatement' ? target.continues : target.breaks).push(flow);
+				return;
+			}
+		}
+	}
+
+	function joinBranchFlows(node, branches, consequent, alternate) {
+		if (branches === 1) return consequent;
+		if (branches === 2) return alternate;
+		if (node.type === 'IfStatement') {
+			const consequentExits = branchAlwaysExits(node.consequent);
+			const alternateExits = node.alternate != null && branchAlwaysExits(node.alternate);
+			if (consequentExits !== alternateExits) return consequentExits ? alternate : consequent;
+		}
+		return effectPolicy.joinFlow(consequent, alternate);
+	}
+
+	function visitEffect(node, scope, snapshot = false) {
+		const enclosingEffect = currentEffect;
+		const enclosingOwnsWrites = effectOwnsWrites;
+		const enclosingCollectReads = collectEffectReads;
+		const callback = callableValue(node.arguments?.[0], scope);
+		const record = {
+			node,
+			owner: renderOwner,
+			caller: currentFunction,
+			callback,
+			reads: new Set(),
+			writes: new Set(),
+			snapshot,
+		};
+		if (
+			snapshot &&
+			callback?.kind === 'callback' &&
+			(callback.node.async === true || callback.node.generator === true)
+		) {
+			// A promise or iterator is a new object on every commit, so Object.is
+			// never settles the snapshot and it re-renders until the depth limit.
+			report(
+				STRONG_LAYOUT_SNAPSHOT_ASYNC,
+				callback.node,
+				'Strong mode requires a layout snapshot to measure synchronously. An async or generator callback returns a new object on every commit, so the snapshot never converges. Return the measurement directly, and read asynchronous render data with use() or a query binding.',
+			);
+		}
+		const enclosingPolicy = effectPolicy.enterEffect(record);
+		currentEffect = record;
+		effectOwnsWrites = true;
+		if (snapshot) collectEffectReads = false;
+		effectRecords.push(record);
+		try {
+			if (!snapshot) visitExplicitStateDependencies(node.arguments?.[1], scope, record.reads);
+			visitCallable(callback, unwrap(node.arguments?.[0]), 'effect');
+			if (snapshot)
+				visitHookComparators(node.arguments?.[1], scope, 'effect', undefined, undefined, true);
+		} finally {
+			currentEffect = enclosingEffect;
+			effectOwnsWrites = enclosingOwnsWrites;
+			collectEffectReads = enclosingCollectReads;
+			effectPolicy.exitEffect(enclosingPolicy);
+		}
+		effectPolicy.finishEffect(
+			record,
+			callback?.kind === 'callback' && callback.node.async === true,
+		);
+	}
+
+	// Octane calls a host element's callback ref while the element commits,
+	// before paint, so its state updates follow the effect setup rules. Only
+	// those are checked: a ref has no dependency list, and the cleanup and
+	// effect-chain checks belong to effects.
+	function visitHostRef(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'ArrayExpression') {
+			for (const element of node.elements ?? []) {
+				if (element !== null && element.type !== 'SpreadElement') visitHostRef(element, scope);
+			}
+			return;
+		}
+		const callback = callableValue(node, scope);
+		if (callback === null) return;
+		const enclosingEffect = currentEffect;
+		const enclosingOwnsWrites = effectOwnsWrites;
+		const enclosingCollectReads = collectEffectReads;
+		const record = {
+			node,
+			caller: currentFunction,
+			callback,
+			writes: new Set(),
+			snapshot: false,
+			ref: true,
+		};
+		const enclosingPolicy = effectPolicy.enterEffect(record);
+		currentEffect = record;
+		effectOwnsWrites = true;
+		collectEffectReads = false;
+		try {
+			visitCallable(callback, node, 'effect');
+		} finally {
+			currentEffect = enclosingEffect;
+			effectOwnsWrites = enclosingOwnsWrites;
+			collectEffectReads = enclosingCollectReads;
+			effectPolicy.exitEffect(enclosingPolicy);
+		}
+	}
+
+	// Synchronous effect setup must not read a reassigned module variable: it
+	// hides the value from dependency inference and is shared by every instance.
+	// A ref's `current` and a state getter are deliberate non-reactive reads of
+	// one instance's latest value, so setup may use them as an event handler can.
+	function hiddenEffectRead(phase) {
+		return phase === 'effect' && currentEffect !== null && collectEffectReads;
+	}
+
+	// Compound assignments and updates read their target before writing it.
+	function reportHiddenUpdateRead(target, scope, phase) {
+		if (!hiddenEffectRead(phase)) return;
+		const node = unwrap(target);
+		if (node?.type === 'Identifier' && mutableModuleRead(node.name, scope)) {
+			effectPolicy.hiddenDependency(node);
+		}
+	}
+
+	function visitExplicitStateDependencies(expression, scope, dependencies) {
+		const node = unwrap(expression);
+		if (node?.type === 'ArrayExpression') {
+			for (const element of node.elements ?? [])
+				visitExplicitStateDependencies(element, scope, dependencies);
+		} else {
+			const states = projectedStates(node, scope);
+			if (states !== null) for (const state of states) dependencies.add(state);
+		}
+	}
+
+	// Keep abrupt completions distinct until their owning statement consumes them.
+	// A break exits a switch/loop, while a return exits the surrounding callback.
+	function statementCompletions(statement, loopLabel = null) {
+		if (statement == null) return NORMAL_COMPLETIONS;
+		const known = loopLabel === null ? effectBranchExits.get(statement) : undefined;
+		if (known !== undefined) return known;
+		let completions;
+		switch (statement.type) {
+			case 'ReturnStatement':
+				completions = new Set(['return']);
+				break;
+			case 'ThrowStatement':
+				completions = new Set(['throw']);
+				break;
+			case 'BreakStatement':
+			case 'ContinueStatement':
+				completions = new Set([
+					`${statement.type === 'BreakStatement' ? 'break' : 'continue'}:${statement.label?.name ?? ''}`,
+				]);
+				break;
+			case 'BlockStatement':
+				completions = statementsCompletions(statement.body);
+				break;
+			case 'IfStatement':
+				completions = new Set([
+					...statementCompletions(statement.consequent),
+					...statementCompletions(statement.alternate),
+				]);
+				break;
+			case 'SwitchStatement': {
+				completions = new Set();
+				let suffix = new Set(['normal']);
+				let hasDefault = false;
+				for (let index = statement.cases.length - 1; index >= 0; index--) {
+					const branch = statement.cases[index];
+					hasDefault ||= branch.test === null;
+					const branchCompletions = statementsCompletions(branch.consequent);
+					if (branchCompletions.delete('normal'))
+						for (const completion of suffix) branchCompletions.add(completion);
+					suffix = branchCompletions;
+					for (const completion of suffix) completions.add(completion);
+				}
+				const breaks = completions.delete('break:');
+				if (!hasDefault || breaks) completions.add('normal');
+				break;
+			}
+			case 'ForStatement':
+			case 'ForInStatement':
+			case 'ForOfStatement':
+			case 'WhileStatement':
+			case 'DoWhileStatement': {
+				const test = unwrap(statement.test);
+				const indefinite =
+					(statement.type === 'ForStatement' && test == null) ||
+					(test?.type === 'Literal' && test.value === true);
+				const neverStarts =
+					statement.type !== 'DoWhileStatement' && test?.type === 'Literal' && test.value === false;
+				completions = neverStarts
+					? new Set(['normal'])
+					: new Set(statementCompletions(statement.body));
+				const repeats = completions.delete('normal');
+				let continues = completions.delete('continue:');
+				if (loopLabel !== null)
+					continues = completions.delete(`continue:${loopLabel}`) || continues;
+				const breaks = completions.delete('break:');
+				if (
+					breaks ||
+					(!indefinite && (statement.type !== 'DoWhileStatement' || repeats || continues))
+				)
+					completions.add('normal');
+				break;
+			}
+			case 'LabeledStatement':
+				completions = new Set(statementCompletions(statement.body, statement.label.name));
+				if (completions.delete(`break:${statement.label.name}`)) completions.add('normal');
+				break;
+			case 'TryStatement': {
+				completions = new Set(statementCompletions(statement.block));
+				if (statement.handler != null) {
+					completions.delete('throw');
+					for (const completion of statementCompletions(statement.handler.body))
+						completions.add(completion);
+				}
+				if (statement.finalizer != null) {
+					const finalizer = statementCompletions(statement.finalizer);
+					if (!finalizer.has('normal')) completions.clear();
+					for (const completion of finalizer)
+						if (completion !== 'normal') completions.add(completion);
+				}
+				break;
+			}
+			default:
+				return NORMAL_COMPLETIONS;
+		}
+		if (loopLabel === null) effectBranchExits.set(statement, completions);
+		return completions;
+	}
+
+	function statementsCompletions(statements) {
+		const completions = new Set(['normal']);
+		for (const statement of statements ?? []) {
+			if (!completions.delete('normal')) break;
+			for (const completion of statementCompletions(statement)) completions.add(completion);
+		}
+		return completions;
+	}
+
+	function branchAlwaysExits(statement) {
+		return !statementCompletions(statement).has('normal');
+	}
+
+	// A returned value is cleanup unless it is provably not callable. The effect
+	// policy inspects visible cleanup bodies; any other value stays opaque.
+	function markEffectCleanup(argument, scope) {
+		// Async callbacks return a Promise, even when their resolved value is a function.
+		if (currentFunctionIsAsync) return;
+		const value = unwrap(argument);
+		if (value == null) return;
+		if (value.type === 'CallExpression') {
+			const callback = callableValue(value.callee, scope);
+			const callbacks =
+				callback?.kind === 'callback-choice' && callback.complete ? callback.values : [callback];
+			if (
+				callbacks.length > 0 &&
+				callbacks.every((value) => value?.kind === 'callback' && value.node.async)
+			)
+				return;
+		}
+		let callback = callableValue(value, scope);
+		if (callback === null && isCallableValue(callShapes.get(value)))
+			callback = callShapes.get(value);
+		if (callback === null) {
+			if (staticExpressionValue(value, scope) === UNKNOWN_VALUE) {
+				effectPolicy.cleanup(currentEffect, null);
+			}
+			return;
+		}
+		const functions = cleanupFunctions(callback, []);
+		effectPolicy.cleanup(currentEffect, functions);
+		if (callback.kind === 'callback-choice' && !callback.complete) {
+			effectPolicy.cleanup(currentEffect, null);
+		}
+		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
+		// there. Its state updates stay valid, as in an event handler, so it gets
+		// its own phase rather than setup's.
+		const effect = currentEffect;
+		currentEffect = null;
+		try {
+			for (const cleanup of functions) visitCallable(cleanup, value, 'cleanup');
+		} finally {
+			currentEffect = effect;
+		}
+	}
+
+	function cleanupFunctions(value, functions) {
+		if (value?.kind === 'callback') functions.push(value);
+		else if (value?.kind === 'callback-choice') {
+			for (const callback of value.values) cleanupFunctions(callback, functions);
+		} else if (value?.kind === 'effect-event') cleanupFunctions(value.callback, functions);
+		return functions;
+	}
+
+	function fetchFunction(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') {
+			const value = resolve(scope, node.name);
+			return value === FETCH_BINDING || (node.name === 'fetch' && value === null);
+		}
+		if (node?.type !== 'MemberExpression') return false;
+		const object = ambientReference(node.object, scope);
+		return (
+			(object === GLOBAL_OBJECT_BINDING || object === AMBIENT_GLOBAL_BINDINGS.get('window')) &&
+			ambientPropertyKey(node, scope) === 'fetch'
+		);
+	}
+
+	function effectCallbackIsCurrent(value) {
+		return value?.kind === 'callback'
+			? value.node === currentFunction
+			: value?.kind === 'callback-choice' && value.values.some(effectCallbackIsCurrent);
+	}
+
 	function visitCallable(value, origin, phase, args = null) {
 		if (value?.kind === 'callback') {
-			visitCallback(value.node, value.scope, phase, args);
+			const owners = value.owners ?? [];
+			for (let index = owners.length - 1; index >= 0; index--) stateOwners.push(owners[index]);
+			try {
+				visitCallback(value.node, value.scope, phase, args);
+			} finally {
+				stateOwners.length -= owners.length;
+			}
 		} else if (value?.kind === 'callback-choice') {
 			for (const callback of value.values) visitCallable(callback, origin, phase, args);
 		} else if (value?.kind === 'effect-event') {
 			if (phase === 'render') reportEffectEventCall(origin);
-			else if (phase === 'effect') visitCallable(value.callback, origin, phase, args);
-		} else if (value?.kind === 'setter' && (phase === 'render' || phase === 'effect')) {
-			reportSetter(origin, phase);
+			else if (phase === 'effect' || phase === 'cleanup' || currentEffect !== null) {
+				const enclosingCollectEffectReads = collectEffectReads;
+				// Effect Events observe current values without subscribing the calling effect.
+				// Their writes still participate in fetch and cross-effect state flow checks.
+				collectEffectReads = false;
+				try {
+					visitEffectEventCallback(value.callback, origin, phase, args);
+				} finally {
+					collectEffectReads = enclosingCollectEffectReads;
+				}
+			}
+		} else if (value?.kind === 'setter') {
+			if (derivedWritePhaseActive(phase)) {
+				reportDerivedWrite(origin, value.signal ? 'signal' : 'state');
+				return;
+			}
+			if (currentEffect !== null && effectOwnsWrites) {
+				if (value.state) currentEffect.writes.add(ownedState(value.state));
+				// Effect-owned deferred work resumes only from an await or a promise callback.
+				if (phase === 'deferred') effectPolicy.continuationWrite(currentEffect, origin);
+			}
+			if (phase === 'render' || phase === 'effect') reportSetter(origin, phase, value.signal);
+		} else if (value?.kind === 'getter') {
+			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		}
 	}
 
-	function visitSynchronousHookCallback(value, scope, phase, stateInitializer = false) {
+	function effectEventNodes(value, nodes = []) {
+		if (value?.kind === 'callback') nodes.push(value.node);
+		else if (value?.kind === 'callback-choice') {
+			for (const callback of value.values) effectEventNodes(callback, nodes);
+		}
+		return nodes;
+	}
+
+	function staleValue(value) {
+		if (value?.kind === 'state-tuple') {
+			return value.snapshot.stale === true
+				? value
+				: { ...value, snapshot: { ...value.snapshot, stale: true } };
+		}
+		return (value?.kind === 'snapshot' || value?.kind === 'derived-state') && value.stale !== true
+			? { ...value, stale: true }
+			: value;
+	}
+
+	function visitFresh(value, origin, phase, args) {
+		const nodes = effectEventNodes(value).filter((node) => !freshFunctions.has(node));
+		for (const node of nodes) freshFunctions.add(node);
+		try {
+			visitCallable(value, origin, phase, args);
+		} finally {
+			for (const node of nodes) freshFunctions.delete(node);
+		}
+	}
+
+	function visitEffectEventCallback(value, origin, phase, args) {
+		// Deferred code outside an Effect Event passes its render snapshot in.
+		const stale = phase === 'deferred' && !freshFunctions.has(currentFunction);
+		visitFresh(value, origin, phase, stale ? args?.map(staleValue) : args);
+	}
+
+	// A helper called synchronously from an Effect Event runs with its values.
+	function visitSynchronousCall(value, origin, phase, args) {
+		if (freshFunctions.has(currentFunction)) visitFresh(value, origin, phase, args);
+		else visitCallable(value, origin, phase, args);
+	}
+
+	function visitDerivedCallback(value, scope) {
+		const callback = callableValue(value, scope);
+		if (callback === null) return;
+		const enclosingDerived = insideDerivedCallback;
+		const enclosingEffect = currentEffect;
 		const checkImpureCalls = currentFunctionChecksImpureCalls;
-		// Lazy state initialization may read a clock or randomness. Keep its
-		// existing state/ref/Effect Event checks at the synchronous render phase.
-		if (stateInitializer) currentFunctionChecksImpureCalls = false;
+		const checkRenderReads = currentFunctionChecksRenderReads;
+		insideDerivedCallback = true;
+		currentEffect = null;
+		currentFunctionChecksImpureCalls = false;
+		currentFunctionChecksRenderReads = false;
+		try {
+			visitCallable(callback, unwrap(value), 'render');
+		} finally {
+			insideDerivedCallback = enclosingDerived;
+			currentEffect = enclosingEffect;
+			currentFunctionChecksImpureCalls = checkImpureCalls;
+			currentFunctionChecksRenderReads = checkRenderReads;
+		}
+	}
+
+	function visitSynchronousHookCallback(value, scope, phase, lazyInitializer = false) {
+		const checkImpureCalls = currentFunctionChecksImpureCalls;
+		// Lazy state and ref initialization may read a clock, randomness, or browser state.
+		// Keep its existing state/ref/Effect Event checks at the synchronous render phase.
+		if (lazyInitializer) currentFunctionChecksImpureCalls = false;
 		try {
 			visitCallable(callableValue(value, scope), unwrap(value), phase);
 		} finally {
 			currentFunctionChecksImpureCalls = checkImpureCalls;
+		}
+	}
+
+	// Octane evaluates queued updaters and reducers while their owner renders and
+	// can replay them over held transition values, so their bodies follow the
+	// render checks. The state they receive is the owner's state value.
+	function visitPureCallback(value, origin, args) {
+		const enclosingPure = insidePureCallback;
+		const enclosingEffect = currentEffect;
+		const enclosingRetainedRowScope = currentRetainedRowScope;
+		const checkImpureCalls = currentFunctionChecksImpureCalls;
+		const checkRenderReads = currentFunctionChecksRenderReads;
+		insidePureCallback = true;
+		currentEffect = null;
+		currentRetainedRowScope = null;
+		currentFunctionChecksImpureCalls = currentFunctionChecksRenderReads = true;
+		try {
+			visitCallable(value, origin, 'render', args);
+		} finally {
+			insidePureCallback = enclosingPure;
+			currentEffect = enclosingEffect;
+			currentRetainedRowScope = enclosingRetainedRowScope;
+			currentFunctionChecksImpureCalls = checkImpureCalls;
+			currentFunctionChecksRenderReads = checkRenderReads;
+		}
+	}
+
+	function visitStateCallback(node, hook, value, setters, scope) {
+		const callback = callableValue(value, scope);
+		if (callback === null) return;
+		const origin = unwrap(value);
+		if (hook === 'useReducer') {
+			visitPureCallback(callback, origin, [stateTupleBinding(node, scope).snapshot, OTHER_BINDING]);
+		} else if (hook === 'useOptimistic') {
+			const passthrough = snapshotBinding(argumentAt(node.arguments, 0), scope) ?? OTHER_BINDING;
+			visitPureCallback(callback, origin, [passthrough, OTHER_BINDING]);
+		} else {
+			for (const setter of setters) {
+				const snapshot = stateTuples.get(rootState(setter.state))?.snapshot ?? OTHER_BINDING;
+				visitPureCallback(callback, origin, [snapshot]);
+			}
 		}
 	}
 
@@ -1850,7 +5469,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function linkedStateComparatorName(property, scope) {
+	function hookComparatorName(property, scope, snapshot = false) {
 		if (property?.type !== 'Property' || property.kind !== 'init') return null;
 		const key = unwrap(property.key);
 		const name =
@@ -1859,17 +5478,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					? key.name
 					: key?.value
 				: staticPrimitiveValue(key, scope);
-		return name === 'sourceEqual' || name === 'valueEqual' ? name : null;
+		return snapshot
+			? name === 'equal'
+				? name
+				: null
+			: name === 'sourceEqual' || name === 'valueEqual'
+				? name
+				: null;
 	}
 
-	function linkedStateOptionsExpression(value, scope) {
+	function hookComparatorOptionsExpression(value, scope) {
 		const options = unwrap(value);
 		if (options?.type === 'Identifier') {
-			return resolve(scope, options.name)?.kind === 'linked-options';
+			return resolve(scope, options.name)?.kind === 'comparator-options';
 		}
 		if (options?.type === 'SequenceExpression') {
 			const expressions = options.expressions ?? [];
-			return linkedStateOptionsExpression(expressions[expressions.length - 1], scope);
+			return hookComparatorOptionsExpression(expressions[expressions.length - 1], scope);
 		}
 		if (options?.type === 'ConditionalExpression' || options?.type === 'LogicalExpression') {
 			const logical = options.type === 'LogicalExpression';
@@ -1879,27 +5504,35 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			return (
 				((branches & 1) !== 0 &&
 					(!logical || options.operator !== '&&') &&
-					linkedStateOptionsExpression(logical ? options.left : options.consequent, scope)) ||
+					hookComparatorOptionsExpression(logical ? options.left : options.consequent, scope)) ||
 				((branches & 2) !== 0 &&
-					linkedStateOptionsExpression(logical ? options.right : options.alternate, scope))
+					hookComparatorOptionsExpression(logical ? options.right : options.alternate, scope))
 			);
 		}
 		return (
 			options?.type === 'ObjectExpression' &&
 			(options.properties ?? []).some((property) =>
 				property.type === 'SpreadElement'
-					? linkedStateOptionsExpression(property.argument, scope)
-					: linkedStateComparatorName(property, scope) !== null,
+					? hookComparatorOptionsExpression(property.argument, scope)
+					: hookComparatorName(property, scope) !== null ||
+						hookComparatorName(property, scope, true) !== null,
 			)
 		);
 	}
 
-	function visitLinkedStateComparators(value, parentScope, phase, overridden, activeOptions) {
+	function visitHookComparators(
+		value,
+		parentScope,
+		phase,
+		overridden,
+		activeOptions,
+		snapshot = false,
+	) {
 		let options = unwrap(value);
 		let scope = parentScope;
 		if (options?.type === 'Identifier') {
 			const binding = resolve(scope, options.name);
-			if (binding?.kind !== 'linked-options') return;
+			if (binding?.kind !== 'comparator-options') return;
 			options = binding.node;
 			scope = binding.scope;
 		}
@@ -1918,12 +5551,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		try {
 			if (options.type === 'SequenceExpression') {
 				const expressions = options.expressions ?? [];
-				visitLinkedStateComparators(
+				visitHookComparators(
 					expressions[expressions.length - 1],
 					scope,
 					phase,
 					overridden,
 					activeOptions,
+					snapshot,
 				);
 				return;
 			}
@@ -1936,19 +5570,20 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					logical && options.operator === '&&' ? null : logical ? options.left : options.consequent;
 				const second = logical ? options.right : options.alternate;
 				if (branches !== 3) {
-					visitLinkedStateComparators(
+					visitHookComparators(
 						branches === 1 ? first : second,
 						scope,
 						phase,
 						overridden,
 						activeOptions,
+						snapshot,
 					);
 					return;
 				}
 				const firstOverrides = new Set(overridden);
 				const secondOverrides = new Set(overridden);
-				visitLinkedStateComparators(first, scope, phase, firstOverrides, activeOptions);
-				visitLinkedStateComparators(second, scope, phase, secondOverrides, activeOptions);
+				visitHookComparators(first, scope, phase, firstOverrides, activeOptions, snapshot);
+				visitHookComparators(second, scope, phase, secondOverrides, activeOptions, snapshot);
 				for (const name of firstOverrides) {
 					if (secondOverrides.has(name)) overridden.add(name);
 				}
@@ -1958,13 +5593,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			for (let index = properties.length - 1; index >= 0; index--) {
 				const property = properties[index];
 				if (property.type === 'SpreadElement') {
-					visitLinkedStateComparators(property.argument, scope, phase, overridden, activeOptions);
+					visitHookComparators(
+						property.argument,
+						scope,
+						phase,
+						overridden,
+						activeOptions,
+						snapshot,
+					);
 					continue;
 				}
-				const name = linkedStateComparatorName(property, scope);
+				const name = hookComparatorName(property, scope, snapshot);
 				if (name !== null && !overridden.has(name)) {
 					overridden.add(name);
-					visitSynchronousHookCallback(property.value, scope, phase);
+					if (snapshot)
+						visitCallable(callableValue(property.value, scope), unwrap(property.value), 'effect');
+					else visitSynchronousHookCallback(property.value, scope, phase);
 				}
 			}
 		} finally {
@@ -1972,25 +5616,148 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function visit(node, scope, phase) {
+	function visit(node, scope, phase, readAccess = true) {
 		if (node == null || typeof node !== 'object') return;
 		if (Array.isArray(node)) {
 			for (const child of node) visit(child, scope, phase);
 			return;
 		}
 		if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
-			visit(node.expression, scope, phase);
+			visit(node.expression, scope, phase, readAccess);
 			return;
 		}
 		if (node.type?.startsWith('TS')) return;
+		templatePolicy.visit(node, scope, readAccess);
+		renderPolicy.visit(node, scope);
 
 		switch (node.type) {
 			case 'ImportDeclaration':
-			case 'Identifier':
+			case 'MetaProperty':
 			case 'JSXIdentifier':
 			case 'Literal':
 			case 'ThisExpression':
 			case 'Super':
+				return;
+			case 'BreakStatement':
+			case 'ContinueStatement':
+				recordJump(node);
+				return;
+			case 'Identifier':
+				if (readAccess) statePolicy.checkReadAfterUpdate(node, resolve(scope, node.name), scope);
+				if (readAccess && !syncCallIdentifiers.has(node)) {
+					const binding = resolve(scope, node.name);
+					if (binding?.kind === 'callback') {
+						escapedLocalCallbacks.add(binding.node);
+					}
+				}
+				if (readAccess && collectEffectReads && currentEffect !== null) {
+					const binding = resolve(scope, node.name);
+					if (binding?.kind === 'snapshot' && binding.state) {
+						currentEffect.reads.add(ownedState(binding.state));
+					}
+					if (binding?.kind === 'derived-state')
+						for (const state of binding.states) currentEffect.reads.add(ownedState(state));
+				}
+				if (
+					readAccess &&
+					phase === 'render' &&
+					currentFunctionChecksImpureCalls &&
+					ambientReference(node, scope)?.kind === 'ambient'
+				) {
+					reportAmbientRead(node);
+				}
+				if (
+					readAccess &&
+					phase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					mutableModuleRead(node.name, scope)
+				) {
+					reportModuleStateRead(node);
+				}
+				if (readAccess && hiddenEffectRead(phase) && mutableModuleRead(node.name, scope)) {
+					effectPolicy.hiddenDependency(node);
+				}
+				return;
+			case 'JSXOpeningElement': {
+				let name = node.name;
+				const member = name?.type === 'JSXMemberExpression';
+				let ambientMember;
+				while (name?.type === 'JSXMemberExpression') {
+					if (
+						phase === 'render' &&
+						currentFunctionChecksImpureCalls &&
+						isAmbientMemberRead(name, scope)
+					) {
+						ambientMember = name;
+					}
+					name = name.object;
+				}
+				if (
+					name?.type === 'JSXIdentifier' &&
+					(member || (!/^[a-z]/.test(name.name) && !name.name.includes('-'))) &&
+					phase === 'render' &&
+					currentFunctionChecksImpureCalls
+				) {
+					const reference = ambientReference(name, scope);
+					if (reference?.kind === 'ambient' || ambientMember) {
+						reportAmbientRead(ambientMember ?? name);
+					}
+				}
+				if (
+					name?.type === 'JSXIdentifier' &&
+					(member || (!/^[a-z]/.test(name.name) && !name.name.includes('-'))) &&
+					phase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					mutableModuleRead(name.name, scope)
+				) {
+					reportModuleStateRead(name);
+				}
+				if (
+					phase === 'render' &&
+					!member &&
+					name?.type === 'JSXIdentifier' &&
+					!/^[a-z]/.test(name.name) &&
+					!name.name.includes('-')
+				) {
+					const tagBinding = resolve(scope, name.name);
+					if (
+						(tagBinding?.kind === 'callback' || tagBinding?.kind === 'render-component') &&
+						isInRenderScope(tagBinding.scope)
+					) {
+						report(
+							STRONG_NESTED_COMPONENT,
+							name,
+							`Strong mode does not allow defining component \`${name.name}\` during render and rendering it as \`<${name.name} />\`. A new component identity is created on every render, which unmounts and remounts its subtree and resets its state. Move \`${name.name}\` to module scope and pass dynamic values as props.`,
+						);
+					}
+				}
+				for (const key in node) {
+					if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) visit(node[key], scope, phase);
+				}
+				// A component decides when to call a ref prop. A host element's ref
+				// runs when the element commits, wherever its JSX was created.
+				if (
+					!member &&
+					(name?.type === 'JSXNamespacedName' ||
+						(name?.type === 'JSXIdentifier' && /^[a-z]|-/.test(name.name)))
+				) {
+					for (const attribute of node.attributes ?? []) {
+						if (attribute.type === 'JSXAttribute' && attribute.name?.name === 'ref') {
+							visitHostRef(attribute.value?.expression, scope);
+						}
+					}
+				}
+				return;
+			}
+			case 'JSXSpreadAttribute':
+				visit(node.argument, scope, phase);
+				if (
+					currentFunctionChecksImpureCalls &&
+					phaseAfter(node.argument, phase) === 'render' &&
+					ambientReference(node.argument, scope) === GLOBAL_OBJECT_BINDING
+				) {
+					reportAmbientRead(node);
+				}
 				return;
 			case 'ExportNamedDeclaration':
 			case 'ExportDefaultDeclaration':
@@ -1998,36 +5765,142 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			case 'FunctionDeclaration':
 			case 'FunctionExpression':
-			case 'ArrowFunctionExpression':
-				visitFunction(node, scope, phase === 'module' ? 'render' : 'deferred');
+			case 'ArrowFunctionExpression': {
+				// A declaration does not execute a callback. Calls and callbacks
+				// passed to external work are visited separately with the effect.
+				const enclosingEffect = currentEffect;
+				const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
+				const enclosingDerived = insideDerivedCallback;
+				currentEffect = null;
+				insideDerivedCallback = false;
+				if (
+					node.type === 'FunctionDeclaration' &&
+					node.generator !== true &&
+					(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null))
+				) {
+					declaredLocalCallbacks.add(node);
+				}
+				const nextPhase =
+					phase === 'module'
+						? 'render'
+						: statePolicy.isAsynchronousCallback(node)
+							? 'deferred'
+							: 'event';
+				currentDeferredLocalCallback =
+					nextPhase !== 'event'
+						? null
+						: declaredLocalCallbacks.has(node)
+							? node
+							: syncInlineCallbacks.has(node)
+								? enclosingDeferredLocalCallback
+								: null;
+				try {
+					// A nested callback runs at an unknown later time. Only timer and
+					// promise callbacks, like code after an await, are provably deferred.
+					visitFunction(node, scope, nextPhase);
+				} finally {
+					currentDeferredLocalCallback = enclosingDeferredLocalCallback;
+					insideDerivedCallback = enclosingDerived;
+					currentEffect = enclosingEffect;
+				}
 				return;
+			}
+			case 'AwaitExpression': {
+				visit(node.argument, scope, phase);
+				// Every await yields, so a flag checked before it may be stale after it.
+				if (currentEffect !== null) effectPolicy.continuation(node.argument);
+				return;
+			}
+			case 'ReturnStatement': {
+				visit(node.argument, scope, phase);
+				if (
+					currentEffect !== null &&
+					!currentEffect.snapshot &&
+					effectCallbackIsCurrent(currentEffect.callback)
+				) {
+					markEffectCleanup(node.argument, scope);
+				}
+				if (returnCollector?.fn === currentFunction) {
+					returnCollector.shapes.push(returnShape(node.argument, scope));
+				}
+				return;
+			}
+			case 'ClassDeclaration':
+			case 'ClassExpression': {
+				const classScope = createScope(scope, 'block', [], node.id ? [node.id] : []);
+				visit(node.decorators, scope, phase);
+				visit(node.superClass, classScope, phase);
+				visit(node.body, classScope, phase);
+				return;
+			}
+			case 'MethodDefinition':
+			case 'PropertyDefinition':
+			case 'AccessorProperty': {
+				visit(node.decorators, scope, phase);
+				if (node.computed) visit(node.key, scope, phase);
+				const immediate = node.type === 'MethodDefinition' || node.static;
+				// Instance fields run at construction, not in an effect's promise flow.
+				const enclosingOwnsWrites = effectOwnsWrites;
+				if (!immediate) effectOwnsWrites = false;
+				try {
+					visit(node.value, scope, immediate ? phase : 'event');
+				} finally {
+					effectOwnsWrites = enclosingOwnsWrites;
+				}
+				return;
+			}
 			case 'BlockStatement':
 			case 'JSXCodeBlock': {
+				if (node.type === 'JSXCodeBlock') hasNestedCodeBlock = true;
 				const block = createScope(scope, 'block', node.body ?? []);
 				const executionPhase = visitStatements(node.body, block, phase);
 				if (node.render) visit(node.render, block, executionPhase);
 				return;
 			}
-			case 'IfStatement': {
-				visit(node.test, scope, phase);
-				const branchPhase = phaseAfter(node.test, phase);
-				const branches = conditionalExpressionBranches(node, scope);
-				if ((branches & 1) !== 0) visit(node.consequent, scope, branchPhase);
-				if ((branches & 2) !== 0) visit(node.alternate, scope, branchPhase);
-				return;
-			}
+			case 'IfStatement':
 			case 'ConditionalExpression': {
 				visit(node.test, scope, phase);
 				const branchPhase = phaseAfter(node.test, phase);
 				const branches = conditionalExpressionBranches(node, scope);
-				if ((branches & 1) !== 0) visit(node.consequent, scope, branchPhase);
-				if ((branches & 2) !== 0) visit(node.alternate, scope, branchPhase);
+				const guards = currentEffect === null ? undefined : effectPolicy.saveGuards();
+				const before = guards === undefined ? undefined : effectPolicy.saveFlow();
+				let consequentFlow = before;
+				if ((branches & 1) !== 0) {
+					if (guards !== undefined) effectPolicy.guard(node.test, true);
+					visit(node.consequent, scope, branchPhase);
+					if (guards !== undefined) {
+						effectPolicy.restoreGuards(guards);
+						consequentFlow = effectPolicy.saveFlow();
+						effectPolicy.restoreFlow(before);
+					}
+				}
+				if ((branches & 2) !== 0) {
+					if (guards !== undefined) effectPolicy.guard(node.test, false);
+					visit(node.alternate, scope, branchPhase);
+					if (guards !== undefined) effectPolicy.restoreGuards(guards);
+				}
+				if (before !== undefined) {
+					effectPolicy.restoreFlow(
+						joinBranchFlows(node, branches, consequentFlow, effectPolicy.saveFlow()),
+					);
+				}
 				return;
 			}
 			case 'LogicalExpression':
 				visit(node.left, scope, phase);
-				if ((logicalExpressionBranches(node, scope) & 2) !== 0) {
+				const logicalBranches = logicalExpressionBranches(node, scope);
+				if ((logicalBranches & 2) !== 0) {
+					const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+					const guards =
+						currentEffect === null || node.operator === '??'
+							? undefined
+							: effectPolicy.guard(node.left, node.operator === '&&');
 					visit(node.right, scope, phaseAfter(node.left, phase));
+					if (guards !== undefined) effectPolicy.restoreGuards(guards);
+					// The right operand may not run.
+					if (before !== undefined && (logicalBranches & 1) !== 0) {
+						effectPolicy.restoreFlow(effectPolicy.joinFlow(before, effectPolicy.saveFlow()));
+					}
 				}
 				return;
 			case 'BinaryExpression':
@@ -2048,7 +5921,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				for (const property of node.properties ?? []) {
 					if (property.type === 'SpreadElement') {
 						visit(property.argument, scope, executionPhase);
-						executionPhase = phaseAfter(property.argument, executionPhase);
+						const spreadPhase = phaseAfter(property.argument, executionPhase);
+						if (
+							spreadPhase === 'render' &&
+							currentFunctionChecksImpureCalls &&
+							ambientReference(property.argument, scope) === GLOBAL_OBJECT_BINDING
+						) {
+							reportAmbientRead(property);
+						}
+						if (
+							spreadPhase === 'render' &&
+							currentFunctionChecksRenderReads &&
+							isRefObject(property.argument, scope)
+						) {
+							reportRefRead(property);
+						}
+						executionPhase = spreadPhase;
 						continue;
 					}
 					if (property.computed === true) {
@@ -2064,14 +5952,137 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			case 'MemberExpression': {
 				visit(node.object, scope, phase);
+				if (
+					node.optional === true
+						? definitelyNullishOptionalValue(node.object, scope)
+						: definitelySkippedOptionalContinuation(node.object, scope)
+				) {
+					return;
+				}
 				if (node.computed === true) {
-					visit(node.property, scope, phaseAfter(node.object, phase, true, node.optional === true));
+					const propertyPhase = phaseAfter(node.object, phase, true, node.optional === true);
+					visit(node.property, scope, propertyPhase);
+					if (
+						readAccess &&
+						propertyPhase === 'render' &&
+						currentFunctionChecksRenderReads &&
+						readCurrentRef(node, scope) &&
+						phaseAfter(node.property, propertyPhase) === 'render'
+					) {
+						reportRefRead(node);
+					}
+				} else if (
+					readAccess &&
+					phase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					readCurrentRef(node, scope) &&
+					phaseAfter(node.object, phase, true, node.optional === true) === 'render'
+				) {
+					reportRefRead(node);
+				}
+				if (
+					readAccess &&
+					phase === 'render' &&
+					currentFunctionChecksImpureCalls &&
+					isAmbientMemberRead(node, scope)
+				) {
+					const propertyPhase = phaseAfter(node.object, phase, true, node.optional === true);
+					if (phaseAfter(node.computed ? node.property : null, propertyPhase) === 'render') {
+						reportAmbientRead(node);
+					}
+				}
+				if (readAccess && collectEffectReads && currentEffect !== null) {
+					const snapshot = snapshotBinding(node, scope);
+					if (snapshot?.state) currentEffect.reads.add(ownedState(snapshot.state));
 				}
 				return;
 			}
-			case 'LabeledStatement':
+			case 'LabeledStatement': {
+				// The labels name the loop or switch that the body starts with.
+				const labels = [...(pendingLabels ?? []), node.label?.name];
+				pendingLabels = null;
+				const body = unwrap(node.body);
+				if (
+					body?.type === 'LabeledStatement' ||
+					body?.type === 'SwitchStatement' ||
+					body?.type === 'ForStatement' ||
+					body?.type === 'ForInStatement' ||
+					body?.type === 'ForOfStatement' ||
+					body?.type === 'WhileStatement' ||
+					body?.type === 'DoWhileStatement'
+				) {
+					pendingLabels = labels;
+					visit(node.body, scope, phase);
+					pendingLabels = null;
+					return;
+				}
+				// `label: { … break label; … }` leaves the labeled statement.
+				pendingLabels = labels;
+				const blockTarget = enterJumpTarget(null);
 				visit(node.body, scope, phase);
+				if (blockTarget !== null) {
+					effectPolicy.restoreFlow(exitJumpTarget(blockTarget, effectPolicy.saveFlow()));
+				}
 				return;
+			}
+			case 'TryStatement': {
+				if (node.handler != null && phase === 'render' && currentFunctionChecksRenderReads) {
+					checkTryJsx(node.block);
+				}
+				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+				visit(node.block, scope, phase);
+				// In an async function, catch runs synchronously only if the try block can
+				// throw before it yields, and finally only if try/catch can finish first.
+				const asyncTry = currentFunctionIsAsync && phase !== 'deferred';
+				const handlerPhase = asyncTry && !catchRunsSynchronously(node) ? 'deferred' : phase;
+				const finalizerPhase = asyncTry && tryClausesSyncOutcome(node) === 0 ? 'deferred' : phase;
+				const afterBlockFlow = before === undefined ? undefined : effectPolicy.saveFlow();
+				let afterHandlerFlow = afterBlockFlow;
+				if (before !== undefined && node.handler != null) {
+					// The handler can start before or after any yield in the block.
+					const afterBlock = afterBlockFlow;
+					effectPolicy.restoreFlow(effectPolicy.joinFlow(before, afterBlock));
+					visit(node.handler, scope, handlerPhase);
+					afterHandlerFlow = effectPolicy.saveFlow();
+					// Only a path that completes normally reaches the next statement.
+					const blockExits = branchAlwaysExits(node.block);
+					const handlerExits = branchAlwaysExits(node.handler.body);
+					if (handlerExits && !blockExits) effectPolicy.restoreFlow(afterBlock);
+					else if (blockExits === handlerExits) {
+						effectPolicy.restoreFlow(effectPolicy.joinFlow(afterBlock, effectPolicy.saveFlow()));
+					}
+				} else {
+					visit(node.handler, scope, handlerPhase);
+				}
+				if (before !== undefined && node.finalizer != null) {
+					// finally can follow the block, the handler, or a throw part way
+					// through either, but only normal completion reaches what follows.
+					const completed = effectPolicy.saveFlow();
+					const start = effectPolicy.joinFlow(
+						effectPolicy.joinFlow(before, afterBlockFlow),
+						afterHandlerFlow,
+					);
+					effectPolicy.restoreFlow(start);
+					visit(node.finalizer, scope, finalizerPhase);
+					if (effectPolicy.saveFlow() === start) effectPolicy.restoreFlow(completed);
+				} else {
+					visit(node.finalizer, scope, finalizerPhase);
+				}
+				return;
+			}
+			case 'JSXSwitchExpression': {
+				visit(node.discriminant, scope, phase);
+				let searchPhase = phaseAfter(node.discriminant, phase);
+				for (const branch of node.cases ?? []) {
+					visit(branch.test, scope, searchPhase);
+					searchPhase = phaseAfter(branch.test, searchPhase);
+					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
+					if (isComponentOrHookScope(scope)) caseScope.componentOrHookScope = true;
+					predeclareHoistedVars(branch.consequent, caseScope);
+					visitStatements(branch.consequent, caseScope, searchPhase);
+				}
+				return;
+			}
 			case 'SwitchStatement': {
 				visit(node.discriminant, scope, phase);
 				const initialPhase =
@@ -2093,7 +6104,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const fallbackPhase = searchPhase;
 				searchPhase = initialPhase;
 				let fallthroughPhase = null;
+				// Each case starts from the switch, or also from the case falling into it.
+				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+				const exits = [];
+				const switchTarget = enterJumpTarget(false);
 				for (const branch of branches) {
+					if (before !== undefined) {
+						effectPolicy.restoreFlow(
+							fallthroughPhase === null
+								? before
+								: effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
+						);
+					}
 					if (currentFunctionIsAsync && searchPhase !== 'deferred' && alwaysAwaits(branch.test)) {
 						searchPhase = 'deferred';
 					}
@@ -2103,6 +6125,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						(fallthroughPhase == null || fallthroughPhase === 'deferred')
 							? 'deferred'
 							: phase;
+					// A case may be entered directly, so it never sees another case's updates.
+					switchScope.updatedStates = null;
 					const executionPhase = visitStatements(branch.consequent, switchScope, branchPhase);
 					const last = branch.consequent?.[branch.consequent.length - 1];
 					fallthroughPhase =
@@ -2112,6 +6136,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						last?.type === 'ThrowStatement'
 							? null
 							: executionPhase;
+					// return, throw, and continue never reach the statement after the switch.
+					if (
+						before !== undefined &&
+						last?.type !== 'ReturnStatement' &&
+						last?.type !== 'ThrowStatement' &&
+						last?.type !== 'ContinueStatement' &&
+						(fallthroughPhase === null || branch === branches[branches.length - 1])
+					) {
+						exits.push(effectPolicy.saveFlow());
+					}
+				}
+				if (before !== undefined) {
+					if (!branches.some((branch) => branch.test == null)) exits.push(before);
+					const jumped = exitJumpTarget(switchTarget, null);
+					if (jumped !== null) exits.push(jumped);
+					if (exits.length !== 0) effectPolicy.restoreFlow(exits.reduce(effectPolicy.joinFlow));
 				}
 				return;
 			}
@@ -2125,6 +6165,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'CallExpression': {
 				const hook = importedHook(node.callee, scope);
 				const callee = unwrap(node.callee);
+				const derivedFactory = hook === null && importedSignalFactory(callee, scope) === 'derived$';
+				const derivedCallback = derivedFactory ? argumentAt(node.arguments, 0) : null;
 				const wrapped =
 					hook === 'memo' || hook === 'lazy' ? callableValue(node.arguments?.[0], scope) : null;
 				const component =
@@ -2132,29 +6174,177 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? wrapped
 						: null;
 				if (!FUNCTION_TYPES.has(callee?.type)) {
+					if (
+						(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+						callee?.type === 'Identifier'
+					) {
+						syncCallIdentifiers.add(callee);
+						if (currentDeferredLocalCallback !== null) {
+							const target = resolve(scope, callee.name);
+							if (target?.kind === 'callback') {
+								recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+							}
+						}
+					}
 					visit(node.callee, scope, phase);
+				} else if (
+					phase === 'event' &&
+					currentDeferredLocalCallback !== null &&
+					callee.async !== true &&
+					callee.generator !== true
+				) {
+					syncInlineCallbacks.add(callee);
+				}
+				if (
+					node.optional === true
+						? definitelyNullishOptionalValue(node.callee, scope)
+						: definitelySkippedOptionalContinuation(node.callee, scope)
+				) {
+					return;
 				}
 				let executionPhase = phaseAfter(node.callee, phase, true, node.optional === true);
+				const lazyInitializer =
+					hook === 'useState' || hook === 'useLazyRef' || hook === 'useInitialValue';
 				const synchronousCallbackIndex =
 					hook === 'useLinkedState'
 						? 1
 						: hook === 'useReducer'
 							? 2
-							: hook === 'useState' || hook === 'useMemo' || EFFECT_HOOKS.has(hook)
+							: lazyInitializer ||
+								  hook === 'useMemo' ||
+								  LAYOUT_SNAPSHOT_HOOKS.has(hook) ||
+								  EFFECT_HOOKS.has(hook)
 								? 0
 								: -1;
+				const updaterSetters =
+					hook === null && node.arguments?.length > 0
+						? statePolicy.updaterSetters(callee, scope)
+						: [];
+				const pureCallbackIndex =
+					hook === 'useReducer'
+						? 0
+						: hook === 'useOptimistic'
+							? 1
+							: updaterSetters.length !== 0
+								? 0
+								: -1;
+				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
+				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
+				const arrayCallbackIndex =
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
+						? renderPolicy.arrayCallbackIndex(callee, scope, node.arguments)
+						: -1;
+				const deferredArrayCallbackIndex =
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					executionPhase === 'event' &&
+					currentDeferredLocalCallback !== null
+						? renderPolicy.arrayCallbackIndex(callee, scope, node.arguments)
+						: -1;
+				// The hook and updater callbacks visited below with their own phase. visitEffect,
+				// which also checks layout snapshots, still reads its callback by syntactic
+				// position.
+				const synchronousCallback =
+					synchronousCallbackIndex === -1
+						? null
+						: EFFECT_HOOKS.has(hook) || LAYOUT_SNAPSHOT_HOOKS.has(hook)
+							? (node.arguments?.[synchronousCallbackIndex] ?? null)
+							: argumentAt(node.arguments, synchronousCallbackIndex);
+				const pureCallback =
+					pureCallbackIndex === -1 ? null : argumentAt(node.arguments, pureCallbackIndex);
+				const ownsCallback = (value) =>
+					value != null &&
+					(value === synchronousCallback || value === pureCallback || value === derivedCallback) &&
+					FUNCTION_TYPES.has(unwrap(value)?.type);
 				for (let index = 0; index < (node.arguments?.length ?? 0); index++) {
 					const argument = node.arguments[index];
-					if (
-						(index !== synchronousCallbackIndex && !(index === 0 && component !== null)) ||
+					const array = argument.type === 'SpreadElement' ? unwrap(argument.argument) : null;
+					if (array?.type === 'ArrayExpression' && array.elements.some(ownsCallback)) {
+						// A literal spread's other elements evaluate here, in order.
+						let elementPhase = executionPhase;
+						for (const element of array.elements) {
+							if (element === null) continue;
+							if (!ownsCallback(element)) visit(element, scope, elementPhase);
+							elementPhase = phaseAfter(element, elementPhase);
+						}
+					} else if (
+						(!ownsCallback(argument) &&
+							(index !== arrayCallbackIndex || unwrap(argument)?.generator === true) &&
+							!(index === 0 && component !== null)) ||
 						!FUNCTION_TYPES.has(unwrap(argument)?.type)
 					) {
+						const unwrappedArg = unwrap(argument);
+						if (
+							executionPhase === 'render' &&
+							unwrappedArg?.type === 'Identifier' &&
+							(index === arrayCallbackIndex ||
+								(argument === synchronousCallback &&
+									!EFFECT_HOOKS.has(hook) &&
+									!LAYOUT_SNAPSHOT_HOOKS.has(hook)))
+						) {
+							syncCallIdentifiers.add(unwrappedArg);
+						} else if (index === deferredArrayCallbackIndex && unwrappedArg != null) {
+							if (unwrappedArg.type === 'Identifier') {
+								syncCallIdentifiers.add(unwrappedArg);
+								const target = resolve(scope, unwrappedArg.name);
+								if (target?.kind === 'callback') {
+									recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+								}
+							} else if (
+								FUNCTION_TYPES.has(unwrappedArg.type) &&
+								unwrappedArg.async !== true &&
+								unwrappedArg.generator !== true
+							) {
+								syncInlineCallbacks.add(unwrappedArg);
+							}
+						}
 						visit(argument, scope, executionPhase);
 					}
 					executionPhase = phaseAfter(argument, executionPhase);
 				}
+				const arrayCallback = node.arguments?.[arrayCallbackIndex];
+				if (arrayCallback !== undefined && arrayCallback.type !== 'SpreadElement') {
+					visitCallable(
+						callableValue(arrayCallback, scope),
+						unwrap(arrayCallback),
+						executionPhase === 'render' ? 'render' : 'deferred',
+						ARRAY_CALLBACK_ARGUMENTS,
+					);
+				}
+				if (pureCallback !== null) {
+					visitStateCallback(node, hook, pureCallback, updaterSetters, scope);
+				}
+				if (hook === null) {
+					if (executionPhase === 'deferred') {
+						statePolicy.checkStaleUpdate(
+							callee,
+							node.arguments,
+							scope,
+							freshFunctions.has(currentFunction),
+						);
+					}
+					if (insidePureCallback && executionPhase === 'render') {
+						statePolicy.checkPureCall(callee, scope);
+					}
+					if (asynchronousCall && currentEffect === null) {
+						const enclosingDerived = insideDerivedCallback;
+						insideDerivedCallback = false;
+						try {
+							for (const argument of node.arguments ?? []) {
+								const value = unwrap(argument);
+								if (!FUNCTION_TYPES.has(value?.type)) {
+									visitCallable(callableValue(argument, scope), value, 'deferred');
+								}
+							}
+						} finally {
+							insideDerivedCallback = enclosingDerived;
+						}
+					}
+				}
 				const dependencyIndex =
-					hook === 'useImperativeHandle'
+					hook === 'useImperativeHandle' || hook === 'useTrackedLayoutSnapshot'
 						? 2
 						: EFFECT_HOOKS.has(hook) || hook === 'useMemo' || hook === 'useCallback'
 							? 1
@@ -2167,69 +6357,238 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				) {
 					visitExplicitDependencies(node.arguments?.[dependencyIndex], scope);
 				}
-				if (EFFECT_HOOKS.has(hook)) {
-					visitSynchronousHookCallback(node.arguments?.[0], scope, 'effect');
+				if (derivedFactory) {
+					visitDerivedCallback(derivedCallback, scope);
 					return;
 				}
-				if (hook === 'useState' || hook === 'useMemo') {
+				if (EFFECT_HOOKS.has(hook)) {
+					visitEffect(node, scope);
+					return;
+				}
+				if (LAYOUT_SNAPSHOT_HOOKS.has(hook)) {
+					// The callback runs at layout time. Apply effect ownership checks,
+					// but its return is data and its options are not dependencies.
+					visitEffect(node, scope, true);
+					return;
+				}
+				if (
+					hook === 'useReducer' &&
+					executionPhase === 'render' &&
+					(node.arguments?.[2] == null ||
+						staticExpressionValue(node.arguments[2], scope) === UNDEFINED_VALUE) &&
+					propProjection(node.arguments?.[1], scope)
+				)
+					unlinkedPropInitializers.add(unwrap(node.arguments[1]));
+				if (lazyInitializer || hook === 'useMemo') {
+					if (
+						hook === 'useState' &&
+						executionPhase === 'render' &&
+						propProjection(node.arguments?.[0], scope) &&
+						callableValue(node.arguments?.[0], scope) === null
+					) {
+						unlinkedPropInitializers.add(unwrap(node.arguments[0]));
+					}
 					visitSynchronousHookCallback(
-						node.arguments?.[0],
+						synchronousCallback,
 						scope,
 						executionPhase,
-						hook === 'useState',
+						hook !== 'useMemo',
 					);
 					return;
 				}
 				if (hook === 'useReducer') {
-					visitSynchronousHookCallback(node.arguments?.[2], scope, executionPhase, true);
+					visitSynchronousHookCallback(synchronousCallback, scope, executionPhase, true);
 					return;
 				}
 				if (hook === 'useLinkedState') {
-					visitSynchronousHookCallback(node.arguments?.[1], scope, executionPhase);
-					visitLinkedStateComparators(node.arguments?.[2], scope, executionPhase);
+					visitSynchronousHookCallback(synchronousCallback, scope, executionPhase);
+					visitHookComparators(node.arguments?.[2], scope, executionPhase);
 					return;
 				}
 				if (component !== null) {
 					// memo owns a component callback. lazy also accepts a module
 					// loader, so require JSX evidence before treating it as a render.
 					const checkImpureCalls = currentFunctionChecksImpureCalls;
+					const checkRenderReads = currentFunctionChecksRenderReads;
 					currentFunctionChecksImpureCalls = true;
+					currentFunctionChecksRenderReads = true;
+					renderRoots.add(component.node);
 					try {
 						visitCallback(component.node, component.scope, 'render');
 					} finally {
 						currentFunctionChecksImpureCalls = checkImpureCalls;
+						currentFunctionChecksRenderReads = checkRenderReads;
 					}
 					return;
 				}
-				if (executionPhase === 'render') {
-					if (currentFunctionChecksImpureCalls && impureStandardCall(callee, scope)) {
-						reportImpureCall(callee);
-					}
-					if (
-						callee?.type === 'MemberExpression' &&
-						snapshotBinding(callee.object, scope)?.array === true &&
-						ARRAY_MUTATORS.has(
-							callee.computed
-								? staticPrimitiveValue(callee.property, scope)
-								: callee.property?.name,
-						)
-					) {
-						reportSnapshotMutation(callee);
+				if (
+					strongHookAnalysis.callNames.get(node) === 'flushSync' &&
+					(executionPhase === 'effect' ||
+						executionPhase === 'cleanup' ||
+						(executionPhase === 'render' && currentFunctionChecksRenderReads))
+				)
+					reportFlushSync(callee, executionPhase);
+				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
+					renderPolicy.call(node, callee, scope, !insidePureCallback);
+				}
+				// Lazy initializers skip the impure-call checks above but still run in
+				// render, so they may not schedule work either. Updaters and reducers
+				// report scheduling through the state policy instead.
+				if (
+					executionPhase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					!insidePureCallback
+				) {
+					renderPolicy.schedule(callee, scope);
+				}
+				const mutation = statePolicy.snapshotMutation(callee, node.arguments, scope);
+				if (mutation !== null) reportSnapshotMutationIn(mutation, executionPhase);
+				if (executionPhase === 'render' && callee?.type === 'MemberExpression') {
+					const method = callee.computed
+						? staticPrimitiveValue(callee.property, scope)
+						: callee.property?.name;
+					if (ARRAY_MUTATORS.has(method)) reportRetainedRowMutation(callee.object, scope);
+					if (currentFunctionChecksRenderReads && typeof method === 'string') {
+						const receiver = unwrap(callee.object);
+						const targetMethods =
+							receiver?.type === 'Identifier' && resolve(scope, receiver.name) === null
+								? TARGET_MUTATORS.get(receiver.name)
+								: undefined;
+						if (targetMethods?.has(method) && node.arguments?.[0] != null) {
+							if (directPropBinding(node.arguments[0], scope) !== null) {
+								reportPropMutation(callee);
+							} else if (moduleTargetRoot(node.arguments[0], scope) !== null) {
+								reportModuleStateWrite(callee);
+							}
+						} else if (
+							ARRAY_MUTATORS.has(method) &&
+							directPropBinding(callee.object, scope) !== null
+						) {
+							reportPropMutation(callee);
+						} else if (
+							receiver?.type === 'Identifier' &&
+							resolveScope(scope, receiver.name) === moduleScope &&
+							!isDirectSignalHandleExpression(receiver)
+						) {
+							const kind = moduleCollectionKinds.get(receiver.name);
+							if (
+								(kind === 'array' && ARRAY_MUTATORS.has(method)) ||
+								COLLECTION_MUTATORS.get(kind)?.has(method)
+							) {
+								reportModuleStateWrite(callee);
+							}
+						}
 					}
 				}
+				if (currentEffect !== null && hook === null) {
+					const callback = callableValue(callee, scope);
+					if (callback === null) {
+						// Transitions, microtasks, timers, frames, idle callbacks, and
+						// settled promises only defer their callbacks: that is still setup.
+						const immediate = transitionStart(callee, scope)
+							? 'sync'
+							: effectPolicy.defersSetup(node);
+						const promiseContinuation =
+							!immediate &&
+							callee?.type === 'MemberExpression' &&
+							['then', 'catch', 'finally'].includes(ambientPropertyKey(callee, scope));
+						const beforeOwnsWrites = effectOwnsWrites;
+						const beforeFlow = effectPolicy.saveFlow();
+						effectOwnsWrites &&= immediate !== false || promiseContinuation;
+						if (promiseContinuation) effectPolicy.continuation(callee.object);
+						else if (immediate === 'yield') effectPolicy.continuation(null);
+						try {
+							for (const argument of node.arguments ?? [])
+								visitCallable(
+									callableValue(argument, scope),
+									unwrap(argument),
+									immediate ? executionPhase : asynchronousCall ? 'deferred' : 'event',
+								);
+						} finally {
+							effectOwnsWrites = beforeOwnsWrites;
+							effectPolicy.restoreFlow(beforeFlow);
+						}
+					}
+					if (executionPhase === 'effect') effectPolicy.acquire(currentEffect, node);
+				} else if (
+					hook === null &&
+					(executionPhase === 'cleanup' ||
+						(executionPhase === 'render' && currentFunctionChecksRenderReads)) &&
+					(effectPolicy.runsCallbackNow(node) || transitionStart(callee, scope))
+				) {
+					// Render and cleanup run these callbacks now too, so their checks apply.
+					for (const argument of node.arguments ?? [])
+						visitCallable(callableValue(argument, scope), unwrap(argument), executionPhase);
+				}
+				checkDerivedDomWrite(callee, callee, node.arguments ?? [], scope, executionPhase);
 				if (
 					executionPhase === 'render' ||
 					executionPhase === 'effect' ||
+					executionPhase === 'cleanup' ||
+					currentEffect !== null ||
+					derivedWritePhaseActive(executionPhase) ||
 					FUNCTION_TYPES.has(callee?.type)
 				) {
 					const callback = callableValue(callee, scope);
 					if (callback !== null) {
-						visitCallable(
-							callback,
-							callee,
-							executionPhase,
-							callback.kind === 'setter' ? null : argumentValues(node.arguments, scope),
-						);
+						// An Effect Event runs its callback synchronously, like a local
+						// helper: its parameters name this call's arguments, and what it
+						// returns, such as a disposer, is this call's value.
+						const invoked = callback.kind === 'effect-event' ? callback.callback : callback;
+						const enclosingCollector = returnCollector;
+						const collector =
+							invoked?.kind === 'callback' && invoked.node.async !== true
+								? { fn: invoked.node, shapes: [] }
+								: null;
+						returnCollector = collector;
+						const frame =
+							currentEffect !== null && invoked?.kind === 'callback'
+								? effectPolicy.enterCall(invoked.node, node.arguments)
+								: undefined;
+						try {
+							if (callback.kind === 'callback') stateOwners.push({ call: node, fn: callback.node });
+							visitSynchronousCall(
+								callback,
+								callee,
+								executionPhase,
+								callback.kind === 'setter' || callback.kind === 'getter'
+									? null
+									: argumentValues(node.arguments, scope),
+							);
+						} finally {
+							if (callback.kind === 'callback') stateOwners.pop();
+							returnCollector = enclosingCollector;
+							if (frame !== undefined) effectPolicy.exitCall(frame);
+						}
+						if (collector !== null && collector.shapes.length !== 0) {
+							const shape = mergeShapes(collector.shapes);
+							if (shape !== null) {
+								callShapes.set(node, deriveMember({ call: node, fn: invoked.node }, shape));
+							}
+						}
+					}
+				} else if (hook === null) {
+					// Deferred code can reach a state update through a local helper, and
+					// any helper can write to a state value passed to it, directly or
+					// through its tuple. An Effect Event body reads captured state as
+					// current, so it is followed only for the state it receives.
+					let callback = callableValue(callee, scope);
+					const effectEvent = callback?.kind === 'effect-event';
+					if (effectEvent) callback = callback.callback;
+					if (callback?.kind === 'callback' || callback?.kind === 'callback-choice') {
+						const args = argumentValues(node.arguments, scope);
+						if (
+							(executionPhase === 'deferred' && !effectEvent) ||
+							args?.some(
+								(value) =>
+									value?.kind === 'snapshot' ||
+									value?.kind === 'state-tuple' ||
+									(effectEvent && value?.kind === 'derived-state'),
+							)
+						) {
+							if (effectEvent) visitEffectEventCallback(callback, callee, executionPhase, args);
+							else visitSynchronousCall(callback, callee, executionPhase, args);
+						}
 					}
 				}
 				return;
@@ -2255,10 +6614,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				) {
 					reportImpureCall(callee);
 				}
+				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
+					renderPolicy.construct(node, scope, !insidePureCallback);
+				}
+				if (currentEffect !== null && executionPhase === 'effect') {
+					effectPolicy.construct(currentEffect, node);
+				}
 				if (inlineConstructor) {
 					visitCallback(callee, scope, executionPhase, argumentValues(node.arguments, scope));
 				} else if (
-					(executionPhase === 'render' || executionPhase === 'effect') &&
+					(executionPhase === 'render' || executionPhase === 'effect' || currentEffect !== null) &&
 					binding?.kind === 'callback' &&
 					(binding.node.type === 'FunctionExpression' ||
 						binding.node.type === 'FunctionDeclaration') &&
@@ -2283,6 +6648,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (
 					executionPhase === 'render' ||
 					executionPhase === 'effect' ||
+					currentEffect !== null ||
 					FUNCTION_TYPES.has(tag?.type)
 				) {
 					const substitutions = argumentValues(node.quasi?.expressions, scope);
@@ -2303,30 +6669,105 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'AssignmentExpression': {
 				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
 					visit(node.right, scope, phase);
-					visitPatternExpressions(node.left, scope, phaseAfter(node.right, phase));
+					const assignPhase = phaseAfter(node.right, phase);
+					visitPatternExpressions(
+						node.left,
+						scope,
+						assignPhase,
+						node.left.type === 'ObjectPattern' && isRefObject(node.right, scope),
+						node.left.type === 'ObjectPattern' ? ambientReference(node.right, scope) : null,
+					);
+					if (assignPhase === 'render') reportModulePatternWrite(node.left, scope);
+					else reportLocalPatternReassignment(node.left, scope, assignPhase);
 					return;
 				}
-				visit(node.left, scope, phase);
+				visit(node.left, scope, phase, false);
 				const rightPhase = phaseAfter(node.left, phase, true);
+				if (
+					node.operator !== '=' &&
+					rightPhase === 'render' &&
+					currentFunctionChecksImpureCalls &&
+					(isAmbientMemberRead(node.left, scope) ||
+						(unwrap(node.left)?.type === 'Identifier' &&
+							ambientReference(node.left, scope)?.kind === 'ambient'))
+				) {
+					reportAmbientRead(unwrap(node.left));
+				}
 				visit(node.right, scope, rightPhase);
 				const executionPhase = phaseAfter(node.right, rightPhase);
-				if (executionPhase === 'render') {
-					if (currentRef(node.left, scope)) reportRef(node.left);
-					reportSnapshotWrite(node.left, scope);
+				if (executionPhase === 'render' && currentRef(node.left, scope)) reportRef(node.left);
+				reportSnapshotWrite(node.left, scope, executionPhase);
+				if (executionPhase === 'render') reportRetainedRowMutation(node.left, scope);
+				// Compound and logical assignments read the old value before the
+				// right side, even when an await defers the eventual write.
+				if (
+					node.operator !== '=' &&
+					rightPhase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					(executionPhase !== 'render' || !currentRef(node.left, scope)) &&
+					readCurrentRef(node.left, scope)
+				) {
+					reportRefRead(node.left);
+				}
+				if (
+					node.operator !== '=' &&
+					phase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					unwrap(node.left)?.type === 'Identifier' &&
+					mutableModuleRead(unwrap(node.left).name, scope)
+				) {
+					reportModuleStateRead(unwrap(node.left));
+				}
+				if (executionPhase === 'render') reportModuleTargetWrite(node.left, scope);
+				else reportLocalTargetReassignment(node.left, scope, executionPhase);
+				checkDerivedDomWrite(node.left, node.left, null, scope, executionPhase);
+				if (node.operator !== '=') reportHiddenUpdateRead(node.left, scope, phase);
+				if (currentEffect !== null && executionPhase === 'effect') {
+					effectPolicy.assign(currentEffect, node);
 				}
 				return;
 			}
-			case 'UpdateExpression':
-				if (phase === 'render' && currentRef(node.argument, scope)) reportRef(node.argument);
-				visit(node.argument, scope, phase);
-				if (phaseAfter(node.argument, phase, true) === 'render') {
-					reportSnapshotWrite(node.argument, scope);
+			case 'UpdateExpression': {
+				if (
+					phaseAfter(node.argument, phase) === 'render' &&
+					currentFunctionChecksImpureCalls &&
+					(isAmbientMemberRead(node.argument, scope) ||
+						(unwrap(node.argument)?.type === 'Identifier' &&
+							ambientReference(node.argument, scope)?.kind === 'ambient'))
+				) {
+					reportAmbientRead(unwrap(node.argument));
 				}
+				if (
+					phase === 'render' &&
+					currentFunctionChecksRenderReads &&
+					unwrap(node.argument)?.type === 'Identifier' &&
+					mutableModuleRead(unwrap(node.argument).name, scope)
+				) {
+					reportModuleStateRead(unwrap(node.argument));
+				}
+				if (phase === 'render' && currentRef(node.argument, scope)) reportRef(node.argument);
+				reportHiddenUpdateRead(node.argument, scope, phase);
+				visit(node.argument, scope, phase, false);
+				const writePhase = phaseAfter(node.argument, phase, true);
+				reportSnapshotWrite(node.argument, scope, writePhase);
+				if (writePhase === 'render') {
+					reportRetainedRowMutation(node.argument, scope);
+					reportModuleTargetWrite(node.argument, scope);
+				} else {
+					reportLocalTargetReassignment(node.argument, scope, writePhase);
+				}
+				checkDerivedDomWrite(node.argument, node.argument, null, scope, writePhase);
 				return;
+			}
 			case 'UnaryExpression':
-				visit(node.argument, scope, phase);
-				if (node.operator === 'delete' && phaseAfter(node.argument, phase, true) === 'render') {
-					reportSnapshotWrite(node.argument, scope);
+				visit(node.argument, scope, phase, node.operator !== 'delete');
+				if (node.operator === 'delete') {
+					const writePhase = phaseAfter(node.argument, phase, true);
+					reportSnapshotWrite(node.argument, scope, writePhase);
+					if (writePhase === 'render') {
+						reportRetainedRowMutation(node.argument, scope);
+						reportModuleTargetWrite(node.argument, scope);
+					}
 				}
 				return;
 			case 'CatchClause': {
@@ -2339,8 +6780,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.init?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.init.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.init.kind === 'let' || node.init.kind === 'var') && node.init.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.init.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding, node.init.kind !== 'var');
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				let executionPhase = phase;
@@ -2358,8 +6803,73 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (currentFunctionIsAsync && executionPhase !== 'deferred' && alwaysAwaits(node.test)) {
 					executionPhase = 'deferred';
 				}
+				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+				// A test that always yields runs right before every iteration.
+				if (before !== undefined && !alwaysAwaits(node.test)) {
+					effectPolicy.enterLoopBody([node.body, node.update]);
+				}
+				const forTarget = enterJumpTarget(true);
 				visit(node.body, loop, executionPhase);
 				visit(node.update, loop, executionPhase);
+				// The body may not run.
+				if (before !== undefined) {
+					effectPolicy.restoreFlow(
+						// A test that always awaits runs again before every normal exit.
+						alwaysAwaits(node.test)
+							? exitJumpTarget(forTarget, before)
+							: exitJumpTarget(
+									forTarget,
+									effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
+									!alwaysAwaits(node.update),
+								),
+					);
+				}
+				return;
+			}
+			case 'JSXForExpression': {
+				visit(node.right, scope, phase);
+				const executionPhase =
+					currentFunctionIsAsync &&
+					phase !== 'deferred' &&
+					(alwaysAwaits(node.right) || node.await === true)
+						? 'deferred'
+						: phase;
+				const row = createScope(scope, 'retained-row');
+				if (node.left?.type === 'VariableDeclaration') {
+					for (const declaration of node.left.declarations ?? []) {
+						addPatternNames(declaration.id, row.bindings, OTHER_BINDING);
+					}
+				}
+				addPatternNames(node.index, row.bindings, { kind: 'other', strongIndex: true });
+				// The header declares the item without an initializer, so visiting it as a
+				// declaration would bind the item to `undefined`.
+				for (const declaration of node.left?.declarations ?? [])
+					visitPatternExpressions(declaration.id, row, executionPhase);
+				const enclosingRetainedRowScope = currentRetainedRowScope;
+				currentRetainedRowScope = row;
+				try {
+					templatePolicy.enterKey(node.key, row);
+					try {
+						visit(node.key, row, executionPhase);
+					} finally {
+						templatePolicy.exitKey();
+					}
+					// `key` on the body's first element is the same row key, spelled the
+					// React way, and follows the same identity rules as the header.
+					const rootKey = node.body?.body
+						?.find((statement) => statement.type === 'JSXElement')
+						?.openingElement.attributes.find(
+							(attribute) => attribute.type === 'JSXAttribute' && attribute.name?.name === 'key',
+						)?.value;
+					if (rootKey?.type === 'JSXExpressionContainer') {
+						templatePolicy.enterKey(rootKey.expression, row);
+						templatePolicy.exitKey();
+					}
+					visit(node.body, row, executionPhase);
+				} finally {
+					currentRetainedRowScope = enclosingRetainedRowScope;
+				}
+				visit(node.empty, scope, executionPhase);
 				return;
 			}
 			case 'ForInStatement':
@@ -2368,19 +6878,58 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.left?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.left.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.left.kind === 'let' || node.left.kind === 'var') && node.left.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.left.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding);
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				visit(node.right, loop, phase);
+				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+				// Each async iteration resumes from the iterator; others may follow a
+				// yield from the previous iteration.
+				if (currentEffect !== null && node.type === 'ForOfStatement' && node.await === true) {
+					effectPolicy.continuation(node.right);
+				} else if (before !== undefined) {
+					effectPolicy.enterLoopBody(node.body);
+				}
 				const executionPhase =
 					currentFunctionIsAsync &&
 					phase !== 'deferred' &&
 					(alwaysAwaits(node.right) || (node.type === 'ForOfStatement' && node.await === true))
 						? 'deferred'
 						: phase;
-				visit(node.left, loop, executionPhase);
+				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
+					visitPatternExpressions(node.left, loop, executionPhase);
+					if (executionPhase === 'render') reportModulePatternWrite(node.left, loop);
+					else reportLocalPatternReassignment(node.left, loop, executionPhase);
+				} else if (node.left?.type === 'VariableDeclaration') {
+					for (const declaration of node.left.declarations)
+						visitPatternExpressions(declaration.id, loop, executionPhase);
+				} else {
+					visit(node.left, loop, executionPhase, false);
+					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
+					else reportLocalTargetReassignment(node.left, loop, executionPhase);
+				}
+				const iterationTarget = enterJumpTarget(true);
 				visit(node.body, loop, executionPhase);
+				if (before !== undefined) {
+					// An async loop ends on an iterator yield; another may not run its body.
+					if (node.type === 'ForOfStatement' && node.await === true) {
+						effectPolicy.continuation(node.right);
+					} else {
+						effectPolicy.restoreFlow(effectPolicy.joinFlow(before, effectPolicy.saveFlow()));
+					}
+					effectPolicy.restoreFlow(
+						exitJumpTarget(
+							iterationTarget,
+							effectPolicy.saveFlow(),
+							!(node.type === 'ForOfStatement' && node.await === true),
+						),
+					);
+				}
 				return;
 			}
 			case 'WhileStatement': {
@@ -2389,10 +6938,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					currentFunctionIsAsync && phase !== 'deferred' && alwaysAwaits(node.test)
 						? 'deferred'
 						: phase;
+				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
+				if (before !== undefined && !alwaysAwaits(node.test)) effectPolicy.enterLoopBody(node.body);
+				const whileTarget = enterJumpTarget(true);
 				visit(node.body, scope, executionPhase);
+				if (before !== undefined) {
+					effectPolicy.restoreFlow(
+						// A test that always awaits runs again before every normal exit.
+						alwaysAwaits(node.test)
+							? exitJumpTarget(whileTarget, before)
+							: exitJumpTarget(
+									whileTarget,
+									effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
+									true,
+								),
+					);
+				}
 				return;
 			}
 			case 'DoWhileStatement': {
+				if (currentEffect !== null) effectPolicy.enterLoopBody([node.body, node.test]);
+				const doTarget = enterJumpTarget(true);
 				visit(node.body, scope, phase);
 				const executionPhase =
 					currentFunctionIsAsync &&
@@ -2402,6 +6968,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? 'deferred'
 						: phase;
 				visit(node.test, scope, executionPhase);
+				if (doTarget !== null) {
+					effectPolicy.restoreFlow(
+						exitJumpTarget(doTarget, effectPolicy.saveFlow(), !alwaysAwaits(node.test)),
+					);
+				}
 				return;
 			}
 		}
@@ -2412,19 +6983,170 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	for (const statement of ast.body ?? []) visit(statement, moduleScope, 'module');
-	return { enabled, diagnostics };
+	const escapeQueue = [...escapedLocalCallbacks];
+	for (let i = 0; i < escapeQueue.length; i++) {
+		const edges = localHelperCallEdges.get(escapeQueue[i]);
+		if (!edges) continue;
+		for (const calleeFn of edges) {
+			if (!escapedLocalCallbacks.has(calleeFn)) {
+				escapedLocalCallbacks.add(calleeFn);
+				escapeQueue.push(calleeFn);
+			}
+		}
+	}
+	for (const entry of pendingLocalReassignments) {
+		if (entry.fn === null || escapedLocalCallbacks.has(entry.fn)) {
+			reportLocalReassignment(entry.node);
+		}
+	}
+	let initialValueImports;
+	function initialValueSuggestion({ decl, call, scope }) {
+		if (!options.rendererRegionResolver(call)) return [];
+		const id = decl.id.elements[0];
+		if (
+			source.slice(decl.id.start, id.start).trim() !== '[' ||
+			source.slice(id.end, decl.id.end).trim() !== ']'
+		)
+			return [];
+		const existing = resolve(scope, 'useInitialValue');
+		if (existing && existing.octaneImport !== 'useInitialValue') return [];
+		initialValueImports ??= hookImportEditor(ast, source, 'useInitialValue', ['useState']);
+		const imports = initialValueImports([call], existing, true);
+		if (imports === false) return [];
+		// Keep compact declarations separated from their unwrapped binding.
+		const separator = /[a-z]/.test(source.charAt(decl.id.start - 1)) ? ' ' : '';
+		const bindingText = separator + source.slice(id.start, id.end);
+		return [
+			{
+				hook: 'useInitialValue',
+				message: 'Retain the initial render value.',
+				edits: [
+					...imports,
+					{ start: decl.id.start, end: decl.id.end, text: bindingText },
+					{ start: call.callee.start, end: call.callee.end, text: 'useInitialValue' },
+				],
+			},
+		];
+	}
+	analyzeStrongStateUsage(ast, strongHookAnalysis, (code, node, message, initializer, capture) => {
+		// Report the discarded setter instead of suggesting a lazy state initializer
+		// for an eager prop capture that would still have no way to update.
+		if (initializer !== undefined) unlinkedPropInitializers.delete(initializer);
+		report(code, node, message, capture ? initialValueSuggestion(capture) : []);
+	});
+	for (const initial of unlinkedPropInitializers) {
+		report(
+			STRONG_UNLINKED_PROP_STATE,
+			initial,
+			`Strong mode requires explicit intent for prop-derived state. Use useLinkedState(value, () => value) to follow the prop. ${LINKED_STATE_EXAMPLE} Use a lazy useState initializer (or useReducer third initializer) to capture only the initial value.`,
+		);
+	}
+	// Match state identity, not its local spelling. The graph is local to one
+	// analyzed module and compares only distinct effects in the same render root.
+	const effectWriters = new Map();
+	for (const effect of effectRecords) {
+		for (const state of effect.writes) {
+			let writers = effectWriters.get(state);
+			if (writers === undefined) effectWriters.set(state, (writers = []));
+			writers.push(effect);
+		}
+	}
+	for (const effect of effectRecords) {
+		if (
+			[...effect.reads].some((state) =>
+				effectWriters
+					.get(state)
+					?.some((writer) => writer.node !== effect.node && writer.owner === effect.owner),
+			)
+		) {
+			report(
+				STRONG_EFFECT_CHAIN,
+				effect.node,
+				'Strong mode does not allow an effect to depend on state written by another effect in the same component. Derive the value during render, use useLinkedState, or keep the external synchronization in one effect.',
+			);
+		}
+	}
+	if (hasNestedCodeBlock) {
+		diagnostics.push(...strongLocalityDiagnostics(ast, source, filename, isReassigned, hookNames));
+	}
+	templatePolicy.finish();
+	const stateDiagnostic = (code, node, message) => diagnostic(code, filename, node, message);
+	diagnostics.push(
+		...analyzeStrongReact(ast, source, filename, options, strongHookAnalysis, stateDiagnostic),
+	);
+	diagnostics.push(...analyzeStrongExternalStore(ast, strongHookAnalysis, stateDiagnostic));
+	for (const policy of analyzeStrongHookPolicies(ast, options)) {
+		diagnostics.push({
+			...diagnostic(policy.code, filename, policy.node, policy.message),
+			severity: policy.severity,
+		});
+	}
+	diagnostics.push(...analyzeStrongHTML(ast, source, filename, options));
+	diagnostics.push(...analyzeStrongDOM(ast, source, filename, options));
+	const nativeChangeAnalysis = analyzeNativeChangeDiagnostics(ast, source, filename, {
+		...options,
+		strong: true,
+	});
+	diagnostics.push(...nativeChangeAnalysis.diagnostics);
+	// Only a development DOM client times calls, so only it reads the notes.
+	const workerNotes =
+		options.dev === true &&
+		options.mode !== 'server' &&
+		(options.renderer?.target ?? 'dom') === 'dom'
+			? analyzeStrongWorkerNotes({
+					ast,
+					analysis: strongHookAnalysis.analysis,
+					callNames: strongHookAnalysis.callNames,
+				})
+			: null;
+	return {
+		enabled,
+		diagnostics,
+		nativeChangeAnalysis,
+		strongHookAnalysis: emittedHookAnalysis,
+		workerNotes,
+	};
+}
+
+/**
+ * The "Move to module worker" action (#3479) at `offset` of a Strong module,
+ * or null for any other module.
+ *
+ * @param {any} ast
+ * @param {string} source
+ * @param {number} offset
+ * @param {{ strong?: boolean, name?: string, builtinHookImports?: readonly unknown[] }} [options]
+ */
+export function moveStrongToWorker(ast, source, offset, options = {}) {
+	if (options.strong !== true && !(source.includes('use strong') && declaresStrongMode(ast)))
+		return null;
+	const { analysis, callNames } = options.builtinHookImports?.length
+		? analyzeStrongHookBindings(ast, options, options.builtinHookImports)
+		: analyzeStrongHookBindings(ast, options);
+	return moveToWorker({ ast, source, analysis, callNames, offset, name: options.name });
+}
+
+/**
+ * A build error is the documentation an author reads first, so a Strong code
+ * names the page that explains it and shows the replacement.
+ *
+ * @param {string} code
+ * @param {string} message
+ */
+export function withStrongDocs(code, message) {
+	return code.startsWith('OCTANE_STRONG_') ? `${message} See ${strongDocsUrl(code)}` : message;
 }
 
 /** Throw the first Strong-mode violation using the original authored location. */
 export function assertStrongMode(ast, source, filename, options) {
 	if (options?.strong !== true && !source.includes('use strong')) return;
 	const result = analyzeStrongMode(ast, source, filename, options);
-	const violation = result.diagnostics[0];
+	const violation = result.diagnostics.find((item) => item.severity === 'error');
 	if (violation === undefined) return result;
 	const { code, message } = violation;
 	const { line, column } = violation.start;
 	const error = new SyntaxError(
-		`${filename ?? '<anonymous>'}:${line}:${column + 1}: [${code}] ${message}`,
+		`${filename ?? '<anonymous>'}:${line}:${column + 1}: [${code}] ${withStrongDocs(code, message)}`,
 	);
 	error.code = code;
 	error.filename = filename;

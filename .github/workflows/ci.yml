@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, new-lynx]
+    branches: [main, next, new-lynx]
   pull_request:
-    branches: [main, new-lynx]
+    branches: [main, next, new-lynx, "jon/update-bindings-*"]
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
 
 concurrency:
@@ -18,6 +18,7 @@ env:
   # Named once: the sharded suite excludes these specs and website_e2e runs
   # them. Splitting the paths means a stale name could silently stop running
   # one, so website_e2e asserts every file exists before it starts.
+  WEBSITE_A11Y_SPEC: website/tests/a11y.e2e.test.ts
   WEBSITE_DOCS_SPEC: website/tests/core-apis-docs.test.ts
   WEBSITE_E2E_SPEC: website/tests/ssr-hydration.e2e.test.ts
   WEBSITE_SSR_SPEC: website/tests/ssr-smoke.test.ts
@@ -30,7 +31,7 @@ jobs:
     # every expensive job behind this guard. The two tiny required-check
     # reporters below still run so branch protection does not remain pending.
     if: ${{ github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     permissions:
       actions: read
       contents: read
@@ -227,7 +228,9 @@ jobs:
                   head_sha: parentSha,
                   per_page: 10,
                 });
-              const requiredTestJobs = ["test (24)"];
+              // Runtime tests and bundle checks now finish independently.
+              // Only provenance proves the parent completed both.
+              const requiredTestJobs = ["test (24)", "CI provenance"];
               let parentPassedTests = false;
 
               for (const run of parentRuns.workflow_runs) {
@@ -259,7 +262,7 @@ jobs:
 
               if (!parentPassedTests) {
                 core.warning(
-                  `The parent of Changesets merge ${context.sha} has no completed CI run with the full test suite passing. Running the full tests.`,
+                  `The parent of Changesets merge ${context.sha} has no completed CI run with tests and bundle coverage passing. Running full CI.`,
                 );
                 return;
               }
@@ -318,12 +321,15 @@ jobs:
               }
 
               const requiredFullJobs = [
+                "bundle size / bundle size checks",
                 "website integration suite",
                 "React parity checks",
                 "typecheck",
                 "validate publishable packages",
                 "heavy integration (package builds, eval corpus, runtime loaders, Astro)",
-                "heavy integration (browser - chromium)",
+                ...["chromium", "firefox", "webkit"].map(
+                  (engine) => `heavy integration (browser - ${engine})`,
+                ),
                 ...["1/3", "2/3", "3/3"].map(
                   (shard) => `example apps (${shard})`,
                 ),
@@ -388,6 +394,14 @@ jobs:
               );
             }
 
+  bundle_size:
+    name: bundle size
+    needs: release_change
+    if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' }}
+    uses: ./.github/workflows/bundle-size.yml
+    with:
+      run-benchmarks: ${{ needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
+
   test_shard:
     name: test shard (Node 24, ${{ matrix.shard }})
     needs: release_change
@@ -396,7 +410,7 @@ jobs:
     # (publishing waits for it), but do not repeat the full suite once the merge
     # has been authenticated above.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     strategy:
       matrix:
@@ -410,7 +424,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -419,10 +433,8 @@ jobs:
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
 
-      # Real builds, packed consumers, browser suites, and the ordinary suite
-      # all use the repository's Node 24 CI execution target.
       - name: Run tests
         # WEBSITE_DOCS_SPEC is excluded through the environment, not `--exclude`:
         # it lives in the `website-unit` project, and a project that declares its
@@ -430,10 +442,16 @@ jobs:
         # did nothing. See the `website-unit` project in vitest.config.js.
         env:
           OCTANE_EXCLUDE_WEBSITE_DOCS: "1"
+          # The main Vitest process keeps each project server's transformed
+          # copy of Octane's source: about 2.5 GB across a shard's ~260
+          # projects, peaking near Node's default 4 GB heap and crashing
+          # intermittently. Raise the ceiling; workers inherit it but use far less.
+          NODE_OPTIONS: --max-old-space-size=6144
         run: >-
           pnpm test
           --config vitest.ci-sharded.config.js
           --shard=${{ matrix.shard }}
+          --exclude "$WEBSITE_A11Y_SPEC"
           --exclude "$WEBSITE_E2E_SPEC"
           --exclude "$WEBSITE_SSR_SPEC"
           --exclude "website-mcp/tests/built-handler.e2e.test.ts"
@@ -458,7 +476,7 @@ jobs:
     # general shards, an authenticated release or lightweight change inherits
     # the last successful full run through CI provenance.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -471,7 +489,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -480,12 +498,14 @@ jobs:
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
 
       # Browser parity lanes launch Chromium through Playwright.
       # Keep this package-agnostic so adding a binding never patches the workflow.
       - name: Install Playwright Chromium
-        run: pnpm --filter website exec playwright install --with-deps chromium
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm --filter website exec playwright install --with-deps chromium
 
       # The manifest runner executes every required runtime and type lane. Each
       # runner's JSON report proves the exact identities without a separate
@@ -494,7 +514,45 @@ jobs:
       - name: Check React parity inventories and execute required lanes
         env:
           REACT_PARITY_VITEST_REPORT: ${{ runner.temp }}/react-parity-vitest/shard-${{ matrix.shard }}.json
+          # Retain browser-process exits and RPC disconnects when a runner stops
+          # before it can produce a complete assertion report.
+          DEBUG: pw:browser*,vitest:browser:api,vitest:browser:pool,vitest:browser:playwright
+          VITEST_PW_DEBUG: "1"
+          REACT_PARITY_BROWSER_DIAGNOSTICS: "1"
+          OCTANE_HYDRATION_SSR_TRACE: "1"
         run: pnpm react-parity:check --shard ${{ matrix.shard }}/4
+
+      - name: Collect browser failure resource diagnostics
+        if: failure()
+        run: |
+          free -h
+          df -h /tmp /dev/shm
+          for resource in memory.events memory.current memory.peak; do
+            if [ -r "/sys/fs/cgroup/$resource" ]; then
+              printf '%s\n' "$resource"
+              cat "/sys/fs/cgroup/$resource"
+            fi
+          done
+          sudo -n dmesg --ctime | tail -100 || true
+
+      - name: Upload failed React parity diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: react-parity-diagnostics-${{ matrix.shard }}
+          path: ${{ runner.temp }}/react-parity-vitest/shard-${{ matrix.shard }}.json.failed
+          retention-days: 1
+          overwrite: true
+
+      - name: Upload failed React parity browser traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: react-parity-browser-traces-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/**/.browser-results/*/**/trace.zip
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
 
       - name: Upload React parity Vitest shard report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -507,7 +565,7 @@ jobs:
     name: React parity checks
     needs: [release_change, react_parity_shard]
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Verify all React parity shards passed
@@ -555,7 +613,7 @@ jobs:
     # The release PR does not need this test context. The post-merge release run
     # does: publish.yml verifies this stable aggregate name before publishing.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Verify all test suites passed
@@ -588,14 +646,14 @@ jobs:
     # Same authenticated-release skip as the shards above: a metadata-only
     # Changesets merge has already passed this on its parent commit.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -604,15 +662,18 @@ jobs:
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm --filter website exec playwright install --with-deps chromium
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm --filter website exec playwright install --with-deps chromium
 
       # The sharded suite excludes these paths by name. If any one ever moves,
       # fail instead of silently losing its dedicated coverage.
       - name: Verify the excluded specs exist
         run: |
+          test -f "$WEBSITE_A11Y_SPEC"
           test -f "$WEBSITE_DOCS_SPEC"
           test -f "$WEBSITE_SSR_SPEC"
           test -f "$WEBSITE_E2E_SPEC"
@@ -620,6 +681,7 @@ jobs:
       - name: Run the website integration suite
         run: >-
           pnpm vitest run
+          "$WEBSITE_A11Y_SPEC"
           "$WEBSITE_DOCS_SPEC"
           "$WEBSITE_SSR_SPEC"
           "$WEBSITE_E2E_SPEC"
@@ -631,14 +693,14 @@ jobs:
     # These suites use one dependency graph on the Node 24 CI execution target.
     # Node 22.22.2 remains the published package engine baseline.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -648,7 +710,13 @@ jobs:
 
       - name: Install dependencies
         id: install_heavy_node_dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
+
+      # This suite includes a compiler wall-time guard. Run it without competing
+      # Vitest workers so the guard measures the compiler rather than contention.
+      - name: Run compiler Vite options tests
+        if: ${{ !cancelled() && steps.install_heavy_node_dependencies.outcome == 'success' }}
+        run: pnpm vitest run --project octane packages/octane/tests/compiler/compiler-vite-options.test.ts --maxWorkers=1
 
       - name: Setup Bun
         id: setup_heavy_node_bun
@@ -657,10 +725,19 @@ jobs:
         with:
           bun-version: 1.3.14
 
-      - name: Install Playwright Chromium for package and Astro coverage
+      - name: Install Playwright Chromium and WebKit for package and Astro coverage
         id: install_heavy_node_chromium
         if: ${{ !cancelled() && steps.install_heavy_node_dependencies.outcome == 'success' }}
-        run: pnpm --filter website exec playwright install --with-deps chromium
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm --filter website exec playwright install --with-deps chromium
+          # Install WebKit from its dedicated package, not the Chromium runner's
+          # older WebKit revision (which can strand the last streaming fetch chunk).
+          pnpm --filter @octanejs/vite-plugin exec node node_modules/playwright-webkit/cli.js install --with-deps webkit
+
+      - name: Run Octane iframe focus regression in WebKit
+        if: ${{ !cancelled() && steps.install_heavy_node_chromium.outcome == 'success' }}
+        run: node --test packages/octane/tests/browser/iframe-focus-preservation.webkit.mjs
 
       # Keep each former lane as a named step, and let independent suites run
       # after a sibling failure when their own prerequisites are still valid.
@@ -682,6 +759,17 @@ jobs:
           pnpm vitest run
           packages/octane-evals/tests/user-app-corpus.test.ts
           --maxWorkers=1
+
+      - name: Prepare pinned public Valdi compiler
+        id: prepare_valdi_companion
+        if: ${{ !cancelled() && steps.install_heavy_node_dependencies.outcome == 'success' }}
+        run: node scripts/prepare-valdi-companion.mjs "$RUNNER_TEMP/octane-valdi-sdk"
+
+      - name: Run real Valdi TypeScript build integration
+        if: ${{ !cancelled() && steps.prepare_valdi_companion.outcome == 'success' }}
+        env:
+          OCTANE_VALDI_COMPANION_DIR: ${{ runner.temp }}/octane-valdi-sdk
+        run: node scripts/test-valdi-typescript-build.mjs
 
       - name: Run runtime-loader integration tests
         if: ${{ !cancelled() && steps.install_heavy_node_dependencies.outcome == 'success' }}
@@ -713,13 +801,23 @@ jobs:
     # Run browser coverage once on the Node 24 CI execution target.
     # Node 22.22.2 remains the published package engine baseline.
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     strategy:
+      # Each engine reports its own result.
+      fail-fast: false
       matrix:
         include:
           - lane: browser
             playwright_browser: chromium
+            specs: discovered
+          # Only suites whose Vitest project lists the engine in
+          # `testExecution.browsers`.
+          - lane: browser
+            playwright_browser: firefox
+            specs: discovered
+          - lane: browser
+            playwright_browser: webkit
             specs: discovered
 
     steps:
@@ -727,7 +825,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -736,22 +834,34 @@ jobs:
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
 
       - name: Install selected Playwright browser
         id: install_heavy_browser
         if: ${{ matrix.lane == 'browser' }}
-        run: pnpm exec playwright install --with-deps ${{ matrix.playwright_browser }}
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm exec playwright install --with-deps ${{ matrix.playwright_browser }}
+
+      - name: Verify Chromium diagnostic tracing
+        if: ${{ matrix.playwright_browser == 'chromium' }}
+        run: node --test scripts/react-parity/tests/browser-diagnostics.smoke.mjs
+
+      - name: Verify browser benchmark timing boundaries
+        if: ${{ matrix.playwright_browser == 'chromium' }}
+        run: node --test benchmarks/js-framework/timing.test.mjs
 
       - name: Run ${{ matrix.lane }} integration tests
+        env:
+          PLAYWRIGHT_BROWSER: ${{ matrix.playwright_browser }}
         run: |
-          SPECS="$(node scripts/discover-heavy-browser-specs.mjs)"
+          SPECS="$(node scripts/discover-heavy-browser-specs.mjs "$PLAYWRIGHT_BROWSER")"
           pnpm vitest run ${SPECS} --maxWorkers=1
 
       # A pure fold test cannot prove that an instrument still builds, reaches a
       # real Lynx-for-Web main-thread realm, or names the frames it sampled.
       - name: Smoke Lynx stage instruments
-        if: ${{ !cancelled() && steps.install_heavy_browser.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install_heavy_browser.outcome == 'success' && matrix.playwright_browser == 'chromium' }}
         working-directory: benchmarks/lynx-table
         run: |
           node stages/run.mjs --smoke --rows 1000 --fcp-only --allow-busy-host --output-tag ci-stage
@@ -763,11 +873,37 @@ jobs:
           # means drift (residual flake estimated at 0.5-2% per run).
           node stages/mts-profile.mjs --rows 1000 --reps 51 --cells octane-profile --allow-busy-host --label ci-mts --max-unmatched-share 0.4
 
+      # One sample exercises the canonical DOM and production-call guards.
+      # This is a deterministic work gate, not a CI timing comparison.
+      - name: Check ordinary js-framework benchmark work
+        if: ${{ matrix.lane == 'browser' && matrix.playwright_browser == 'chromium' }}
+        env:
+          BENCH_JSON: benchmarks/results/view-transitions-js-framework.json
+        run: node benchmarks/view-transitions/js-framework.mjs 1
+
+      - name: Check ordinary effect cleanup work after ViewTransition
+        if: ${{ matrix.lane == 'browser' && matrix.playwright_browser == 'chromium' }}
+        env:
+          BENCH_JSON: benchmarks/results/view-transitions-effect-cleanup.json
+        run: node benchmarks/view-transitions/effect-cleanup.mjs
+
+      - name: Upload js-framework work results
+        if: ${{ always() && matrix.lane == 'browser' && matrix.playwright_browser == 'chromium' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: js-framework-work-${{ matrix.playwright_browser }}
+          path: |
+            benchmarks/results/view-transitions-js-framework.json
+            benchmarks/results/view-transitions-effect-cleanup.json
+            benchmarks/results/scheduler-backlogs.json
+          if-no-files-found: ignore
+          retention-days: 1
+
   lint_checks:
     name: lint checks
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Checkout code
@@ -778,7 +914,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -808,10 +944,9 @@ jobs:
           pnpm rules:check
           git diff --exit-code
 
-      # 0.x alpha: changesets must stay on the patch track. release/publish
-      # already enforce this, but checking on PRs surfaces a stray major/minor
-      # bump at review time instead of at release time.
-      - name: Disallow major and minor bumps in changesets
+      # All 0.x packages allow patch and minor releases; major is reserved for
+      # 1.0. Check declared bumps and the computed plan on PRs and releases.
+      - name: Validate changeset bump types
         run: pnpm changeset:check
 
       - name: Validate CI workflow behavior
@@ -823,6 +958,11 @@ jobs:
       # the dedicated benchmark lanes.
       - name: Test Lynx stage instruments
         run: pnpm --dir benchmarks/lynx-table test:stages
+
+      # Skill-only changes can skip the main test shards. Keep MCP's catalog
+      # checks here so a new or removed skill cannot leave its registry stale.
+      - name: Validate MCP skill catalogs
+        run: pnpm exec vitest run --project octane-mcp-server packages/octane-mcp-server/src/index.test.js
 
       # A committed test must execute and pass. Intentional framework
       # divergences are ordinary assertions; missing environment prerequisites
@@ -839,9 +979,8 @@ jobs:
 
       # The type-only lowerings rewrite some constructs into a generated binding
       # plus references to it. A position no hoisting pass reaches keeps the
-      # references and drops the declaration, so editors and tsrx-tsc report
-      # TS2304 on source that compiles and runs correctly. Packages typechecked
-      # through tsgo cannot catch this — tsgo does not read .tsrx at all.
+      # references and drops the declaration, so editors and octane-tsc report
+      # TS2304 on source that compiles and runs correctly.
       - name: Disallow undeclared generated names in the virtual TSX
         run: pnpm virtual-tsx:check
 
@@ -886,6 +1025,11 @@ jobs:
       - name: Check package inventory is current
         run: pnpm packages:inventory:check
 
+      # Header and directory search consume one compact browser-safe snapshot
+      # assembled from the authored catalogs, package manifests, and statuses.
+      - name: Check website ecosystem index is current
+        run: pnpm website:ecosystem-data:check
+
       - name: Check binding parity-gap index is current
         run: pnpm binding-parity:gaps:check
 
@@ -895,6 +1039,25 @@ jobs:
       # error code, or `octane bindings`/`octane explain` go stale on npm.
       - name: Check CLI data snapshot is current
         run: pnpm cli:data:check
+
+      # The Strong diagnostic catalog in the compiler renders the website page,
+      # docs/strong-compiler-checks.md, llms.txt, and the MCP server's copy. A
+      # new code or changed replacement must regenerate all of them together.
+      - name: Check Strong diagnostic documentation is current
+        run: pnpm strong:diagnostics:check
+
+      # Packages migrating to Strong record their non-Strong modules in
+      # octane-strong-baseline.json. `octane analyze` fails on a module that is
+      # neither Strong nor listed, and on a listed module that has become Strong,
+      # so the list only shrinks and each shrink is reviewed.
+      - name: Check Strong coverage baselines
+        run: pnpm strong:baselines:check
+
+      # A package's `"octane": { "strong": [...] }` path list must be
+      # import-closed. A declared module that loads an undeclared module of the
+      # same package hands Strong consumers code that no Strong rule checked.
+      - name: Check Strong declarations are import-closed
+        run: pnpm strong:closure:check
 
       # The CLI page's file trees and the create-octane README describe what
       # `octane create` writes. The snapshot they are drawn from comes from
@@ -934,14 +1097,14 @@ jobs:
     name: typecheck checks
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -965,7 +1128,7 @@ jobs:
     name: lint
     needs: [release_change, lint_checks]
     if: ${{ always() && !cancelled() && github.event.action != 'closed' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Report lint status
@@ -986,7 +1149,7 @@ jobs:
     name: typecheck
     needs: [release_change, typecheck_checks]
     if: ${{ always() && !cancelled() && github.event.action != 'closed' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Report typecheck status
@@ -1008,7 +1171,7 @@ jobs:
     name: example apps (${{ matrix.shard }})
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     strategy:
       fail-fast: false
@@ -1023,7 +1186,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -1032,10 +1195,12 @@ jobs:
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install --prod false --frozen-lockfile
+        run: pnpm install --prod=false --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: pnpm --filter hacker-news-example exec playwright install --with-deps chromium
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm --filter hacker-news-example exec playwright install --with-deps chromium
 
       - name: Run example browser journeys
         run: pnpm examples:e2e -- --shard=${{ matrix.shard }}
@@ -1047,7 +1212,7 @@ jobs:
     name: examples
     needs: [release_change, example_shard]
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Verify all example shards passed
@@ -1065,7 +1230,7 @@ jobs:
     name: Three compatibility
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     # Each lane rewrites one importer without changing the repository lockfile
     # after its frozen base install. Distinct worktrees keep manifests,
     # node_modules, and test artifacts isolated while sharing one runner and
@@ -1078,7 +1243,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -1097,9 +1262,14 @@ jobs:
           test "$(git -C "$THREE_CURRENT_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$THREE_MINIMUM_WORKSPACE" rev-parse --git-dir)" != "$(git -C "$THREE_CURRENT_WORKSPACE" rev-parse --git-dir)"
 
-      # Keep the r172 differential oracle immutable. Each lane replaces only
-      # the Three runtime/type pair, then selects the Octane-owned compatibility
-      # suite so current/minimum support cannot be faked by the pinned oracle.
+      # Keep the r172 differential oracle immutable. The minimum lane uses its
+      # matching runtime/type pair; the current lane checks the newest published
+      # matching pair and tests the latest runtime even when its types lag.
+      # Both select the Octane-owned compatibility suite.
+      # The typetests run on the classic `tsc` (the default catalog's TypeScript
+      # 5.9) on purpose, not octane-tsc's 7.1: they import the package as an
+      # application on 5.9 would, and Canvas.tsrx is typed by its sibling
+      # declaration, so they prove each @types/three pair for those consumers.
       - name: Test Three compatibility (minimum r156)
         working-directory: ${{ runner.temp }}/octane-three-compat-minimum-r156
         env:
@@ -1115,46 +1285,52 @@ jobs:
           echo "three=$RESOLVED_THREE_VERSION @types/three=$TYPES_VERSION"
           test "$RESOLVED_THREE_VERSION" = "$THREE_VERSION"
           test "$THREE_RELEASE_LINE" = "$TYPES_RELEASE_LINE"
-          pnpm exec tsgo --noEmit -p packages/three/tsconfig.json
+          pnpm exec octane-tsc -p packages/three/tsconfig.json
           pnpm exec tsc --noEmit -p packages/three/typetests/tsconfig.json
           OCTANE_THREE_COMPAT_VERSION="$THREE_VERSION" pnpm --dir packages/three test:compat
 
       # Preserve the matrix's fail-fast: false behavior: a minimum-lane failure
-      # must not hide whether the current jointly published runtime/type line is
-      # compatible. DefinitelyTyped may trail a new Three minor, so resolve its
-      # latest release first and select the newest runtime from that same line.
+      # must not hide whether the current release is compatible.
       - name: Test Three compatibility (current)
         if: ${{ !cancelled() && steps.prepare_three_compat.outcome == 'success' }}
         working-directory: ${{ runner.temp }}/octane-three-compat-current
+        env:
+          THREE_VERSION_SPEC: latest
         run: |
           pnpm install --frozen-lockfile
-          TYPES_VERSION="$(pnpm view "@types/three@latest" version)"
+          THREE_VERSION="$(pnpm view "three@$THREE_VERSION_SPEC" version)"
+          TYPES_VERSION="$(pnpm view @types/three@latest version)"
           TYPES_RELEASE_LINE="${TYPES_VERSION%.*}"
-          THREE_VERSION="$(pnpm view "three@${TYPES_RELEASE_LINE}.x" version)"
-          THREE_RELEASE_LINE="${THREE_VERSION%.*}"
-          pnpm --filter @octanejs/three add --save-dev --lockfile=false "three@$THREE_VERSION" "@types/three@$TYPES_VERSION"
+          pnpm --filter @octanejs/three add --save-dev --lockfile=false "three@${TYPES_RELEASE_LINE}.x" "@types/three@$TYPES_VERSION"
+          TYPED_THREE_VERSION="$(node -e "process.stdout.write(require('./packages/three/node_modules/three/package.json').version)")"
+          RESOLVED_TYPES_VERSION="$(node -e "process.stdout.write(require('./packages/three/node_modules/@types/three/package.json').version)")"
+          echo "typed pair: three=$TYPED_THREE_VERSION @types/three=$RESOLVED_TYPES_VERSION"
+          test "${TYPED_THREE_VERSION%.*}" = "$TYPES_RELEASE_LINE"
+          test "$RESOLVED_TYPES_VERSION" = "$TYPES_VERSION"
+          pnpm exec octane-tsc -p packages/three/tsconfig.json
+          pnpm exec tsc --noEmit -p packages/three/typetests/tsconfig.json
+          OCTANE_THREE_COMPAT_VERSION="$TYPED_THREE_VERSION" pnpm --dir packages/three test:compat
+
+          pnpm --filter @octanejs/three add --save-dev --lockfile=false "three@$THREE_VERSION"
           RESOLVED_THREE_VERSION="$(node -e "process.stdout.write(require('./packages/three/node_modules/three/package.json').version)")"
           RESOLVED_TYPES_VERSION="$(node -e "process.stdout.write(require('./packages/three/node_modules/@types/three/package.json').version)")"
-          echo "three=$RESOLVED_THREE_VERSION @types/three=$RESOLVED_TYPES_VERSION"
+          echo "latest runtime: three=$RESOLVED_THREE_VERSION @types/three=$RESOLVED_TYPES_VERSION"
           test "$RESOLVED_THREE_VERSION" = "$THREE_VERSION"
           test "$RESOLVED_TYPES_VERSION" = "$TYPES_VERSION"
-          test "$THREE_RELEASE_LINE" = "$TYPES_RELEASE_LINE"
-          pnpm exec tsgo --noEmit -p packages/three/tsconfig.json
-          pnpm exec tsc --noEmit -p packages/three/typetests/tsconfig.json
           OCTANE_THREE_COMPAT_VERSION="$THREE_VERSION" pnpm --dir packages/three test:compat
 
   lynx_compat:
     name: Lynx compatibility
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -1185,18 +1361,71 @@ jobs:
       - name: Verify the repository lockfile stayed immutable
         run: git diff --exit-code -- pnpm-lock.yaml
 
-  package:
-    name: validate publishable packages
+  # Advisory while the adapter lives on a fork: a failure fails neither the run
+  # nor CI provenance, so it blocks no merge or publish. It becomes required
+  # once the adapter lives in vercel-labs/ui.
+  ui_sdk_downstream:
+    name: UI SDK downstream
     needs: release_change
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    continue-on-error: true
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # UI SDK pins its own Playwright, so the script downloads that Chromium.
+      # Only the system libraries come from here.
+      - name: Install Chromium system dependencies
+        run: |
+          bash scripts/ci-apt-https.sh
+          pnpm exec playwright install-deps chromium
+
+      # Packs this checkout's octane into UI SDK at the commit the script pins,
+      # builds @ui-sdk/core and @ui-sdk/octane, server-renders its .tsrx
+      # consumer, and runs a slice of its specs on the octane and octane-tsrx
+      # projects. The script prints how to reproduce a failure locally.
+      - name: Check the @ui-sdk/octane adapter against this octane
+        run: node scripts/ui-sdk-downstream.mjs --dir "$RUNNER_TEMP/octane-ui-sdk"
+
+      - name: Upload failed UI SDK test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui-sdk-downstream-test-results
+          path: ${{ runner.temp }}/octane-ui-sdk/ui/tests/test-results
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Verify the repository lockfile stayed immutable
+        run: git diff --exit-code -- pnpm-lock.yaml
+
+  package:
+    name: validate publishable packages
+    needs: release_change
+    if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' && needs.release_change.outputs.full_ci != 'false' }}
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -1217,6 +1446,11 @@ jobs:
       # including exports/bin/types and workspace/catalog protocol replacement,
       # then installs packed core + binding tarballs into an isolated consumer
       # to prove singleton resolution and client/server raw-source compilation.
+      # Applications compile the shipped TSRX with their own TypeScript, so the
+      # strict source consumer runs one lane per supported compiler, each in its
+      # own install: TypeScript 5.9 and 6 through tsrx-tsc, and the native
+      # catalog's 7.1 nightly through tsc --runExternalCode and the content
+      # mapper (lanes and what each proves: scripts/package-pack-canaries.mjs).
       - name: Pack and validate every publishable package
         run: pnpm packages:pack:check
 
@@ -1225,15 +1459,27 @@ jobs:
   # classifier verifies that its base already had equivalent provenance.
   provenance:
     name: CI provenance
-    needs: [release_change, test, lint, typecheck, examples, three_compat, lynx_compat, package]
+    needs:
+      [
+        release_change,
+        bundle_size,
+        test,
+        lint,
+        typecheck,
+        examples,
+        three_compat,
+        lynx_compat,
+        package,
+      ]
     if: ${{ always() && !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.release_change.outputs.is_release_pr != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'octanejs/octane' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
     steps:
       - name: Verify reusable CI coverage
         env:
           FULL_CI: ${{ needs.release_change.outputs.full_ci }}
           RELEASE_CHANGE_RESULT: ${{ needs.release_change.result }}
+          BUNDLE_SIZE_RESULT: ${{ needs.bundle_size.result }}
           TEST_RESULT: ${{ needs.test.result }}
           LINT_RESULT: ${{ needs.lint.result }}
           TYPECHECK_RESULT: ${{ needs.typecheck.result }}
@@ -1243,6 +1489,7 @@ jobs:
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
           test "$RELEASE_CHANGE_RESULT" = success
+          test "$BUNDLE_SIZE_RESULT" = success
           test "$TEST_RESULT" = success
           test "$LINT_RESULT" = success
           test "$TYPECHECK_RESULT" = success

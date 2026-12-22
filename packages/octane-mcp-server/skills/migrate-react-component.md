@@ -45,9 +45,20 @@ locals, early returns) stays above it.
 | text `<input onChange={...}>` meaning every edit | `<input onInput={...}>` (native event) |
 | controlled `value={state}` | keep it — React's controlled semantics apply; pair with `onInput` |
 | `className={clsx(...)}` | `class={[...]}` composes clsx-style natively |
+| CSS Modules `styles.card` / CSS-in-JS | `const theme = <style>…</style>` (a class map: `$class` plus one key per class) and `class={theme.card}`; a `<style>` block among an element's or fragment's children styles the items beside it and below (never its container), and `<style apply={theme} />` applies a theme to those same items |
 | `useDebugValue(x)` | keep or delete — present as an accepted no-op |
 | `React.lazy(() => import(...))` | `lazy()` works as-is (and also accepts a bare component from the loader) |
 | `defaultProps` | parameter defaults / destructuring defaults |
+
+## If the target module is Strong
+
+A module with `"use strong"`, or an app with `compiler: { strong: true }`,
+rejects several React idioms that compile elsewhere: lazy `ref.current`
+initialization, measuring into state from
+`useLayoutEffect`, and state updates in effect setup among them. Convert the
+component first, then follow the `migrate-to-strong` skill and look up each
+`OCTANE_STRONG_*` code with `octane_strong_explain`.
+Manual `useMemo` and `useCallback` dependencies work in Strong mode.
 
 ## Text holes
 

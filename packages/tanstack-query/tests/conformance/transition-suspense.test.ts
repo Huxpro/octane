@@ -1,16 +1,7 @@
 /**
- * React useTransition + Suspense parity for `useSuspenseQuery`.
- *
- * Per React's useTransition contract (ReactSuspense*-test "transition does not
- * show fallback when refetching the same boundary"): once a transition is
- * showing previously-committed content, React keeps it on screen until the new
- * query resolves — it does NOT flash the Suspense fallback, even though the
- * query observer's notification (and thus the re-render that re-suspends on the
- * new fetch) arrives asynchronously at URGENT priority (query-core's
- * notifyManager schedules on a setTimeout(0) macrotask).
- *
- * Before the octane fix this flashed the @pending fallback during the move; the
- * runtime now continues the transition hold across the urgent re-suspend.
+ * React 19.2.7 parity: a transition keeps committed query content visible, while
+ * an explicit urgent key change may reveal fallback. Pending state belongs to
+ * the useTransition hook that started the update, not an independent probe.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { QueryClient } from '@octanejs/tanstack-query';
@@ -41,86 +32,80 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-describe('useSuspenseQuery — transition keeps prior content, no fallback flash (React parity)', () => {
-	it('value=1 committed; transition to value=2 holds value=1 until value=2 resolves', async () => {
-		// Per-value controlled promises. value=1 resolves immediately so the first
-		// query commits content; value=2 stays pending until we resolve it.
-		const d1 = deferred<string>();
-		const d2 = deferred<string>();
-		const promises: Record<number, Promise<string>> = { 1: d1.promise, 2: d2.promise };
-		const queryFn = (v: number) => promises[v];
+// value=1 commits; a transition to value=2 must keep value=1 on screen until
+// value=2 resolves, never flashing the fallback.
+async function expectTransitionHold(grouped: boolean) {
+	// Per-value controlled promises. value=1 resolves immediately so the first
+	// query commits content; value=2 stays pending until we resolve it.
+	const d1 = deferred<string>();
+	const d2 = deferred<string>();
+	const promises: Record<number, Promise<string>> = { 1: d1.promise, 2: d2.promise };
+	const queryFn = (v: number) => promises[v];
 
-		let setValue!: (v: number) => void;
-		const bindSetValue = (fn: (v: number) => void) => {
-			setValue = fn;
-		};
+	let setValue!: (v: number) => void;
+	const bindSetValue = (fn: (v: number) => void) => {
+		setValue = fn;
+	};
 
-		const r = mount(TransitionSuspenseApp, { client, queryFn, bindSetValue });
+	const r = mount(TransitionSuspenseApp, { client, queryFn, bindSetValue, grouped });
 
-		// First render suspends → fallback while value=1's query is in flight.
-		expect(r.find('#fallback').textContent).toBe('loading');
+	// First render suspends → fallback while value=1's query is in flight.
+	expect(r.find('#fallback').textContent).toBe('loading');
 
-		await act(async () => {
-			d1.resolve('one');
-			await flush();
-		});
-		// value=1 content committed.
-		expect(r.find('#data').textContent).toBe('data:one');
-		expect(r.findAll('#fallback')).toHaveLength(0);
-		expect(r.find('#pending').textContent).toBe('idle');
-
-		// Transition to value=2: the reader re-renders under key ['…', 2] and the
-		// new query is in flight. The observer notifies asynchronously (macrotask)
-		// so the re-suspend re-render is URGENT — but because the boundary is
-		// transition-held, value=1 content STAYS and the fallback NEVER appears.
-		//
-		// The flash (pre-fix) is TRANSIENT — it shows only across the macrotask
-		// window between the observer's async notify and the eventual resolve, so
-		// asserting only after a full `flush()` would miss it. Watch the DOM with a
-		// MutationObserver so any momentary appearance of #fallback (or the loss of
-		// the value=1 content) is recorded for the whole in-flight window.
-		let fallbackEverSeen = false;
-		let contentEverLost = false;
-		const mo = new MutationObserver(() => {
-			if (r.container.querySelector('#fallback')) fallbackEverSeen = true;
-			if (!r.container.querySelector('#data')) contentEverLost = true;
-		});
-		mo.observe(r.container, { childList: true, subtree: true });
-
-		await act(() => setValue(2));
+	await act(async () => {
+		d1.resolve('one');
 		await flush();
-		mo.disconnect();
+	});
+	// value=1 content committed.
+	expect(r.find('#data').textContent).toBe('data:one');
+	expect(r.findAll('#fallback')).toHaveLength(0);
+	expect(r.find('#pending').textContent).toBe('idle');
 
-		expect(fallbackEverSeen).toBe(false); // <- pre-fix this FLASHED (true)
-		expect(contentEverLost).toBe(false); // value=1 content never removed
-		expect(r.find('#data').textContent).toBe('data:one'); // OLD content held
-		expect(r.findAll('#fallback')).toHaveLength(0);
-		expect(r.find('#pending').textContent).toBe('pending');
+	// Observe the entire pending window so a transient fallback cannot pass a
+	// settled-only assertion. The query key changes at transition priority.
+	let fallbackEverSeen = false;
+	let contentEverLost = false;
+	const mo = new MutationObserver(() => {
+		if (r.container.querySelector('#fallback')) fallbackEverSeen = true;
+		if (!r.container.querySelector('#data')) contentEverLost = true;
+	});
+	mo.observe(r.container, { childList: true, subtree: true });
 
-		// Resolve value=2 → the held boundary commits the new content all at once
-		// and isPending returns to idle. The fallback never showed at any point.
-		await act(async () => {
-			d2.resolve('two');
-			await flush();
-		});
-		expect(r.find('#data').textContent).toBe('data:two');
-		expect(r.findAll('#fallback')).toHaveLength(0);
-		expect(r.find('#pending').textContent).toBe('idle');
+	await act(() => setValue(2));
+	await flush();
+	mo.disconnect();
 
-		r.unmount();
+	expect(fallbackEverSeen).toBe(false);
+	expect(contentEverLost).toBe(false); // value=1 content never removed
+	expect(r.find('#data').textContent).toBe('data:one'); // OLD content held
+	expect(r.find('#data').getAttribute('data-pending')).toBe('pending');
+	expect(r.findAll('#fallback')).toHaveLength(0);
+	expect(r.find('#pending').textContent).toBe('idle');
+
+	// Resolve value=2 → the held boundary commits the new content all at once
+	// and isPending returns to idle. The fallback never showed at any point.
+	await act(async () => {
+		d2.resolve('two');
+		await flush();
+	});
+	expect(r.find('#data').textContent).toBe('data:two');
+	expect(r.find('#data').getAttribute('data-pending')).toBe('idle');
+	expect(r.findAll('#fallback')).toHaveLength(0);
+	expect(r.find('#pending').textContent).toBe('idle');
+
+	r.unmount();
+}
+
+describe('useSuspenseQuery — transition keeps prior content, no fallback flash (React parity)', () => {
+	// @parity-case conformance:c1e0561f0da086ba
+	it('value=1 committed; transition to value=2 holds value=1 until value=2 resolves', async () => {
+		await expectTransitionHold(false);
 	});
 
-	it('an URGENT key change while held re-suspends the query without flashing the fallback', async () => {
-		// This is the exact failing shape from the hacker-news example: a transition
-		// changes the key and the boundary HOLDS on the new page's in-flight fetch;
-		// then the query observer notifies ASYNCHRONOUSLY (a setTimeout(0) macrotask)
-		// so a SUBSEQUENT re-render that re-suspends on a DIFFERENT in-flight query
-		// runs at URGENT priority. React keeps the prior content on screen; pre-fix
-		// octane flashed the @pending fallback on that urgent re-suspend.
-		//
-		// We model the urgent macrotask re-render by changing the key to value=3
-		// urgently (NOT wrapped in a transition) WHILE the boundary is still held on
-		// value=2 — exactly the priority the observer notify lands at.
+	// @parity-case conformance:6592b3cc7d15f45c
+	it('an urgent key change supersedes a held transition and reveals fallback', async () => {
+		// Unlike a transition update, an explicit urgent key change must interrupt
+		// the held screen. This is also the negative control for transition holds.
 		const d1 = deferred<string>();
 		const d2 = deferred<string>();
 		const d3 = deferred<string>();
@@ -172,30 +157,40 @@ describe('useSuspenseQuery — transition keeps prior content, no fallback flash
 		expect(r.find('#data').textContent).toBe('data:one');
 		expect(fallbackEverSeen).toBe(false);
 
-		// While STILL held, an URGENT key change to value=3 re-renders the reader
-		// under key ['…', 3] and re-suspends on the value=3 fetch — a DIFFERENT
-		// thenable, at urgent priority. React holds; pre-fix octane flashed here.
+		// An urgent move to key3 supersedes key2. The old content stays mounted
+		// but hidden while key3's fallback is visible.
 		await act(() => setValueUrgent(3));
 		await flush();
-		expect(r.find('#data').textContent).toBe('data:one'); // OLD content still held
-		expect(fallbackEverSeen).toBe(false); // <- pre-fix this FLASHED (true)
-		expect(r.find('#pending').textContent).toBe('pending');
+		expect(fallbackEverSeen).toBe(true);
+		expect(r.find('#fallback').textContent).toBe('loading');
+		expect((r.find('#data') as HTMLElement).style.display).toBe('none');
+		expect(r.find('#pending').textContent).toBe('idle');
 
-		// Resolve the value=3 fetch → the held boundary commits content-three all at
-		// once and isPending returns to idle.
+		// A stale key2 resolution cannot replace the current key3 fallback.
 		await act(async () => {
 			d2.resolve('two');
+			await flush();
+		});
+		expect(r.find('#fallback').textContent).toBe('loading');
+		await act(async () => {
 			d3.resolve('three');
 			await flush();
 		});
 		mo.disconnect();
 
-		expect(fallbackEverSeen).toBe(false); // never flashed at any point
+		expect(fallbackEverSeen).toBe(true);
 		expect(contentEverLost).toBe(false); // value=1 content was never removed
 		expect(r.find('#data').textContent).toBe('data:three');
 		expect(r.findAll('#fallback')).toHaveLength(0);
 		expect(r.find('#pending').textContent).toBe('idle');
 
 		r.unmount();
+	});
+});
+
+describe('useSuspenseQueries — transition keeps prior content', () => {
+	// @parity-case conformance:d97f02970206eef5
+	it('holds the committed group until the new group resolves', async () => {
+		await expectTransitionHold(true);
 	});
 });

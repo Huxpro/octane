@@ -557,6 +557,7 @@
         "octane-compat",
         "parallel-use",
         "react-host",
+        "scoped-styles",
         "streaming-ssr",
         "transparent-context"
       ],
@@ -869,12 +870,7 @@
       "host": "octane",
       "renderModes": ["client"],
       "dialects": ["tsrx"],
-      "bindings": [
-        "@octanejs/tanstack-hotkeys",
-        "@octanejs/tanstack-table",
-        "@octanejs/tanstack-virtual",
-        "@octanejs/visx"
-      ],
+      "bindings": ["@octanejs/tanstack-virtual", "@octanejs/visx"],
       "octaneFeatures": [
         "async-recovery",
         "keyed-reconciliation",
@@ -1023,6 +1019,364 @@
           "description": "A deliberately slow first send settles after a fast second send while final message order and uniqueness remain stable."
         }
       ]
+    },
+    {
+      "directory": "examples/shelf",
+      "id": "shelf",
+      "title": "Shelf",
+      "summary": "One set of octane/data contracts served through one module server function, built with Vite or Rspack: server-rendered Octane and React pages that hydrate from the server's data, and an Octane page hosting a React island that shares its store.",
+      "status": "experimental",
+      "host": "mixed",
+      "renderModes": ["client", "ssr", "hydration"],
+      "dialects": ["tsrx", "tsx"],
+      "bindings": [],
+      "octaneFeatures": [
+        "data-contracts",
+        "forms",
+        "hydration",
+        "module-server",
+        "optimistic-updates",
+        "persistent-cache",
+        "react-compat",
+        "ssr",
+        "suspense",
+        "tsrx-control-flow"
+      ],
+      "commands": { "build": ["build"], "typecheck": "typecheck", "e2e": "test:e2e" },
+      "journeys": [
+        {
+          "id": "server-render-hydration",
+          "title": "Arrive server-rendered, readable without JavaScript, and hydrate from the server's data without loading it again",
+          "kind": "ssr-hydration",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "single-round-trip-edit",
+          "title": "Show an edit before its reply, then settle it with the affected reads returned in the same response",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "create-remove-refuse",
+          "title": "Add and remove books by ID, and roll back a refused add",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "native-forms",
+          "title": "Add, refuse and remove books with JavaScript off, then hydrate a refused submission and submit it through the store",
+          "kind": "ssr-hydration",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "lost-reply-lookup",
+          "title": "Settle a write whose reply was lost by looking up its receipt, without resending it",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "offline-lookup-rollback",
+          "title": "Keep an offline edit until a lookup shows it never arrived, then roll it back",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "account-isolation",
+          "title": "Give each account its own store and keep the other account's data out",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-store-across-renderers",
+          "title": "Show one edit and one rollback in an Octane page and its React island",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "encrypted-cache-reload",
+          "title": "Start the lists from the encrypted cache after a reload, without loading them, and keep titles unreadable at rest",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "durable-write-reload",
+          "title": "Show a write left unsettled by a reload again, and settle it by its receipt without sending it twice",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-owner-across-tabs",
+          "title": "Share one data worker between two tabs, on the mixed page and on the React page: send each read once, and show one tab's uncertain edit and its rollback in both",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-owner-account-fencing",
+          "title": "Sign every shared tab of an account out when another account signs in, including a tab that was frozen",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-owner-crash-recovery",
+          "title": "Reconnect every shared tab to a new data worker after the worker crashes, settle the write it had in flight by its receipt, and keep saving",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "dedicated-owner-fallback",
+          "title": "Run the data worker as the tab's own dedicated Worker where SharedWorker is missing, on the mixed page and on the Octane page: the worker makes the tab's requests, and an edit is saved",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-owner-faults",
+          "title": "Apply the fault switches in the data worker, on the Octane and React pages: a lost reply and an offline edit settle by lookup, the switches show what the worker confirmed in every tab, every tab lists the worker's requests, and a lost reply is used once for the account even when each tab runs its own dedicated worker",
+          "kind": "resilience",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "shared-owner-cache",
+          "title": "Start a reloaded shared tab from the data worker's encrypted cache, without loading its lists",
+          "kind": "golden",
+          "spec": "e2e/shelf.spec.ts",
+          "critical": true
+        }
+      ],
+      "faultScenarios": [
+        {
+          "id": "lost-reply",
+          "description": "Lose the next reply delivers a write and discards its reply, so the edit stays visible as uncertain until a receipt lookup confirms it."
+        },
+        {
+          "id": "offline",
+          "description": "Offline fails requests before they are sent; a later lookup shows the write never arrived and removes its edit."
+        },
+        {
+          "id": "duplicate-title",
+          "description": "Adding a title already on the shelf is refused by the server and the optimistic row is removed."
+        }
+      ]
+    },
+    {
+      "directory": "examples/signal-chat",
+      "id": "signal-chat",
+      "title": "Signal Chat",
+      "summary": "A ChatGPT-style streaming SSR signal lab with independent data channels, deferred catch-up, failure recovery, and reproducible captures.",
+      "status": "active",
+      "host": "octane",
+      "renderModes": ["streaming-ssr", "ssr", "hydration"],
+      "dialects": ["tsrx"],
+      "bindings": [],
+      "octaneFeatures": [
+        "streaming-signals",
+        "streaming-ssr",
+        "deferred-hydration",
+        "independent-hydration",
+        "native-events",
+        "keyed-reconciliation",
+        "tsrx-control-flow",
+        "server-functions",
+        "islands-only-routes",
+        "dom-bindings"
+      ],
+      "commands": { "build": ["build"], "typecheck": "typecheck", "e2e": "test:e2e" },
+      "journeys": [
+        {
+          "id": "renderer-free-islands",
+          "title": "Activate every island of an islands-only route without loading the renderer, within its JavaScript budget",
+          "kind": "golden",
+          "spec": "e2e/islands-budget.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "configured-run-evidence",
+          "title": "Configure deferred and eager workloads through the native form and download matching captures",
+          "kind": "golden",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "early-send-command",
+          "title": "Replay an early Send command with its native composer value after client code arrives",
+          "kind": "ssr-hydration",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "refresh-and-reset",
+          "title": "Keep usable content during quiet refresh and show pending output during reset",
+          "kind": "resilience",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "generation-capture",
+          "title": "Export distinct visible revisions and producer terminals for superseded generations",
+          "kind": "golden",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "mobile-escaping",
+          "title": "Stream the full escaped Unicode prompt and answer in a mobile viewport",
+          "kind": "golden",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "independent-streams",
+          "title": "Deliver the public shell and first HTML snapshots independently",
+          "kind": "ssr-hydration",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "early-input-and-adoption",
+          "title": "Preserve early native input and adopt deferred nodes without duplicate initial loading",
+          "kind": "ssr-hydration",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "eager-unicode",
+          "title": "Display complete Unicode results through eager independent regions",
+          "kind": "golden",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "producer-recovery",
+          "title": "Recover failures before and after a first value and empty completion",
+          "kind": "resilience",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "supersession-and-cancellation",
+          "title": "Fence superseded responses and close stopped producers before resuming",
+          "kind": "resilience",
+          "spec": "e2e/signal-chat.spec.ts",
+          "critical": true
+        }
+      ],
+      "faultScenarios": [
+        {
+          "id": "fail-before",
+          "description": "The answer fails before its first value while history and tools continue independently."
+        },
+        {
+          "id": "fail-after",
+          "description": "The answer fails after a partial cumulative value; the last accepted text remains inspectable and retry recovers."
+        },
+        {
+          "id": "empty",
+          "description": "The answer producer completes without yielding, exercising the resource error contract."
+        },
+        {
+          "id": "delayed-hydration",
+          "description": "Composed shell hydration can be delayed up to five seconds while independent widgets activate, the server streams, and native input is captured."
+        },
+        {
+          "id": "superseded-response",
+          "description": "Submitting another prompt or stopping an active generation cancels obsolete work before it can publish."
+        }
+      ]
+    },
+    {
+      "directory": "examples/slicelab",
+      "id": "slicelab",
+      "title": "Slicelab",
+      "summary": "An interactive responsiveness lab comparing blocking updates, preemptive time-slicing, and Octane cooperative time-slicing with paused-work reuse across transitions and Suspense reveals.",
+      "status": "active",
+      "host": "octane",
+      "renderModes": ["client"],
+      "dialects": ["tsrx"],
+      "bindings": [],
+      "octaneFeatures": [
+        "error-boundaries",
+        "keyed-reconciliation",
+        "memo-bailout",
+        "native-events",
+        "suspense",
+        "time-slicing",
+        "transitions",
+        "tsrx-control-flow"
+      ],
+      "commands": { "build": ["build"], "typecheck": "typecheck", "e2e": "test:e2e" },
+      "journeys": [
+        {
+          "id": "compare-blocking-preempt-reuse",
+          "title": "Compare blocking updates, preemptive time-slicing, and paused-work reuse during rapid typing",
+          "kind": "golden",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "suspense-reveal-work-reuse",
+          "title": "Reuse sliced Suspense hidden-reveal work while typing urgently in a sibling composer",
+          "kind": "golden",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "mid-slice-error-recovery",
+          "title": "Catch a deterministic render failure thrown in a later slice via @try/@catch and recover cleanly",
+          "kind": "resilience",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        }
+      ],
+      "faultScenarios": [
+        {
+          "id": "mid-slice-row-failure",
+          "description": "Injecting a failing row throws during a later cooperative slice, displays the @catch fallback without leaking earlier rows, and recovers when reset."
+        }
+      ]
+    },
+    {
+      "directory": "examples/storybook",
+      "id": "storybook",
+      "title": "Storybook",
+      "summary": "A React-owned Storybook workbench hosting native Octane counters through OctaneCompat with live Controls and story lifecycle coverage.",
+      "status": "active",
+      "host": "react",
+      "renderModes": ["client"],
+      "dialects": ["tsrx", "tsx"],
+      "bindings": [],
+      "octaneFeatures": ["native-events", "octane-compat", "react-host", "scoped-styles", "state"],
+      "commands": { "build": ["build"], "typecheck": "typecheck", "e2e": "test:e2e" },
+      "journeys": [
+        {
+          "id": "live-controls",
+          "title": "Update native label, step, and disabled props through Controls without resetting state",
+          "kind": "golden",
+          "spec": "e2e/storybook.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "story-lifecycle",
+          "title": "Switch story variants, remove the previous subtree, and return to fresh counter state",
+          "kind": "golden",
+          "spec": "e2e/storybook.spec.ts",
+          "critical": true
+        }
+      ],
+      "faultScenarios": []
     },
     {
       "directory": "examples/streambox",

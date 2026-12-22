@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { compile } from 'octane/compiler';
 import { prerender } from 'octane/static';
+import { renderToString } from 'octane/server';
+import * as SignalsClientRuntime from 'octane/signals/client';
 import { flushSync, hydrateRoot } from '../src/index';
 import { mount, act, flushEffects } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture';
@@ -23,9 +26,91 @@ import {
 	RepeatedPanelsHost,
 	ManyRepeatedPanelsHost,
 	SetupValueParallelHost,
+	DriftedWarmParent,
+	DriftedWarmBoundary,
+	OrdinaryMemoRoot,
+	IndependentWarmPanels,
+	IndependentWarmRoot,
 } from './_fixtures/parallel-use.tsrx';
 
 // Runtime behavior of the compiler's unconditional parallel-use pipeline.
+
+describe('ordinary functions named use', () => {
+	const compileOptions = { hmr: false, dev: false };
+
+	it.each(['client', 'server'] as const)(
+		'preserves call order and arguments for an imported alias in %s',
+		(mode) => {
+			const calls: string[] = [];
+			const { App } = loadCompiledFixtureSource(
+				`
+				import { format as use } from './formatter';
+				export function App({ read }) @{
+					const first = use(read('a'));
+					const second = use(read('b'));
+					<output>{(first + ',' + second) as string}</output>
+				}
+				`,
+				{
+					id: 'ordinary-use-import.tsrx',
+					mode,
+					compileOptions,
+					runtimeModules: {
+						'./formatter': {
+							format(...args: string[]) {
+								calls.push('call:' + args.join(':'));
+								return args[0].toUpperCase();
+							},
+						},
+					},
+				},
+			);
+			const props = {
+				read(label: string) {
+					calls.push('arg:' + label);
+					return label;
+				},
+			};
+			if (mode === 'server') {
+				expect(renderToString(App, props).html).toContain('<output>A,B</output>');
+			} else {
+				const root = mount(App, props);
+				try {
+					expect(root.find('output').textContent).toBe('A,B');
+				} finally {
+					root.unmount();
+				}
+			}
+			expect(calls).toEqual(['arg:a', 'call:a', 'arg:b', 'call:b']);
+		},
+	);
+
+	it.each([
+		["import { createContext, use } from 'octane';", 'use'],
+		["import { createContext, use as read } from 'octane';", 'read'],
+		["import { createContext } from 'octane';", 'use'],
+	])('preserves the builtin and a local call in SSR (%s)', (imports, call) => {
+		const { App } = loadCompiledFixtureSource(
+			`
+			${imports}
+			const Context = createContext('current');
+			function Local({ use }) @{
+				<output>{use('local') as string}</output>
+			}
+			export function App({ format }) @{
+				const current = ${call}(Context);
+				<section><p>{current as string}</p><Local use={format} /></section>
+			}
+			`,
+			{ id: 'builtin-use-provenance.tsrx', mode: 'server', compileOptions },
+		);
+		const { html } = renderToString(App, {
+			format: (...args: unknown[]) => args.map(String).join(':'),
+		});
+		expect(html).toContain('<p>current</p>');
+		expect(html).toContain('<output>local</output>');
+	});
+});
 
 interface Deferred<T> {
 	promise: Promise<T>;
@@ -40,6 +125,34 @@ function deferred<T>(): Deferred<T> {
 	});
 	return { promise, resolve, reject };
 }
+
+describe('parallel use() — discarded first-mount creations', () => {
+	it.each([
+		['root', DriftedWarmParent],
+		['boundary', DriftedWarmBoundary],
+	] as const)('retains a refreshed warmed request through a %s retry', async (_kind, Parent) => {
+		const parent = deferred<string>();
+		const record = { version: 1 };
+		const requests: Array<{ version: number } & Deferred<string>> = [];
+		const load = (version: number) => {
+			const request = { version, ...deferred<string>() };
+			requests.push(request);
+			return request.promise;
+		};
+		const rendered = mount(Parent, { gate: parent.promise, record, load });
+		try {
+			expect(requests.map((request) => request.version)).toEqual([1]);
+			record.version = 2;
+			await act(() => parent.resolve('parent'));
+			expect(requests.map((request) => request.version)).toEqual([1, 2]);
+			await act(() => requests[1].resolve('current'));
+			expect(rendered.find('.drifted-warm-value').textContent).toBe('current');
+			expect(requests.map((request) => request.version)).toEqual([1, 2]);
+		} finally {
+			rendered.unmount();
+		}
+	});
+});
 
 // One deferred per (level, version) key, with a call log — the chain tests
 // assert WHEN each fetch started, which is the whole point of warming.
@@ -392,7 +505,17 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 				'activity-v0',
 				'insights-v0',
 			]);
-			expect(root.find('.transition-dashboard').getAttribute('data-version')).toBe('0');
+			expect((root.find('.transition-dashboard') as HTMLElement).style.display).toBe('none');
+			expect(root.find('.transition-pending').textContent).toBe('loading');
+			await act(() => {
+				for (const resource of ['badge', 'activity', 'insights', 'project'])
+					resources.settle(resource, 2);
+			});
+			await act(() => resources.settle('owner', 2));
+			expect(root.findAll('.transition-pending')).toHaveLength(0);
+			expect(root.find('.transition-dashboard').getAttribute('data-version')).toBe('2');
+			expect(root.find('.transition-owner').textContent).toBe('owner-v2');
+			expect(resources.calls).not.toContain('owner:1');
 		} finally {
 			root.unmount();
 		}
@@ -903,11 +1026,12 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 		const root = mount(client.App, { load: resources.load, version: 0 });
 
 		try {
-			expect(resources.calls).toEqual(['activity:0']);
+			// Every row's request starts in the list's first render, from the list's
+			// current contents, never from its declared ones.
+			expect(resources.calls).toEqual(['activity:0', 'replacement:0']);
 			await act(() => resources.settle('activity', 0));
-			expect(resources.calls).toContain('replacement:0');
-			expect(resources.calls).not.toContain('insights:0');
 			await act(() => resources.settle('replacement', 0));
+			expect(resources.calls).not.toContain('insights:0');
 			expect(root.findAll('.mutable-keyed-panel').map((node) => node.textContent)).toEqual([
 				'activity-v0',
 				'replacement-v0',
@@ -917,7 +1041,7 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 		}
 	});
 
-	it('does not run a later row or its key before an earlier keyed row resolves', () => {
+	it('runs each keyed row and its key once, in order, without speculating on them', () => {
 		const source = `
 			import { use } from 'octane';
 
@@ -968,7 +1092,9 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 		});
 
 		try {
-			expect(events).toEqual(['key:activity', 'load:activity']);
+			// The list renders its rows after the first one suspends, so each row's
+			// request starts now. Nothing evaluates a key or a row ahead of the list.
+			expect(events).toEqual(['key:activity', 'load:activity', 'key:insights', 'load:insights']);
 		} finally {
 			root.unmount();
 		}
@@ -1006,7 +1132,7 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 			}
 
 			export function App(props) @{
-				<Theme.Provider value={props.theme}>
+				<Theme value={props.theme}>
 					@try {
 						<Dashboard
 							load={props.load}
@@ -1017,7 +1143,7 @@ describe('parallel use() — independent asynchronous keyed-list children', () =
 					} @pending {
 						<span class="context-keyed-pending">loading</span>
 					}
-				</Theme.Provider>
+				</Theme>
 			}
 		`;
 		const client = loadCompiledFixtureSource(source, {
@@ -1158,6 +1284,376 @@ describe('parallel use() — fetch-tree warming (nested chain)', () => {
 		expect(f.calls).toHaveLength(6); // adoption — no re-fetch on the resume renders
 		r.unmount();
 	});
+});
+
+const REBOUND_OWN_SOURCE = `
+			import { use, useLayoutEffect } from 'octane';
+
+			function Detail(props) @{
+				const value = use(props.load(props.name, props.version));
+				useLayoutEffect(() => {
+					props.onMount(props.name);
+					return () => props.onCleanup(props.name);
+				}, []);
+				<span class="rebound-own-detail">{value as string}</span>
+			}
+
+			export function Branches(props) @{
+				props = { ...props, version: props.version + 1 };
+				const own = use(props.load('own', props.version));
+				<section>
+					<span class="rebound-own-value">{own as string}</span>
+					<Detail name="left" load={props.load} version={props.version} onMount={props.onMount} onCleanup={props.onCleanup} />
+					<Detail name="right" load={props.load} version={props.version} onMount={props.onMount} onCleanup={props.onCleanup} />
+				</section>
+			}
+
+			export function App(props) @{
+				const Content = props.content;
+				<>
+					@try {
+						<Content load={props.load} version={props.version} onMount={props.onMount} onCleanup={props.onCleanup} />
+					} @pending {
+						<span class="rebound-own-pending">loading</span>
+					}
+				</>
+			}
+		`;
+
+describe('parallel use() — child plans across render attempts', () => {
+	it('starts independent children after a fulfilled own request with rebound props', async () => {
+		const client = loadCompiledFixtureSource(REBOUND_OWN_SOURCE, {
+			id: 'child-plan-rebound-own-request.tsrx',
+			mode: 'client',
+			compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
+		});
+		const calls: string[] = [];
+		const jobs = new Map<string, Deferred<string>>();
+		const activeEffects = new Map<string, number>();
+		const load = (name: string, version: number): Promise<string> => {
+			const key = `${name}:${version}`;
+			calls.push(key);
+			if (name === 'own') {
+				// The own request is already available, so only descendant suspension
+				// can start the independent child requests in this render.
+				const value = `own-v${version}`;
+				return Object.assign(Promise.resolve(value), { status: 'fulfilled', value });
+			}
+			const job = deferred<string>();
+			jobs.set(key, job);
+			return job.promise;
+		};
+		const onMount = (name: string) => {
+			activeEffects.set(name, (activeEffects.get(name) ?? 0) + 1);
+		};
+		const onCleanup = (name: string) => {
+			activeEffects.set(name, (activeEffects.get(name) ?? 0) - 1);
+		};
+		const root = mount(client.App, {
+			content: client.Branches,
+			load,
+			version: 0,
+			onMount,
+			onCleanup,
+		});
+		try {
+			expect([...calls].sort()).toEqual(['left:1', 'own:1', 'right:1']);
+			expect(root.find('.rebound-own-pending').textContent).toBe('loading');
+			await act(() => jobs.get('right:1')!.resolve('right-v1'));
+			expect(root.find('.rebound-own-pending').textContent).toBe('loading');
+			expect([...calls].sort()).toEqual(['left:1', 'own:1', 'right:1']);
+			await act(() => jobs.get('left:1')!.resolve('left-v1'));
+			expect(root.find('.rebound-own-value').textContent).toBe('own-v1');
+			expect(root.findAll('.rebound-own-detail').map((node) => node.textContent)).toEqual([
+				'left-v1',
+				'right-v1',
+			]);
+			expect([...calls].sort()).toEqual(['left:1', 'own:1', 'right:1']);
+			expect(Object.fromEntries(activeEffects)).toEqual({ left: 1, right: 1 });
+
+			root.update(client.App, { content: client.Branches, load, version: 2, onMount, onCleanup });
+			expect(calls.slice(3).sort()).toEqual(['left:3', 'own:3', 'right:3']);
+			await act(() => {
+				jobs.get('left:3')!.resolve('left-v3');
+				jobs.get('right:3')!.resolve('right-v3');
+			});
+			expect(root.find('.rebound-own-value').textContent).toBe('own-v3');
+			expect(root.findAll('.rebound-own-detail').map((node) => node.textContent)).toEqual([
+				'left-v3',
+				'right-v3',
+			]);
+			expect(calls).toHaveLength(6);
+			expect(Object.fromEntries(activeEffects)).toEqual({ left: 1, right: 1 });
+		} finally {
+			root.unmount();
+		}
+		expect(Object.fromEntries(activeEffects)).toEqual({ left: 0, right: 0 });
+	});
+
+	it('starts independent children on an update after adopting server content', async () => {
+		const id = 'hydrated-child-plan-rebound-own-request.tsrx';
+		const server = loadCompiledFixtureSource(REBOUND_OWN_SOURCE, {
+			id,
+			mode: 'server',
+			compileOptions: { hmr: false, dev: false },
+		});
+		const client = loadCompiledFixtureSource(REBOUND_OWN_SOURCE, {
+			id,
+			mode: 'client',
+			compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
+		});
+		const noop = () => {};
+		const rendered = await prerender(server.Branches, {
+			load: (name: string, version: number) => Promise.resolve(`${name}-v${version}`),
+			version: 0,
+			onMount: noop,
+			onCleanup: noop,
+		});
+		const container = document.createElement('div');
+		container.innerHTML = rendered.html;
+		document.body.appendChild(container);
+		const own = container.querySelector('.rebound-own-value');
+		const details = Array.from(container.querySelectorAll('.rebound-own-detail'));
+		const calls: string[] = [];
+		const jobs = new Map<string, Deferred<string>>();
+		const load = (name: string, version: number): Promise<string> => {
+			const key = `${name}:${version}`;
+			calls.push(key);
+			if (name === 'own') {
+				const value = `own-v${version}`;
+				return Object.assign(Promise.resolve(value), { status: 'fulfilled', value });
+			}
+			let job = jobs.get(key);
+			if (job === undefined) {
+				job = deferred<string>();
+				jobs.set(key, job);
+			}
+			return job.promise;
+		};
+		let root: ReturnType<typeof hydrateRoot> | undefined;
+		try {
+			root = hydrateRoot(container, client.Branches, {
+				load,
+				version: 0,
+				onMount: noop,
+				onCleanup: noop,
+			});
+			flushSync(() => {});
+			expect(calls).toEqual([]);
+			expect(own?.textContent).toBe('own-v1');
+			expect(details.map((node) => node.textContent)).toEqual(['left-v1', 'right-v1']);
+			expect(container.querySelector('.rebound-own-value')).toBe(own);
+			expect(Array.from(container.querySelectorAll('.rebound-own-detail'))).toEqual(details);
+
+			flushSync(() =>
+				root!.render(client.Branches, {
+					load,
+					version: 2,
+					onMount: noop,
+					onCleanup: noop,
+				}),
+			);
+			// Both independent descendants must start before either pending
+			// promise settles, even though the own read is already fulfilled.
+			expect([...calls].sort()).toEqual(['left:3', 'own:3', 'right:3']);
+			expect(own?.textContent).toBe('own-v1');
+			await act(() => jobs.get('right:3')!.resolve('right-v3'));
+			expect(own?.textContent).toBe('own-v1');
+			await act(() => jobs.get('left:3')!.resolve('left-v3'));
+			expect(container.querySelector('.rebound-own-value')?.textContent).toBe('own-v3');
+			expect(
+				Array.from(container.querySelectorAll('.rebound-own-detail')).map(
+					(node) => node.textContent,
+				),
+			).toEqual(['left-v3', 'right-v3']);
+			expect([...calls].sort()).toEqual(['left:3', 'own:3', 'right:3']);
+		} finally {
+			root?.unmount();
+			container.remove();
+		}
+	});
+
+	it('starts eight independent descendants before a blocking sibling resolves, again on update', async () => {
+		const children = Array.from({ length: 8 }, (_, index) => `detail-${index}`);
+		const source = `
+			import { use } from 'octane';
+
+			function Gate(props) @{
+				const value = use(props.gate);
+				<span class="plan-gate">{value as string}</span>
+			}
+
+			function Detail(props) @{
+				const value = use(props.load(props.name, props.version));
+				<span class="plan-detail">{value as string}</span>
+			}
+
+			export function Branches(props) @{
+				<main>
+					<Gate gate={props.gate} />
+					${children
+						.map((name) => `<Detail name="${name}" load={props.load} version={props.version} />`)
+						.join('\n')}
+				</main>
+			}
+		`;
+		const client = loadCompiledFixtureSource(source, {
+			id: 'child-plan-eight-descendants.tsrx',
+			mode: 'client',
+			compileOptions: { hmr: false, dev: false },
+		});
+		const calls: string[] = [];
+		const jobs = new Map<string, Deferred<string>>();
+		const load = (name: string, version: number) => {
+			const key = `${name}:${version}`;
+			calls.push(key);
+			const job = deferred<string>();
+			jobs.set(key, job);
+			return job.promise;
+		};
+		const gate = deferred<string>();
+		const root = mount(client.Branches, { gate: gate.promise, load, version: 0 });
+		try {
+			const firstWave = children.map((name) => `${name}:0`);
+			expect(calls).toEqual(firstWave);
+			await act(() => {
+				gate.resolve('ready');
+				for (const key of firstWave) jobs.get(key)!.resolve(key);
+			});
+			expect(root.findAll('.plan-detail').map((node) => node.textContent)).toEqual(firstWave);
+			expect(calls).toEqual(firstWave);
+
+			const nextGate = deferred<string>();
+			root.update(client.Branches, { gate: nextGate.promise, load, version: 1 });
+			const secondWave = children.map((name) => `${name}:1`);
+			expect(calls).toEqual([...firstWave, ...secondWave]);
+			await act(() => {
+				nextGate.resolve('ready');
+				for (const key of secondWave) jobs.get(key)!.resolve(key);
+			});
+			expect(root.findAll('.plan-detail').map((node) => node.textContent)).toEqual(secondWave);
+			expect(calls).toEqual([...firstWave, ...secondWave]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['typed direct eval', "(eval as any)('Branches = Other');"],
+		['asserted array assignment', '[Branches!] = [Other];'],
+		['asserted object assignment', '({ value: Branches! } = { value: Other });'],
+	] as const)(
+		'warms a saved component after %s reassigns its module binding',
+		async (_label, reassign) => {
+			const source = `
+			import { use } from 'octane';
+			export const Saved = Branches;
+			function Gate(props) @{
+				const value = use(props.gate);
+				<span>{value as string}</span>
+			}
+			function Detail(props) @{
+				const value = use(props.load(props.name));
+				<span class="saved-plan-detail">{value as string}</span>
+			}
+			function Other(props) @{
+				<main><Gate gate={props.gate} /><Detail load={props.load} name="other" /></main>
+			}
+			function Branches(props) @{
+				<main><Gate gate={props.gate} /><Detail load={props.load} name="original" /></main>
+			}
+			${reassign}
+		`;
+			const client = loadCompiledFixtureSource(source, {
+				id: 'child-plan-saved-binding.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			});
+			const gate = deferred<string>();
+			const detail = deferred<string>();
+			const calls: string[] = [];
+			const load = (name: string) => {
+				calls.push(name);
+				return detail.promise;
+			};
+			const root = mount(client.Saved, { gate: gate.promise, load });
+			try {
+				expect(calls).toEqual(['original']);
+				await act(() => {
+					gate.resolve('ready');
+					detail.resolve('original result');
+				});
+				expect(root.find('.saved-plan-detail').textContent).toBe('original result');
+				expect(calls).toEqual(['original']);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each([
+		[
+			'reassigned props object',
+			`function Branches(props) @{
+				props = { ...props, version: props.version + 1 };
+				<main><Gate gate={props.gate} /><Detail load={props.load} version={props.version} /></main>
+			}`,
+		],
+		[
+			'reassigned asserted props object',
+			`function Branches(props) @{
+				[props!] = [{ ...props, version: props.version + 1 }];
+				<main><Gate gate={props.gate} /><Detail load={props.load} version={props.version} /></main>
+			}`,
+		],
+		[
+			'reassigned destructured parameter',
+			`function Branches({ gate, load, version }) @{
+				version = version + 1;
+				<main><Gate gate={gate} /><Detail load={load} version={version} /></main>
+			}`,
+		],
+	] as const)(
+		'uses the current values after a %s before warming children',
+		async (description, body) => {
+			const source = `
+			import { use } from 'octane';
+			function Gate(props) @{
+				const value = use(props.gate);
+				<span class="rebound-plan-gate">{value as string}</span>
+			}
+			function Detail(props) @{
+				const value = use(props.load('detail', props.version));
+				<span class="rebound-plan-detail">{value as string}</span>
+			}
+			export ${body}
+		`;
+			const client = loadCompiledFixtureSource(source, {
+				id: `child-plan-${description.replace(/\W+/g, '-')}.tsrx`,
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			});
+			const gate = deferred<string>();
+			const detail = deferred<string>();
+			const calls: number[] = [];
+			const load = (_key: string, version: number) => {
+				calls.push(version);
+				return detail.promise;
+			};
+			const root = mount(client.Branches, { gate: gate.promise, load, version: 0 });
+			try {
+				expect(calls).toEqual([1]);
+				await act(() => {
+					gate.resolve('ready');
+					detail.resolve('detail-v1');
+				});
+				expect(root.find('.rebound-plan-detail').textContent).toBe('detail-v1');
+				expect(calls).toEqual([1]);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 });
 
 describe('parallel use() — directives in JSX setup values', () => {
@@ -1410,6 +1906,90 @@ describe('parallel use() — imported data hooks', () => {
 });
 
 describe('parallel use() — adjacent async component trees', () => {
+	it('retains pending requests while independent roots render and warm newer work', async () => {
+		const firstResources = freshResourceFetcher();
+		const secondResources = freshResourceFetcher();
+		const first = mount(IndependentWarmRoot, {
+			content: AdjacentPanelsHost,
+			load: firstResources.load,
+			version: 0,
+		});
+		let serial = 0;
+		const create = (version: number) => ({ label: `memo-v${version}-${++serial}` });
+		const ordinary = mount(OrdinaryMemoRoot, { create, version: 0 });
+		const second = mount(IndependentWarmRoot, {
+			content: AdjacentPanelsHost,
+			load: secondResources.load,
+			version: 1,
+		});
+		try {
+			const memoNode = ordinary.find('.ordinary-memo-value');
+			expect(memoNode.textContent).toBe('memo-v0-1');
+			ordinary.update(OrdinaryMemoRoot, { create, version: 0 });
+			expect(memoNode.textContent).toBe('memo-v0-1');
+			ordinary.update(OrdinaryMemoRoot, { create, version: 1 });
+			expect(ordinary.find('.ordinary-memo-value')).toBe(memoNode);
+			expect(memoNode.textContent).toBe('memo-v1-2');
+
+			await firstResources.settleRound(0);
+			expect(first.find('.activity-value').textContent).toBe('activity-v0');
+			expect(first.find('.activity-summary').textContent).toBe('activity-summary-v0');
+			expect(first.find('.insights-value').textContent).toBe('insights-v0');
+			expect(first.find('.insights-chart').textContent).toBe('insights-chart-v0');
+			expect(firstResources.calls.slice().sort()).toEqual([
+				'activity-summary:0',
+				'activity:0',
+				'insights-chart:0',
+				'insights:0',
+			]);
+			expect(second.find('.fallback').textContent).toBe('panels-loading');
+
+			await secondResources.settleRound(1);
+			expect(second.find('.activity-value').textContent).toBe('activity-v1');
+			expect(second.find('.activity-summary').textContent).toBe('activity-summary-v1');
+			expect(second.find('.insights-value').textContent).toBe('insights-v1');
+			expect(second.find('.insights-chart').textContent).toBe('insights-chart-v1');
+			expect(secondResources.calls.slice().sort()).toEqual([
+				'activity-summary:1',
+				'activity:1',
+				'insights-chart:1',
+				'insights:1',
+			]);
+			expect(ordinary.find('.ordinary-memo-value')).toBe(memoNode);
+			expect(memoNode.textContent).toBe('memo-v1-2');
+		} finally {
+			second.unmount();
+			ordinary.unmount();
+			first.unmount();
+		}
+	});
+
+	it('uses sibling requests started before their independent boundaries render', async () => {
+		const requests: Array<{ name: string } & Deferred<string>> = [];
+		const load = (name: string) => {
+			const request = { name, ...deferred<string>() };
+			requests.push(request);
+			return request.promise;
+		};
+		const root = mount(IndependentWarmRoot, { content: IndependentWarmPanels, load });
+		try {
+			expect(root.find('.first-pending').textContent).toBe('first pending');
+			expect(root.find('.second-pending').textContent).toBe('second pending');
+			expect(requests.map((request) => request.name)).toEqual(['first', 'second']);
+			await act(() => requests[1].resolve('second result'));
+			expect(root.find('.first-pending').textContent).toBe('first pending');
+			expect(root.find('.independent-warm-value').textContent).toBe('second result');
+			await act(() => requests[0].resolve('first result'));
+			expect(root.findAll('.independent-warm-value').map((node) => node.textContent)).toEqual([
+				'first result',
+				'second result',
+			]);
+			expect(requests.map((request) => request.name)).toEqual(['first', 'second']);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it('does not warm the final template after setup returns an alternate subtree', async () => {
 		const resources = resourceFetcher();
 		const r = mount(EarlyReturnPanelsHost, {
@@ -1536,6 +2116,144 @@ describe('parallel use() — adjacent async component trees', () => {
 		expect([...resources.calls].sort()).toEqual(expected);
 		root.unmount();
 	});
+
+	it.each([
+		['use', 'use(Theme)'],
+		['aliased use', 'read(Theme)'],
+		['useContext', 'readContext(Theme)'],
+		['namespace use', 'Octane.use(Theme)'],
+	])(
+		'defers a later context consumer using %s until its preceding sibling resolves',
+		async (name, read) => {
+			const source = `
+			import { createContext, use, use as read, useContext as readContext } from 'octane';
+			import * as Octane from 'octane';
+			const Theme = createContext('default');
+			function Profile(props) @{
+				const theme = ${read};
+				<span class="context-profile">{props.label + ':' + theme as string}</span>
+			}
+			function Provider(props) @{
+				<Theme value={props.theme}><Profile label={props.label} /></Theme>
+			}
+			export function DefaultProfile(props) @{ <Profile label={props.label} /> }
+			export function setDefault(value) { Theme.defaultValue = value; }
+			function AsyncSibling(props) @{
+				const value = use(props.load('context-sibling', 0));
+				<span class="context-sibling">{value as string}</span>
+			}
+			function Branches(props) @{
+				<main>
+					<AsyncSibling load={props.load} />
+					<Provider label={props.profile.label} theme={props.theme} />
+				</main>
+			}
+			export function App(props) @{
+				@try { <Branches load={props.load} profile={props.profile} theme={props.theme} /> }
+				@pending { <span class="context-pending">loading</span> }
+			}
+		`;
+			for (const dev of [false, true]) {
+				const client = loadCompiledFixtureSource(source, {
+					id: `context-consumer-${name.replace(/\W+/g, '-')}.tsrx`,
+					mode: 'client',
+					compileOptions: { hmr: false, dev },
+				});
+				const resources = resourceFetcher();
+				const reads: string[] = [];
+				const profile = {
+					get label() {
+						reads.push('label');
+						return 'Ada';
+					},
+				};
+				const root = mount(client.App, { load: resources.load, profile, theme: 'provided' });
+				try {
+					expect(resources.calls).toEqual(['context-sibling:0']);
+					expect(root.find('.context-pending').textContent).toBe('loading');
+					expect(reads).toEqual([]);
+					await act(() => resources.settle('context-sibling', 0));
+					const node = root.find('.context-profile');
+					expect(node.textContent).toBe('Ada:provided');
+					expect(root.find('.context-sibling').textContent).toBe('context-sibling-v0');
+					root.update(client.App, { load: resources.load, profile, theme: 'updated' });
+					expect(root.find('.context-profile')).toBe(node);
+					expect(node.textContent).toBe('Ada:updated');
+				} finally {
+					root.unmount();
+				}
+				const defaultRoot = mount(client.DefaultProfile, { label: 'Ada' });
+				try {
+					const node = defaultRoot.find('.context-profile');
+					expect(node.textContent).toBe('Ada:default');
+					client.setDefault('next default');
+					defaultRoot.update(client.DefaultProfile, { label: 'Ada' });
+					expect(defaultRoot.find('.context-profile')).toBe(node);
+					expect(node.textContent).toBe('Ada:next default');
+				} finally {
+					defaultRoot.unmount();
+				}
+			}
+		},
+	);
+
+	it.each(['same-module', 'imported'])(
+		'starts async child work (%s) behind a known context provider with its sibling',
+		async (kind) => {
+			const child = `
+			export function AsyncLeaf(props) @{
+				const value = use(props.load('context-leaf', 0));
+				<span class="context-leaf">{value as string}</span>
+			}
+		`;
+			const imported = loadCompiledFixtureSource(`import { use } from 'octane'; ${child}`, {
+				id: 'imported-context-async-child.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			});
+			const client = loadCompiledFixtureSource(
+				`
+			import { createContext, use } from 'octane';
+			${kind === 'imported' ? "import { AsyncLeaf } from './context-child';" : child}
+			const Theme = createContext('default');
+			function Provider(props) @{
+				<Theme value="provided"><AsyncLeaf load={props.load} /></Theme>
+			}
+			function AsyncSibling(props) @{
+				const value = use(props.load('context-sibling', 0));
+				<span class="context-sibling">{value as string}</span>
+			}
+			function Branches(props) @{
+				<main><AsyncSibling load={props.load} /><Provider load={props.load} /></main>
+			}
+			export function App(props) @{
+				@try { <Branches load={props.load} /> }
+				@pending { <span class="context-pending">loading</span> }
+			}
+		`,
+				{
+					id: `${kind}-context-async-tree.tsrx`,
+					mode: 'client',
+					compileOptions: { hmr: false, dev: false },
+					runtimeModules: { './context-child': imported },
+				},
+			);
+			const resources = resourceFetcher();
+			const root = mount(client.App, { load: resources.load });
+			try {
+				expect([...resources.calls].sort()).toEqual(['context-leaf:0', 'context-sibling:0']);
+				expect(root.find('.context-pending').textContent).toBe('loading');
+				await act(() => {
+					resources.settle('context-leaf', 0);
+					resources.settle('context-sibling', 0);
+				});
+				expect(root.find('.context-leaf').textContent).toBe('context-leaf-v0');
+				expect(root.find('.context-sibling').textContent).toBe('context-sibling-v0');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 
 	it.each([
 		['destructured props', '{ label }', 'label'],
@@ -1755,13 +2473,18 @@ describe('parallel use() — adjacent async component trees', () => {
 		},
 	);
 
-	it('starts async work hidden behind a reassigned same-module component before its sibling resolves', async () => {
-		const source = `
-			import { use } from 'octane';
-
-			function MutableComponent(props) {
-				return <span>initially synchronous</span>;
-			}
+	it.each([
+		[
+			'component',
+			'function MutableComponent(props) { return <span>initially synchronous</span>; }',
+		],
+		['context provider', 'let MutableComponent = createContext(0);'],
+	])(
+		'starts async work hidden behind a reassigned same-module %s before its sibling resolves',
+		async (_kind, declaration) => {
+			const source = `
+			import { createContext, use } from 'octane';
+			${declaration}
 
 			function AsyncReplacement(props) @{
 				const value = use(props.load('mutable-reassigned', props.version));
@@ -1796,28 +2519,29 @@ describe('parallel use() — adjacent async component trees', () => {
 				</>
 			}
 		`;
-		const client = loadCompiledFixtureSource(source, {
-			id: 'mutable-component-warming.tsrx',
-			mode: 'client',
-			compileOptions: { hmr: false, dev: false },
-		});
-		const resources = resourceFetcher();
-		const root = mount(client.App, { load: resources.load, version: 0 });
-		const expected = ['mutable-reassigned:0', 'mutable-sibling:0'];
+			const client = loadCompiledFixtureSource(source, {
+				id: 'mutable-component-warming.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			});
+			const resources = resourceFetcher();
+			const root = mount(client.App, { load: resources.load, version: 0 });
+			const expected = ['mutable-reassigned:0', 'mutable-sibling:0'];
 
-		expect([...resources.calls].sort()).toEqual(expected);
-		expect(root.find('.mutable-warm-pending').textContent).toBe('loading');
+			expect([...resources.calls].sort()).toEqual(expected);
+			expect(root.find('.mutable-warm-pending').textContent).toBe('loading');
 
-		await act(() => {
-			resources.settle('mutable-reassigned', 0);
-			resources.settle('mutable-sibling', 0);
-		});
+			await act(() => {
+				resources.settle('mutable-reassigned', 0);
+				resources.settle('mutable-sibling', 0);
+			});
 
-		expect(root.find('.mutable-warm-reassigned').textContent).toBe('mutable-reassigned-v0');
-		expect(root.find('.mutable-warm-sibling').textContent).toBe('mutable-sibling-v0');
-		expect([...resources.calls].sort()).toEqual(expected);
-		root.unmount();
-	});
+			expect(root.find('.mutable-warm-reassigned').textContent).toBe('mutable-reassigned-v0');
+			expect(root.find('.mutable-warm-sibling').textContent).toBe('mutable-sibling-v0');
+			expect([...resources.calls].sort()).toEqual(expected);
+			root.unmount();
+		},
+	);
 
 	it('warms again when an update returns to previously consumed dependency values', async () => {
 		const resources = freshResourceFetcher();
@@ -1855,5 +2579,119 @@ describe('parallel use() — adjacent async component trees', () => {
 		await resources.settleRound(0);
 		expect(resources.calls).toHaveLength(8);
 		r.unmount();
+	});
+
+	it('starts Strong siblings whose props are inline calculations in the first attempt', async () => {
+		// Strong caches an inline prop calculation like a named const. The warm
+		// plan runs outside the parent's body, so it still has to reach the
+		// second panel through the authored prop expression.
+		const client = loadCompiledFixtureSource(
+			`
+				'use strong';
+				import { use } from 'octane';
+
+				function nextVersion(version: number): number {
+					return version + 1;
+				}
+
+				function Panel(props) @{
+					const value = use(props.load(props.name, props.version));
+					<span class="strong-calculated-panel">{value as string}</span>
+				}
+
+				function Panels(props) @{
+					<main>
+						<Panel name="first" load={props.load} version={nextVersion(props.version)} />
+						<Panel name="second" load={props.load} version={nextVersion(props.version)} />
+					</main>
+				}
+
+				export function App(props) @{
+					<>
+						@try {
+							<Panels load={props.load} version={props.version} />
+						} @pending {
+							<span class="strong-calculated-pending">loading</span>
+						}
+					</>
+				}
+			`,
+			{
+				id: 'strong-calculated-warm-panels.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const resources = resourceFetcher();
+		const root = mount(client.App, { load: resources.load, version: 0 });
+
+		expect([...resources.calls].sort()).toEqual(['first:1', 'second:1']);
+		expect(root.find('.strong-calculated-pending').textContent).toBe('loading');
+
+		await act(() => resources.settle('first', 1));
+		await act(() => resources.settle('second', 1));
+		expect(
+			root.findAll('.strong-calculated-panel').map((node: Element) => node.textContent),
+		).toEqual(['first-v1', 'second-v1']);
+		expect(resources.calls).toHaveLength(2);
+		root.unmount();
+	});
+
+	it('omits warm plans for synchronous useSignal$ chains while still warming async descendants through them', async () => {
+		const syncSource = `
+			import { useSignal$ } from 'octane/signals/client';
+			let setCounter: (() => void) | null = null;
+			function Leaf() @{ <span>leaf</span> }
+			function Counter() @{
+				const count$ = useSignal$(0);
+				setCounter = () => count$.set((v) => v + 1);
+				<div>{count$}<Leaf /></div>
+			}
+			export function App() @{ <Counter /> }
+		`;
+		const compiled = compile(syncSource, 'sync-signal-warm.tsrx', { hmr: false, dev: false }).code;
+		expect(compiled).not.toContain('registerWarmPlan');
+		expect(compiled).not.toContain('markWarm');
+
+		const asyncMod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			import { useSignal$ } from 'octane/signals/client';
+			function AsyncPanel(props) @{
+				const value = use(props.load(props.name, props.version));
+				<p class="sig-async-panel">{value as string}</p>
+			}
+			function SignalWrapper(props) @{
+				const count$ = useSignal$(0);
+				<div><span>{count$}</span><AsyncPanel name={props.name} load={props.load} version={props.version} /></div>
+			}
+			export function App(props) @{
+				@try {
+					<div>
+						<SignalWrapper name="a" load={props.load} version={props.version} />
+						<SignalWrapper name="b" load={props.load} version={props.version} />
+					</div>
+				} @pending {
+					<span class="sig-async-pending">loading</span>
+				}
+			}
+		`,
+			{
+				id: 'signal-wrapper-async-warm.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+				runtimeModules: { 'octane/signals/client': SignalsClientRuntime },
+			},
+		);
+		const resources = resourceFetcher();
+		const root = mount(asyncMod.App, { load: resources.load, version: 0 });
+		expect([...resources.calls].sort()).toEqual(['a:0', 'b:0']);
+		await act(() => resources.settle('a', 0));
+		await act(() => resources.settle('b', 0));
+		expect(root.findAll('.sig-async-panel').map((n: Element) => n.textContent)).toEqual([
+			'a-v0',
+			'b-v0',
+		]);
+		root.unmount();
 	});
 });

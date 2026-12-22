@@ -358,7 +358,8 @@ metadata was checked on 2026-09-14:
 | `@lynx-js/types` | `4.1.0` | `4.1.0` |
 | `@lynx-js/web-core` | `0.26.0` | `0.26.0` |
 | TypeScript | `5.9.3` | `5.9.3` |
-| Webpack (tooling peer only) | `5.108.4` | `5.108.4` |
+| `@tsrx/oxc` (Octane compiler parser peer) | `0.24.0` | `0.24.0` |
+| Webpack (tooling peer only) | `5.112.0` | `5.112.0` |
 
 Rspeedy `0.17.1` requires Rsbuild `2.2.3` and its framework-neutral
 `@lynx-js/rsbuild-plugin@0.1.1` exactly. Rsbuild accepts Rspack `~2.2.2`, so the

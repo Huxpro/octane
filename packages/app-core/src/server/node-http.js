@@ -128,14 +128,53 @@ function shouldGzip(request, status, headers, hasBody) {
 	return encodingQuality(getRequestHeader(request, 'accept-encoding'), 'gzip') > 0;
 }
 
+// A host name, IPv4, or bracketed IPv6 authority with an optional port. No URL
+// delimiter can pass, so a forwarded host never reaches the path or userinfo.
+const FORWARDED_HOST = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+
 /**
- * Convert a Node.js IncomingMessage to a Web Request.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} name
+ */
+function firstForwardedValue(request, name) {
+	const value = getRequestHeader(request, name);
+	if (value === null) return '';
+	const comma = value.indexOf(',');
+	return (comma === -1 ? value : value.slice(0, comma)).trim();
+}
+
+/**
+ * The scheme and authority a request target resolves against. Forwarded
+ * headers are client-controlled unless a trusted proxy overwrites them, so they
+ * apply only on opt-in, and a malformed one keeps the direct connection's value.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {boolean} trustProxy
+ */
+function requestBase(request, trustProxy) {
+	const host = request.headers.host || 'localhost';
+	if (!trustProxy) return `http://${host}`;
+	const proto = firstForwardedValue(request, 'x-forwarded-proto').toLowerCase();
+	const scheme = proto === 'https' || proto === 'http' ? proto : 'http';
+	const forwardedHost = firstForwardedValue(request, 'x-forwarded-host');
+	const forwardedBase = `${scheme}://${forwardedHost}`;
+	return FORWARDED_HOST.test(forwardedHost) && URL.canParse(forwardedBase)
+		? forwardedBase
+		: `${scheme}://${host}`;
+}
+
+/**
+ * Convert a Node.js IncomingMessage to a Web Request. Passing its response
+ * keeps request.signal active through streaming and cancels it on disconnect.
+ * Without a response, cancellation only covers interrupted request uploads.
+ * With `trustProxy`, the URL's scheme and host come from the first
+ * `X-Forwarded-Proto` and `X-Forwarded-Host` entries when they are valid.
  * @param {import('node:http').IncomingMessage} nodeRequest
+ * @param {import('node:http').ServerResponse} [nodeResponse]
+ * @param {{ trustProxy?: boolean }} [options]
  * @returns {Request}
  */
-export function nodeRequestToWebRequest(nodeRequest) {
-	const host = nodeRequest.headers.host || 'localhost';
-	const url = new URL(nodeRequest.url || '/', `http://${host}`);
+export function nodeRequestToWebRequest(nodeRequest, nodeResponse, options) {
+	const url = nodeRequestUrl(nodeRequest, options);
 
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(nodeRequest.headers)) {
@@ -151,34 +190,98 @@ export function nodeRequestToWebRequest(nodeRequest) {
 	/** @type {RequestInit & { duplex?: 'half' }} */
 	const init = { method, headers };
 	const abortController = new AbortController();
-	const abortRequest = () => {
-		if (!abortController.signal.aborted) {
-			abortController.abort(new Error('The client disconnected before the request completed.'));
-		}
-	};
-	if (nodeRequest.aborted || (nodeRequest.destroyed && !nodeRequest.complete)) {
-		abortRequest();
-	} else {
-		nodeRequest.once('aborted', abortRequest);
-		nodeRequest.once('close', () => {
-			if (!nodeRequest.complete) abortRequest();
-		});
+	const disconnected =
+		nodeRequest.aborted ||
+		(nodeRequest.destroyed && !nodeRequest.complete) ||
+		(nodeResponse?.destroyed && !nodeResponse.writableFinished);
+	if (disconnected) {
+		abortController.abort(new Error('The client disconnected before the request completed.'));
 	}
 	init.signal = abortController.signal;
 	if (method !== 'GET' && method !== 'HEAD') {
-		// node:stream/web's ReadableStream and the DOM lib's are structurally the
-		// same at runtime; the lib types disagree on BYOB details.
-		init.body = /** @type {ReadableStream} */ (
-			/** @type {unknown} */ (Readable.toWeb(nodeRequest))
-		);
+		// A destroyed upload is already disturbed and cannot become a Request body.
+		// Keep its read failure observable when dev middleware converts it late.
+		if (disconnected) {
+			init.body = new ReadableStream({
+				start(controller) {
+					controller.error(abortController.signal.reason);
+				},
+			});
+		} else {
+			// node:stream/web's ReadableStream and the DOM lib's are structurally the
+			// same at runtime; the lib types disagree on BYOB details.
+			init.body = /** @type {ReadableStream} */ (
+				/** @type {unknown} */ (Readable.toWeb(nodeRequest))
+			);
+		}
 		init.duplex = 'half';
 	}
-	return new Request(url, init);
+	const request = new Request(url, init);
+	const cleanup = () => {
+		nodeRequest.off('aborted', abortRequest);
+		nodeRequest.off('close', onRequestClose);
+		nodeResponse?.off('close', onResponseClose);
+		nodeResponse?.off('finish', cleanup);
+	};
+	const abortRequest = () => {
+		cleanup();
+		abortController.abort(new Error('The client disconnected before the request completed.'));
+	};
+	const onRequestClose = () => {
+		if (!nodeRequest.complete) abortRequest();
+		else if (nodeResponse === undefined) cleanup();
+	};
+	const onResponseClose = () => {
+		if (nodeResponse?.writableFinished) cleanup();
+		else abortRequest();
+	};
+	// IncomingMessage closes when its body is consumed. The response owns the
+	// remaining lifetime, including async handler work and streaming output.
+	if (!disconnected && !nodeResponse?.writableFinished) {
+		nodeRequest.once('aborted', abortRequest);
+		nodeRequest.once('close', onRequestClose);
+		nodeResponse?.once('close', onResponseClose);
+		nodeResponse?.once('finish', cleanup);
+	}
+	return request;
+}
+
+/**
+ * The URL a Node request targets, as `nodeRequestToWebRequest` builds it: the
+ * request target on the origin from `requestBase`.
+ * @param {import('node:http').IncomingMessage} nodeRequest
+ * @param {{ trustProxy?: boolean }} [options]
+ * @returns {URL}
+ */
+export function nodeRequestUrl(nodeRequest, options) {
+	const { origin } = new URL(requestBase(nodeRequest, options?.trustProxy === true));
+	return resolveRequestTarget(nodeRequest.url || '/', origin);
+}
+
+const ABSOLUTE_FORM_TARGET = /^https?:\/\//i;
+
+/**
+ * Origin-form targets are joined to the origin, never resolved against it:
+ * URL resolution reads a leading `//` or `/\` as another host. An http(s)
+ * absolute-form target keeps its own origin (RFC 9112 section 3.2.2). Any
+ * other target, such as `*` or another scheme, becomes a path under the root.
+ * @param {string} target
+ * @param {string} origin
+ */
+function resolveRequestTarget(target, origin) {
+	if (ABSOLUTE_FORM_TARGET.test(target)) return new URL(target);
+	return new URL(target.startsWith('/') ? origin + target : `${origin}/${target}`);
 }
 
 /**
  * Pipe a Web Response to a Node.js ServerResponse. Streams chunk-by-chunk so a
- * streaming SSR body flushes as it renders (no buffering).
+ * streaming SSR body flushes as it renders (no buffering). A HEAD response ends
+ * with its headers and cancels the body.
+ *
+ * If the body fails, the returned promise rejects. Once headers were sent, the
+ * response has already been destroyed so the client observes an interrupted
+ * transfer; the caller must only report the error. Before that, the response's
+ * headers have been removed and the caller may send its own error response.
  *
  * @param {import('node:http').ServerResponse} nodeResponse
  * @param {Response} webResponse
@@ -203,6 +306,9 @@ async function sendWebResponseForRequest(nodeResponse, webResponse, nodeRequest)
 	if (nodeRequest && body && shouldGzip(nodeRequest, webResponse.status, headers, true)) {
 		headers.set('Content-Encoding', 'gzip');
 		headers.delete('Content-Length');
+		const etag = headers.get('ETag');
+		// A strong validator for the identity bytes cannot identify their gzip form.
+		if (etag !== null && !etag.startsWith('W/')) headers.delete('ETag');
 		// Sync-flush each input chunk so an SSR shell stays progressively
 		// observable instead of waiting for the final segment to close gzip.
 		const gzip = Duplex.toWeb(createGzip({ flush: zlibConstants.Z_SYNC_FLUSH }));
@@ -213,10 +319,24 @@ async function sendWebResponseForRequest(nodeResponse, webResponse, nodeRequest)
 
 	nodeResponse.statusCode = webResponse.status;
 	if (webResponse.statusText) nodeResponse.statusMessage = webResponse.statusText;
+	// `Headers` yields each Set-Cookie as its own entry, and `setHeader`
+	// replaces rather than appends, so cookies go over as one array: Node writes
+	// one header line per element. Commas cannot join them because `Expires`
+	// contains one.
 	headers.forEach((value, key) => {
-		nodeResponse.setHeader(key, value);
+		if (key !== 'set-cookie') nodeResponse.setHeader(key, value);
 	});
+	const cookies = headers.getSetCookie();
+	if (cookies.length) nodeResponse.setHeader('set-cookie', cookies);
 	if (body) {
+		// HEAD transfers metadata without content, and Node discards body writes.
+		// End now and release the producer instead of draining a body that may
+		// stay open indefinitely.
+		if (nodeResponse.req?.method === 'HEAD') {
+			if (!nodeResponse.destroyed) nodeResponse.end();
+			await body.cancel().catch(() => {});
+			return;
+		}
 		const reader = body.getReader();
 		let disconnected = nodeResponse.destroyed;
 		let disconnectReason = new Error('The client disconnected while streaming the response.');
@@ -246,7 +366,21 @@ async function sendWebResponseForRequest(nodeResponse, webResponse, nodeRequest)
 				if (!accepted && !disconnected) await waitForDrain(nodeResponse);
 			}
 		} catch (error) {
-			if (!disconnected) throw error;
+			if (!disconnected) {
+				if (nodeResponse.headersSent) {
+					// The status is committed, so an interrupted transfer is the only
+					// failure signal left; completing it would pass the partial body off
+					// as whole. Destroy without the error, which Node would otherwise
+					// report as a clientError: the caller reports it.
+					nodeResponse.destroy();
+				} else {
+					// Nothing is on the wire yet. Drop this representation's metadata so
+					// the caller's error response does not inherit its framing or encoding.
+					for (const name of headers.keys()) nodeResponse.removeHeader(name);
+				}
+				void cancelReader(error);
+				throw error;
+			}
 		} finally {
 			nodeResponse.off('close', onClose);
 			nodeResponse.off('error', onError);
@@ -319,10 +453,38 @@ const MIME_TYPES = {
 	'.map': 'application/json',
 };
 
+const BYTE_RANGE = /^bytes=(\d*)-(\d*)$/i;
+
+/**
+ * The one `bytes=` range of a non-empty file a request selects (RFC 9110
+ * section 14.1.2). `null` means the header is ignored and the whole file is
+ * served: several ranges, another unit, or a malformed or invalid range.
+ * `false` means the range is unsatisfiable.
+ *
+ * @param {string | undefined} header
+ * @param {number} size
+ * @returns {{ start: number, end: number } | false | null}
+ */
+function byteRange(header, size) {
+	const match = BYTE_RANGE.exec(header?.trim() ?? '');
+	if (!match) return null;
+	const [, first, last] = match;
+	if (first === '') {
+		if (last === '') return null;
+		const suffix = Number(last);
+		return suffix === 0 ? false : { start: Math.max(0, size - suffix), end: size - 1 };
+	}
+	const start = Number(first);
+	if (last !== '' && Number(last) < start) return null;
+	if (start >= size) return false;
+	return { start, end: last === '' ? size - 1 : Math.min(Number(last), size - 1) };
+}
+
 /**
  * Serve a static file from `staticDir` if the request path maps to one.
  * Hash-named build assets (Vite's /assets/ and Rsbuild's /static/) get
  * immutable caching; other files (favicon, robots.txt, …) revalidate.
+ * A GET for one byte range gets 206, or 416 past the end of the file.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
@@ -330,57 +492,128 @@ const MIME_TYPES = {
  * @returns {boolean} true when the request was handled as a static file
  */
 export function serveStaticFile(req, res, staticDir) {
+	return serveStaticFileFromRoot(req, res, staticDir);
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {string} staticDir
+ * @param {string} [configuredRoot] Canonical root pinned by createNodeServer
+ */
+function serveStaticFileFromRoot(req, res, staticDir, configuredRoot) {
 	const method = (req.method || 'GET').toUpperCase();
 	if (method !== 'GET' && method !== 'HEAD') return false;
 
-	const pathname = decodeURIComponent(new URL(req.url || '/', 'http://localhost').pathname);
+	let pathname;
+	try {
+		pathname = decodeURIComponent(
+			resolveRequestTarget(req.url || '/', 'http://localhost').pathname,
+		);
+	} catch {
+		// No file has a name with a malformed escape: the handler answers it.
+		return false;
+	}
 	// Resolve inside staticDir only — a `..` escape must not leave the client dir.
 	const filePath = path.normalize(path.join(staticDir, pathname));
 	if (!filePath.startsWith(path.normalize(staticDir + path.sep))) return false;
 
+	/** @type {string} */
+	let resolvedFile;
 	/** @type {fs.Stats} */
 	let stat;
+	let fd = -1;
 	try {
-		stat = fs.statSync(filePath);
+		const realRoot = configuredRoot ?? fs.realpathSync.native(staticDir);
+		resolvedFile = fs.realpathSync.native(filePath);
+		const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+		if (!resolvedFile.startsWith(rootPrefix)) return false;
+
+		// Open the verified target before responding. Passing this descriptor to
+		// the stream prevents a later path swap from changing what is served.
+		// The built static tree must not be writable by an untrusted actor during
+		// serving: Node has no portable directory-relative open for ancestor swaps.
+		fd = fs.openSync(
+			resolvedFile,
+			fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
+		);
+		stat = fs.fstatSync(fd);
+		if (!stat.isFile()) {
+			fs.closeSync(fd);
+			return false;
+		}
 	} catch {
+		if (fd !== -1) fs.closeSync(fd);
 		return false;
 	}
-	if (!stat.isFile()) return false;
 
-	const ext = path.extname(filePath).toLowerCase();
-	const headers = new Headers({
-		'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-		'Content-Length': String(stat.size),
-		'Cache-Control':
-			pathname.startsWith('/assets/') || pathname.startsWith('/static/')
-				? 'public, max-age=31536000, immutable'
-				: 'public, max-age=0, must-revalidate',
-	});
-	const gzip = shouldGzip(req, 200, headers, method !== 'HEAD');
-	if (gzip) {
-		headers.set('Content-Encoding', 'gzip');
-		headers.delete('Content-Length');
-	}
-
-	res.statusCode = 200;
-	res.setHeader('Content-Type', /** @type {string} */ (headers.get('Content-Type')));
-	const contentLength = headers.get('Content-Length');
-	if (contentLength !== null) res.setHeader('Content-Length', contentLength);
-	res.setHeader('Cache-Control', /** @type {string} */ (headers.get('Cache-Control')));
-	const contentEncoding = headers.get('Content-Encoding');
-	if (contentEncoding !== null) res.setHeader('Content-Encoding', contentEncoding);
-	const vary = headers.get('Vary');
-	if (vary !== null) res.setHeader('Vary', vary);
-	if (method === 'HEAD') {
-		res.end();
-	} else if (gzip) {
-		pipeline(fs.createReadStream(filePath), createGzip(), res, (error) => {
-			if (error && !res.destroyed) res.destroy(error);
+	try {
+		const ext = path.extname(filePath).toLowerCase();
+		// Range applies to GET only (RFC 9110 section 14.2). Static files send no
+		// validator, so no If-Range can match and that request gets the whole file.
+		// An empty file has no byte a 206 could carry.
+		const range =
+			method === 'GET' && stat.size > 0 && req.headers['if-range'] === undefined
+				? byteRange(req.headers.range, stat.size)
+				: null;
+		if (range === false) {
+			res.statusCode = 416;
+			res.setHeader('Content-Range', `bytes */${stat.size}`);
+			res.end();
+			return true;
+		}
+		const headers = new Headers({
+			'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+			'Content-Length': String(range ? range.end - range.start + 1 : stat.size),
+			'Cache-Control':
+				pathname.startsWith('/assets/') || pathname.startsWith('/static/')
+					? 'public, max-age=31536000, immutable'
+					: 'public, max-age=0, must-revalidate',
 		});
-	} else {
-		fs.createReadStream(filePath).pipe(res);
+		const status = range ? 206 : 200;
+		// Ranges address the identity bytes: shouldGzip declines any request with a
+		// Range header, and a gzip body does not advertise ranges.
+		const gzip = shouldGzip(req, status, headers, method !== 'HEAD');
+		if (gzip) {
+			headers.set('Content-Encoding', 'gzip');
+			headers.delete('Content-Length');
+		}
+
+		res.statusCode = status;
+		if (range) res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${stat.size}`);
+		if (!gzip) res.setHeader('Accept-Ranges', 'bytes');
+		res.setHeader('Content-Type', /** @type {string} */ (headers.get('Content-Type')));
+		const contentLength = headers.get('Content-Length');
+		if (contentLength !== null) res.setHeader('Content-Length', contentLength);
+		res.setHeader('Cache-Control', /** @type {string} */ (headers.get('Cache-Control')));
+		const contentEncoding = headers.get('Content-Encoding');
+		if (contentEncoding !== null) res.setHeader('Content-Encoding', contentEncoding);
+		const vary = headers.get('Vary');
+		if (vary !== null) res.setHeader('Vary', vary);
+		if (method === 'HEAD') {
+			res.end();
+		} else {
+			const source = fs.createReadStream(resolvedFile, {
+				fd,
+				autoClose: true,
+				start: range?.start,
+				end: range?.end,
+			});
+			fd = -1; // The stream now owns and closes the descriptor.
+			if (gzip) {
+				pipeline(source, createGzip(), res, (error) => {
+					if (error && !res.destroyed) res.destroy(error);
+				});
+			} else {
+				pipeline(source, res, (error) => {
+					if (error && !res.destroyed) res.destroy(error);
+				});
+			}
+		}
+		return true;
+	} finally {
+		if (fd !== -1) fs.closeSync(fd);
 	}
-	return true;
 }
 
 /**
@@ -389,23 +622,39 @@ export function serveStaticFile(req, res, staticDir) {
  * when octane.config.ts has no adapter — an adapter's `serve()` replaces it.
  *
  * @param {(request: Request) => Response | Promise<Response>} handler
- * @param {{ staticDir?: string }} [options]
+ * @param {{ staticDir?: string, trustProxy?: boolean }} [options]
  * @returns {{ listen: (port?: number) => import('node:http').Server, close: () => void }}
  */
 export function createNodeServer(handler, options = {}) {
 	const staticDir = options.staticDir;
+	const requestOptions = { trustProxy: options.trustProxy === true };
+	/** @type {string | null} */
+	let configuredRoot = null;
+	try {
+		if (staticDir) configuredRoot = fs.realpathSync.native(staticDir);
+	} catch {
+		// A missing root must remain unavailable for this server's lifetime.
+		// Otherwise it could appear later as a symlink to a private directory.
+	}
 
 	const server = http.createServer((req, res) => {
 		(async () => {
-			if (staticDir && serveStaticFile(req, res, staticDir)) return;
-			const response = await handler(nodeRequestToWebRequest(req));
+			if (
+				staticDir &&
+				configuredRoot &&
+				serveStaticFileFromRoot(req, res, staticDir, configuredRoot)
+			) {
+				return;
+			}
+			const response = await handler(nodeRequestToWebRequest(req, res, requestOptions));
 			await sendWebResponseForRequest(res, response, req);
 		})().catch((error) => {
 			console.error('[octane] Request error:', error);
-			if (!res.headersSent) {
-				res.statusCode = 500;
-				res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-			}
+			// Once headers are sent the sender has aborted the transfer. Appending
+			// here would complete it with bytes the application never produced.
+			if (res.headersSent) return;
+			res.statusCode = 500;
+			res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 			res.end('Internal Server Error');
 		});
 	});

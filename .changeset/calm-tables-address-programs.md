@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Let compiler-proved scalar text rows use resident Lynx program runs after a

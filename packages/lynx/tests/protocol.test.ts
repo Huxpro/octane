@@ -2593,6 +2593,73 @@ describe('@octanejs/lynx transported protocol', () => {
 		).toContainEqual([LYNX_BACKGROUND_TO_MAIN_EVENT, 'terminal-dispose']);
 	});
 
+	it('repeats one correlated readiness request until a late main listener answers', async () => {
+		vi.useFakeTimers();
+		try {
+			const context = new FakeContextProxy();
+			const transport = createLynxBackgroundTransport(context, createLynxClientContainer());
+			const requests = () =>
+				context.events
+					.filter((event) => event.type === LYNX_BACKGROUND_TO_MAIN_EVENT)
+					.map((event) => unwire(event.data))
+					.filter(
+						(message): message is LynxMainReadyRequest =>
+							message !== null &&
+							typeof message === 'object' &&
+							(message as { readonly type?: unknown }).type === 'main-ready-request',
+					);
+			const initial = requests();
+			expect(initial).toHaveLength(1);
+
+			let ready = false;
+			void transport.ready.then(() => {
+				ready = true;
+			});
+			await flushMicrotasks();
+			expect(ready).toBe(false);
+
+			installMainHarness(context);
+			await vi.advanceTimersToNextTimerAsync();
+			expect(ready).toBe(true);
+			const recovered = requests();
+			expect(recovered).toHaveLength(2);
+			expect(recovered.map(({ request }) => request)).toEqual([
+				initial[0]!.request,
+				initial[0]!.request,
+			]);
+
+			await vi.advanceTimersByTimeAsync(160);
+			expect(requests()).toHaveLength(recovered.length);
+			transport.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('stops readiness requests when a waiting transport closes', async () => {
+		vi.useFakeTimers();
+		try {
+			const context = new FakeContextProxy();
+			const transport = createLynxBackgroundTransport(context, createLynxClientContainer());
+			const requestCount = () =>
+				context.events.filter(
+					(event) =>
+						event.type === LYNX_BACKGROUND_TO_MAIN_EVENT &&
+						(unwire(event.data) as { readonly type?: unknown }).type === 'main-ready-request',
+				).length;
+			const beforeClose = requestCount();
+			const reason = new Error('closed before main listener installation');
+			const ready = transport.ready.catch((error: unknown) => error);
+
+			transport.close(reason);
+			expect(await ready).toBe(reason);
+			await vi.advanceTimersByTimeAsync(160);
+			expect(requestCount()).toBe(beforeClose);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('waits for named-event readiness, publishes handles at ACK, and preserves update identity', async () => {
 		const context = new FakeContextProxy();
 		const main = installMainHarness(context);
@@ -3386,6 +3453,48 @@ describe('@octanejs/lynx transported protocol', () => {
 		prepareLynxCompactHandleDeltas(container, templateBatch(count), count, identity(97, 1)).apply();
 		const observed = container.getPublicHandle(2)!;
 		expect(observed.active).toBe(true);
+		const rightSurvivor = container.getPublicHandle(8)!;
+		const firstRemoved = container.getPublicHandle(4)!;
+		const lastRemoved = container.getPublicHandle(6)!;
+		const firstRemovedSnapshot = firstRemoved.snapshot;
+		const lastRemovedSnapshot = lastRemoved.snapshot;
+		const rightSurvivorSnapshot = rightSurvivor.snapshot;
+
+		const partialBatch: UniversalHostBatch = {
+			renderer: LYNX_TRANSPORT_RENDERER,
+			version: 2,
+			commands: [{ op: 'destroy-run', parent: null, firstId: 4, count: 3, width: 1 }],
+		};
+		const partialRemoval = prepareLynxHandleDeltas(
+			container,
+			partialBatch,
+			[{ op: 'remove-run', firstId: 4, hostCount: 3, generation: 1 }],
+			identity(97, 2),
+		);
+		partialRemoval.apply();
+		expect(firstRemoved.active).toBe(false);
+		expect(lastRemoved.active).toBe(false);
+		expect(container.getPublicHandle(4)).toBeNull();
+		expect(container.getPublicHandle(5)).toBeNull();
+		expect(container.getPublicHandle(6)).toBeNull();
+		expect(container.getPublicHandle(2)).toBe(observed);
+		expect(observed.active).toBe(true);
+		expect(container.getPublicHandle(8)).toBe(rightSurvivor);
+		expect(rightSurvivor.active).toBe(true);
+		expect(rightSurvivor.snapshot).toBe(rightSurvivorSnapshot);
+
+		partialRemoval.rollback();
+		expect(container.getPublicHandle(2)).toBe(observed);
+		expect(container.getPublicHandle(4)).toBe(firstRemoved);
+		expect(container.getPublicHandle(6)).toBe(lastRemoved);
+		expect(container.getPublicHandle(8)).toBe(rightSurvivor);
+		expect(firstRemoved.active).toBe(true);
+		expect(firstRemoved.attached).toBe(true);
+		expect(firstRemoved.snapshot).toBe(firstRemovedSnapshot);
+		expect(lastRemoved.active).toBe(true);
+		expect(lastRemoved.attached).toBe(true);
+		expect(lastRemoved.snapshot).toBe(lastRemovedSnapshot);
+		expect(container.getPublicHandle(5)?.active).toBe(true);
 
 		const runBatch: UniversalHostBatch = {
 			renderer: LYNX_TRANSPORT_RENDERER,
@@ -4738,6 +4847,9 @@ describe('@octanejs/lynx transported protocol', () => {
 					undefined,
 					undefined,
 					true,
+					undefined,
+					undefined,
+					false,
 					undefined,
 					[],
 				),

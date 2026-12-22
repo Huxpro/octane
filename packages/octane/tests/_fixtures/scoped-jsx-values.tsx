@@ -83,13 +83,33 @@ function InspectContextAttribute(props: { child: OctaneNode }) {
 	);
 }
 
+function InspectDeferredChild(props: { child: OctaneNode; name: string }) {
+	const child = Children.only(props.child) as ElementDescriptor;
+	return (
+		<section
+			data-inspected-child={props.name}
+			data-prop-keys={Object.keys(child.props).join(',')}
+			data-observed-child={String(child.props.children)}
+		>
+			{child}
+		</section>
+	);
+}
+
+function DefaultChildren(props: { children?: OctaneNode; sequence?: string }) {
+	return (
+		<strong data-default-child="yes" data-seq={props.sequence}>
+			{props.children}
+		</strong>
+	);
+}
+(DefaultChildren as any).defaultProps = { children: 'default' };
+
 function InspectChildrenThenProvide(props: { child: OctaneNode }) {
 	const child = Children.only(props.child) as ElementDescriptor;
 	const inspected = String(child.props.children);
 	return (
-		<ValueContext.Provider value={inspected === 'outer' ? 'inner' : 'unexpected'}>
-			{child}
-		</ValueContext.Provider>
+		<ValueContext value={inspected === 'outer' ? 'inner' : 'unexpected'}>{child}</ValueContext>
 	);
 }
 
@@ -97,9 +117,7 @@ function InspectRecordThenProvide(props: { child: OctaneNode }) {
 	const child = Children.only(props.child) as ElementDescriptor;
 	const inspected = String(child.props['data-value']);
 	return (
-		<ValueContext.Provider value={inspected === 'outer' ? 'inner' : 'unexpected'}>
-			{child}
-		</ValueContext.Provider>
+		<ValueContext value={inspected === 'outer' ? 'inner' : 'unexpected'}>{child}</ValueContext>
 	);
 }
 
@@ -141,37 +159,37 @@ const throwingGetter = {
 
 export function DirectContext() {
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="direct">{use(ValueContext)}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function DirectGetterAttributeContext() {
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="direct-attribute" data-value={getterValue.current}>
 				attribute
 			</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function DirectSpreadAttributeContext() {
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="direct-spread-attribute" {...contextualAttributes}>
 				attribute
 			</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function DirectDynamicComponentContext() {
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<contextualFragmentComponent.current />
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
@@ -181,7 +199,7 @@ export function RootHostAttributeContext() {
 			attribute
 		</span>
 	);
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function RootSpreadAttributeContext() {
@@ -190,17 +208,17 @@ export function RootSpreadAttributeContext() {
 			attribute
 		</span>
 	);
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function RootComponentAttributeContext() {
 	const content = <ContextAttributeComponent value={getterValue.current} />;
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function RootDynamicComponentContext() {
 	const content = <contextualFragmentComponent.current />;
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function RootInspectedAttributeContext() {
@@ -210,9 +228,59 @@ export function RootInspectedAttributeContext() {
 		</span>
 	);
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<InspectContextAttribute child={content} />
-		</ValueContext.Provider>
+		</ValueContext>
+	);
+}
+
+export function IndependentDeferredChildren(props: {
+	first: string;
+	second: string;
+	value: string;
+}) {
+	const first = (
+		<span data-sibling="first" data-order="one">
+			{props.first + ':' + getterValue.current}
+		</span>
+	);
+	const second = (
+		<span data-sibling="second" data-order="two">
+			{props.second + ':' + getterValue.current}
+		</span>
+	);
+	const flattened = Children.toArray(first)[0];
+	const mapped = Children.map(second, (child) =>
+		cloneElement(child as ElementDescriptor, { key: 'replacement', 'data-copy': 'yes' }),
+	)![0];
+	return (
+		<ValueContext value={props.value}>
+			<div data-outlet="independent-children">
+				<InspectDeferredChild child={flattened} name="first" />
+				<InspectDeferredChild child={mapped} name="second" />
+			</div>
+		</ValueContext>
+	);
+}
+
+export function DeferredChildrenSources(props: { value: string }) {
+	const spread = {
+		get children() {
+			return 'spread';
+		},
+		'data-seq': 'spread',
+	};
+	const fromSpread = <span {...spread}>{getterValue.current}</span>;
+	const fromDefaults = <DefaultChildren>{getterValue.current}</DefaultChildren>;
+	const defaultOnly = <DefaultChildren sequence={getterValue.current} />;
+	return (
+		<ValueContext value={props.value}>
+			<div data-outlet="children-sources">
+				<InspectDeferredChild child={fromSpread} name="spread" />
+				<InspectDeferredChild child={fromDefaults} name="defaults" />
+				<InspectDeferredChild child={defaultOnly} name="default-only" />
+			</div>
+		</ValueContext>
 	);
 }
 
@@ -232,9 +300,9 @@ export function InspectedRecordProviderContext() {
 
 export function VariableContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="variable">{use(ValueContext)}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section data-outlet="variable">{content}</section>;
 }
@@ -243,9 +311,9 @@ export function PropContext() {
 	return (
 		<Slot
 			content={
-				<ValueContext.Provider value="inner">
+				<ValueContext value="inner">
 					<span data-context="prop">{use(ValueContext)}</span>
-				</ValueContext.Provider>
+				</ValueContext>
 			}
 		/>
 	);
@@ -254,9 +322,9 @@ export function PropContext() {
 export function NestedContext() {
 	const nested = {
 		items: [
-			<ValueContext.Provider value="inner">
+			<ValueContext value="inner">
 				<span data-context="nested">{use(ValueContext)}</span>
-			</ValueContext.Provider>,
+			</ValueContext>,
 		],
 	};
 	return <section data-outlet="nested">{nested.items[0]}</section>;
@@ -264,9 +332,9 @@ export function NestedContext() {
 
 export function GetterContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="getter">{getterValue.current}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
@@ -274,18 +342,18 @@ export function GetterContext() {
 export function FragmentContext() {
 	const content = <>{use(ValueContext)}</>;
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="fragment">{content}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function FragmentGetterContext() {
 	const content = <>{getterValue.current}</>;
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="fragment-getter">{content}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
@@ -296,27 +364,27 @@ export function NestedFragmentContext() {
 		</>
 	);
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="fragment-nested">{content}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function FragmentPropContext() {
 	const content = <Slot content={<>{getterValue.current}</>} />;
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<section data-context="fragment-prop">{content}</section>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
 export function FragmentArrayContext() {
 	const content = [<>{getterValue.current}</>];
 	return (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="fragment-array">{content[0]}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 }
 
@@ -326,7 +394,7 @@ export function FragmentNestedExpressionContext() {
 			<strong data-context="fragment-nested-expression">{getterValue.current}</strong>
 		</>
 	);
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function FragmentNestedAttributeContext() {
@@ -337,7 +405,7 @@ export function FragmentNestedAttributeContext() {
 			</strong>
 		</>
 	);
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function FragmentDynamicComponentContext() {
@@ -346,52 +414,52 @@ export function FragmentDynamicComponentContext() {
 			<contextualFragmentComponent.current />
 		</>
 	);
-	return <ValueContext.Provider value="inner">{content}</ValueContext.Provider>;
+	return <ValueContext value="inner">{content}</ValueContext>;
 }
 
 export function ProxyContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="proxy">{proxyValue.current}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
 
 export function CoercionContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="coercion">{'' + coercibleValue}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
 
 export function IterableContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="iterable">{[...iterableValue]}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
 
 export function OptionalComputedKeyContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="optional-key">{valuesByContext?.[computedKey as unknown as string]}</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
 
 export function GetterAttributeContext() {
 	const content = (
-		<ValueContext.Provider value="inner">
+		<ValueContext value="inner">
 			<span data-context="attribute" data-value={getterValue.current}>
 				attribute
 			</span>
-		</ValueContext.Provider>
+		</ValueContext>
 	);
 	return <section>{content}</section>;
 }
@@ -399,19 +467,19 @@ export function GetterAttributeContext() {
 export function MappedContext() {
 	const content = <span data-context="mapped">{getterValue.current}</span>;
 	const mapped = Children.map(content, (child) => child);
-	return <ValueContext.Provider value="inner">{mapped}</ValueContext.Provider>;
+	return <ValueContext value="inner">{mapped}</ValueContext>;
 }
 
 export function FlattenedContext() {
 	const content = <span data-context="flattened">{getterValue.current}</span>;
 	const flattened = Children.toArray(content);
-	return <ValueContext.Provider value="inner">{flattened}</ValueContext.Provider>;
+	return <ValueContext value="inner">{flattened}</ValueContext>;
 }
 
 export function ClonedContext() {
 	const content = <span data-context="cloned">{getterValue.current}</span>;
 	const cloned = cloneElement(content as ElementDescriptor, { 'data-cloned': 'yes' });
-	return <ValueContext.Provider value="inner">{cloned}</ValueContext.Provider>;
+	return <ValueContext value="inner">{cloned}</ValueContext>;
 }
 
 export function MappedClonedContext() {
@@ -419,7 +487,7 @@ export function MappedClonedContext() {
 	const mapped = Children.map(content, (child) =>
 		cloneElement(child as ElementDescriptor, { 'data-cloned': 'yes' }),
 	);
-	return <ValueContext.Provider value="inner">{mapped}</ValueContext.Provider>;
+	return <ValueContext value="inner">{mapped}</ValueContext>;
 }
 
 export function ConfigReplacedScopedChild() {
@@ -449,8 +517,8 @@ export function UndefinedReplacedScopedChild() {
 export function SharedDescriptorProviders(props: { first: string; second: string }) {
 	return (
 		<section data-outlet="shared">
-			<ValueContext.Provider value={props.first}>{sharedContextChild}</ValueContext.Provider>
-			<ValueContext.Provider value={props.second}>{sharedContextChild}</ValueContext.Provider>
+			<ValueContext value={props.first}>{sharedContextChild}</ValueContext>
+			<ValueContext value={props.second}>{sharedContextChild}</ValueContext>
 		</section>
 	);
 }
@@ -463,8 +531,8 @@ export function SharedRootAttributeProviders(props: { first: string; second: str
 	);
 	return (
 		<section data-outlet="shared-root">
-			<ValueContext.Provider value={props.first}>{content}</ValueContext.Provider>
-			<ValueContext.Provider value={props.second}>{content}</ValueContext.Provider>
+			<ValueContext value={props.first}>{content}</ValueContext>
+			<ValueContext value={props.second}>{content}</ValueContext>
 		</section>
 	);
 }
@@ -679,4 +747,133 @@ export function InspectableExpressionValue() {
 export function DirectCreateElementValue() {
 	const content = createElement('span', { 'data-ordinary': 'create-element' }, 'direct');
 	return <InspectChild child={content} />;
+}
+
+// A value that is valid only while a synchronous call runs, like the editor
+// state a library makes active around a callback that builds JSX.
+let activeScope: string | null = null;
+
+function readActiveScope(): string {
+	if (activeScope === null) throw new Error('No active scope');
+	return activeScope;
+}
+
+export function runInScope<T>(scope: string, run: () => T): T {
+	const previous = activeScope;
+	activeScope = scope;
+	try {
+		return run();
+	} finally {
+		activeScope = previous;
+	}
+}
+
+class ScopedDecorator {
+	getLabel(): string {
+		return readActiveScope();
+	}
+
+	decorateInline() {
+		return <span data-scope="inline">{this.getLabel()}</span>;
+	}
+
+	decorateLocal() {
+		const label = this.getLabel();
+		return <span data-scope="local">{label}</span>;
+	}
+
+	decorateCreateElement() {
+		return createElement('span', { 'data-scope': 'create-element' }, this.getLabel());
+	}
+}
+
+export const scopedDecorator = new ScopedDecorator();
+
+export function ScopeOutlet(props: { content: OctaneNode }) {
+	return <section data-outlet="scope">{props.content}</section>;
+}
+
+function CounterChild({ i }: { i: number }) {
+	return <b>{String(i)}</b>;
+}
+
+// Bindings reassigned after a JSX value evaluated. React reads each one when the
+// expression runs, so every row keeps the value current at its creation.
+export function MappedCounterValues() {
+	let n = -1;
+	return (
+		<ul>
+			{['a', 'b', 'c'].map((x) => {
+				n++;
+				return (
+					<li key={x} data-snapshot="mapped">
+						<CounterChild i={n} />
+						<em data-value={String(n)}>{String(n)}</em>
+					</li>
+				);
+			})}
+		</ul>
+	);
+}
+
+export function LoopPushedValues({ count }: { count: number }) {
+	const rows = [];
+	let label = '';
+	for (let i = 0; i < 3; i++) {
+		label = 'row ' + i;
+		rows.push(
+			<li key={i} data-snapshot="loop" data-value={label}>
+				<CounterChild i={count} />
+				{label}
+			</li>,
+		);
+		count--;
+	}
+	return <ol>{rows}</ol>;
+}
+
+export function SnapshotWithinProvider() {
+	let label = 'created';
+	const content = (
+		<ValueContext value="inner">
+			<span data-snapshot="provider" data-value={label}>
+				{getterValue.current}
+			</span>
+		</ValueContext>
+	);
+	label = 'reassigned';
+	return <section>{content}</section>;
+}
+
+// Wrapping an element in a new one assigned to the same variable must nest the
+// previous element, not the wrapper itself.
+export function WrappedReassignment() {
+	let content = (
+		<b data-snapshot="wrapped" data-value="inner">
+			inner
+		</b>
+	);
+	content = <i data-wrapper="">{content}</i>;
+	return <section>{content}</section>;
+}
+
+function Labeled(props: { label: string }) {
+	return (
+		<i data-snapshot="direct" data-value={props.label}>
+			{props.label}
+		</i>
+	);
+}
+
+let directLabel = '';
+
+function DirectLabel() {
+	return <Labeled label={directLabel} />;
+}
+
+export function DirectCallRecord() {
+	directLabel = 'called';
+	const content = DirectLabel();
+	directLabel = 'rendered';
+	return <section>{content}</section>;
 }

@@ -204,7 +204,7 @@ function refuseBuildTimeDriverMember(): never {
 export const BUILD_TIME_LOWERING_DRIVER: UniversalHostDriver<never, never> = Object.freeze({
 	id: LYNX_TRANSPORT_RENDERER,
 	capabilities: BUILD_TIME_CAPABILITIES,
-	templates: COMPILED_TEMPLATE_HOSTS,
+	templateHosts: COMPILED_TEMPLATE_HOSTS,
 	props: Object.freeze({
 		encode(context: UniversalHostPropCodecContext<never>) {
 			const { name, value } = context;

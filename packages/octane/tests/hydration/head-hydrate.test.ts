@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { compile } from 'octane/compiler';
-import { hydrateRoot, flushSync, delegateEvents } from '../../src/index.js';
+import { hydrateRoot, flushSync } from '../../src/index.js';
+import { delegateEvents } from '../../src/internal/client.js';
 import * as ServerRT from 'octane/server';
 import {
 	loadCompiledFixtureSource,
@@ -110,7 +111,7 @@ function appendRenderedRoot(html: string): {
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	extraContainers.push(target);
-	const bodyStart = html.indexOf('<main');
+	const bodyStart = html.indexOf('<!--3-->');
 	if (bodyStart === -1) throw new Error('Expected ownership fixture body markup');
 	document.head.insertAdjacentHTML('beforeend', html.slice(0, bodyStart));
 	target.innerHTML = html.slice(bodyStart);
@@ -238,7 +239,7 @@ describe('hoisted document metadata — SSR', () => {
 		const htmlPromise = new Response(stream).text();
 		value.resolve('ready');
 		const html = await htmlPromise;
-		const bodyStart = html.indexOf('<section id="streamed-boundary-head"');
+		const bodyStart = html.indexOf('<!--3-->');
 		if (bodyStart === -1) throw new Error('Expected authored streamed-boundary root');
 		document.head.innerHTML = html.slice(0, bodyStart);
 		container.innerHTML = html.slice(bodyStart);
@@ -264,11 +265,43 @@ describe('hoisted document metadata — SSR', () => {
 });
 
 describe('hoisted document metadata — hydration', () => {
+	it('adopts separate metadata in a host-owned document with a body app root', () => {
+		const id = '/src/hosted-head.tsrx';
+		const serverPage = ownershipModule(id, 'server');
+		const clientPage = ownershipModule(id, 'client');
+		const { html, head } = ServerRT.renderToString(
+			serverPage.Page,
+			{ label: 'server' },
+			{ headChannel: 'separate' },
+		);
+		const parsed = new DOMParser().parseFromString(
+			`<!doctype html><html><head>${head}</head><body><div id="app">${html}</div></body></html>`,
+			'text/html',
+		);
+		const title = parsed.head.querySelector('title');
+		const main = parsed.querySelector('main');
+		const app = parsed.getElementById('app')!;
+		expect(title?.textContent).toBe('server');
+		expect(main?.textContent).toBe('server');
+		const onRecoverableError = vi.fn();
+		const root = hydrateRoot(app, clientPage.Page, { label: 'server' }, { onRecoverableError });
+		expect(parsed.head.querySelector('title')).toBe(title);
+		expect(app.querySelector('main')).toBe(main);
+		flushSync(() => root.render(clientPage.Page, { label: 'client' }));
+		expect(parsed.head.querySelector('title')).toBe(title);
+		expect(title?.textContent).toBe('client');
+		expect(app.querySelector('main')).toBe(main);
+		expect(main?.textContent).toBe('client');
+		expect(onRecoverableError).not.toHaveBeenCalled();
+		root.unmount();
+		expect(title?.isConnected).toBe(false);
+	});
+
 	it('adopts the server head and single-root body, then removes owned nodes on unmount', () => {
 		const { html } = ServerRT.renderToString(server.Page, { params: {} });
 		// html folds head metadata to the front + body after. A document places the
 		// head part in <head> and the body part in the app container — split there.
-		const bodyStart = html.indexOf('<section');
+		const bodyStart = html.indexOf('<!--3-->');
 		const head = html.slice(0, bodyStart);
 		const body = html.slice(bodyStart);
 		document.head.innerHTML = head;
@@ -366,7 +399,7 @@ describe('hoisted document metadata — hydration', () => {
 		},
 	);
 
-	it('adopts a server-rendered resource and keeps load/error handlers current through unmount', () => {
+	it('adopts an inline stylesheet and keeps load/error handlers current through unmount', () => {
 		interface ResourceModule extends CompiledFixtureModule {
 			Page: (props: { handlers: Record<string, () => void> }) => unknown;
 		}
@@ -397,11 +430,8 @@ export function Page(props: { handlers: Record<string, () => void> }) @{
 		];
 		const initial = handlers('initial');
 		const { html } = ServerRT.renderToString(serverModule.Page, { handlers: initial });
-		const bodyStart = html.indexOf('<main');
-		if (bodyStart === -1) throw new Error('Expected hydrated resource body markup');
-		document.head.innerHTML = html.slice(0, bodyStart);
-		container.innerHTML = html.slice(bodyStart);
-		const link = document.head.querySelector('link[href="/hydrated-resource.css"]')!;
+		container.innerHTML = html;
+		const link = container.querySelector('link[href="/hydrated-resource.css"]')!;
 		const body = container.querySelector('main')!;
 		const dispatch = () => {
 			link.dispatchEvent(new Event('load'));
@@ -410,7 +440,7 @@ export function Page(props: { handlers: Record<string, () => void> }) @{
 		const root = hydrateRoot(container, client.Page, { handlers: initial });
 		flushSync(() => {});
 
-		expect(document.head.querySelector('link[href="/hydrated-resource.css"]')).toBe(link);
+		expect(container.querySelector('link[href="/hydrated-resource.css"]')).toBe(link);
 		expect(container.querySelector('main')).toBe(body);
 		dispatch();
 		expect(calls).toEqual(expected('initial'));
@@ -436,7 +466,7 @@ export function Page(props: { handlers: Record<string, () => void> }) @{
 
 	it('skips an interposed foreign element and adopts the intended head element', () => {
 		const { html } = ServerRT.renderToString(server.Page, { params: {} });
-		const bodyStart = html.indexOf('<section');
+		const bodyStart = html.indexOf('<!--3-->');
 		document.head.innerHTML = html.slice(0, bodyStart);
 		container.innerHTML = html.slice(bodyStart);
 
@@ -467,7 +497,7 @@ export function Page(props: { handlers: Record<string, () => void> }) @{
 
 	it('creates a missing expected head element without claiming a wrong-tag neighbor', () => {
 		const { html } = ServerRT.renderToString(server.Page, { params: {} });
-		const bodyStart = html.indexOf('<section');
+		const bodyStart = html.indexOf('<!--3-->');
 		document.head.innerHTML = html.slice(0, bodyStart);
 		container.innerHTML = html.slice(bodyStart);
 

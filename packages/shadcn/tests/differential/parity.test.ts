@@ -25,7 +25,7 @@
 import { describe, it, beforeAll, afterAll } from 'vitest';
 import { resolve } from 'node:path';
 import { act as reactAct } from 'react';
-import { drainPassiveEffects as octaneDrainEffects } from 'octane';
+import { drainPassiveEffects as octaneDrainEffects } from 'octane/internal/client';
 import {
 	mountDifferential,
 	preloadDifferentialFixture,
@@ -36,7 +36,7 @@ const fixture = (name: string): string =>
 	resolve(__dirname, `../_fixtures/shadcn-diff/${name}.tsrx`);
 // React fixtures are precompiled into THIS package's cache (see differential
 // _setup.ts) so the React side resolves react/radix-ui/lucide-react from here.
-const CACHE = resolve(__dirname, '.react-cache');
+const CACHE = resolve(__dirname, '.react-cache/radix');
 
 async function waitForBoth(
 	octane: DiffMount,

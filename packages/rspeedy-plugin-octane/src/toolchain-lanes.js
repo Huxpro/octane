@@ -22,8 +22,11 @@ const SHARED_PACKAGES = Object.freeze({
 	'@rsbuild/core': '2.2.3',
 	'@rsbuild/plugin-css-minimizer': '2.0.1',
 	'@rsdoctor/rspack-plugin': '1.6.4',
+	// Octane's optional compiler parser peer: the plugin compiles components in
+	// Node, so every lane installs it at the version octane declares.
+	'@tsrx/oxc': '0.24.0',
 	typescript: '5.9.3',
-	webpack: '5.108.4',
+	webpack: '5.112.0',
 });
 
 function lane(description, rspack) {

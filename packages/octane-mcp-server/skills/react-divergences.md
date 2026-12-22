@@ -32,6 +32,77 @@ recompute after every render.
 (`[state, update, getState]`) that reads the latest scheduled hook-cell value.
 Ordinary two-item destructures keep the allocation-free React shape.
 
+## Strong mode reads render snapshots
+
+Strong modules use inferred dependencies and automatic memoization: omit effect
+dependency arguments. For effects, equivalent explicit arrays are hints;
+conflicting arrays and `null` are errors. `useMemo` and `useCallback` allow
+explicit dependency control; omitted dependencies are inferred and `null` runs
+every render. Avoid chains of effects linked by
+state. An effect may not update state synchronously, including through
+`startTransition`, `queueMicrotask`, a settled promise, a zero-delay timer, or
+an await of a non-promise (`OCTANE_STRONG_EFFECT_STATE_UPDATE`); an effect that
+copies a DOM measurement into state becomes
+`useLayoutSnapshot(() => measure(), { initial })`. A state update after an
+`await` or promise callback needs cleanup that aborts the request's
+`AbortController` or sets a flag the update checks
+(`OCTANE_STRONG_EFFECT_DATA_FETCH`). Effect setup may not read a reassigned
+module variable (`OCTANE_STRONG_EFFECT_HIDDEN_DEPENDENCY`); use state or
+`useEffectEvent`. It may read and write a ref's `current` and call a state
+getter; neither is a dependency.
+Platform listeners, intervals, observers, connections, and geolocation watches
+acquired in setup must be released by the cleanup
+(`OCTANE_STRONG_EFFECT_RESOURCE_LEAK`). Use `useLinkedState` for prop-driven state;
+use a lazy `useState` initializer or an explicit third `useReducer` initializer
+for deliberate initial capture. Strong compiles `.tsrx`, `.ts`, and `.js` only
+(a `.tsx` or `.jsx` module reports `OCTANE_STRONG_TSX_MODULE`); render lists
+with keyed `@for` and stable item IDs, never position keys. DOM suppression props
+and Octane compatibility imports (`unstable_batchedUpdates`, `StrictMode`) are
+errors. `flushSync` is an error during render, in effect setup or cleanup, and in
+callback refs (`OCTANE_STRONG_FLUSH_SYNC`); call it from an event handler. Native text `onChange` warnings become errors.
+Strong DOM JSX requires `dangerouslySetInnerHTML={trustHTML(trustedString)}`;
+`trustHTML` marks trust and does not sanitize. Strong `.tsrx` selects branded JSX
+types automatically.
+
+In a module with `"use strong"` or application-wide Strong enabled, reading a
+`useRef` object's `current` while rendering is a compiler error
+(`OCTANE_STRONG_RENDER_REF_READ`). Calling a known third-tuple state getter
+while rendering is also an error (`OCTANE_STRONG_RENDER_STATE_GETTER_CALL`): it
+can read scheduled state that differs from the render snapshot. Reading a
+reassigned module-scope `let` or `var` during render is an error too
+(`OCTANE_STRONG_RENDER_MODULE_STATE_READ`), since the variable can change
+without a witnessed render input. Pass the ref directly to a `ref` prop and
+render from the state tuple's first member. Create a value once with
+`useLazyRef(() => create())` instead of React's `if (ref.current === null)`
+initialization, and render from a DOM measurement with `useLayoutSnapshot`.
+Move changing module values into state or context, or pass an immutable
+snapshot as a prop. Read the ref or call
+the getter in an event, effect cleanup, Effect Event, or deferred callback;
+effect setup may read refs attached to elements.
+Compatibility modules keep their existing behavior.
+
+Reading unshadowed `window`, `document`, `localStorage`, `sessionStorage`,
+`navigator`, `location`, or `matchMedia` while rendering reports
+`OCTANE_STRONG_RENDER_AMBIENT_READ`. This includes `typeof` guards, constant
+browser handle aliases, and `globalThis` property reads except known standard
+language builtins. Computed `globalThis` properties whose names are unknown also
+report the error. Local shadowing, scalar module snapshots, the `globalThis`
+object itself, and standard language builtins such as `globalThis.JSON` remain valid.
+The analysis does not generally prove aliases obtained through defaults,
+returned values, containers, arbitrary deeper properties, or imports. Those
+values still have to satisfy the render-snapshot contract.
+
+Use `useSyncExternalStore` with a server snapshot for changing browser state;
+browser reads inside its snapshot callbacks remain legal. Events, effects,
+deferred callbacks, lazy `useState` or `useReducer` initializers, and
+`useLazyRef` factories may also read browser state. Lazy initialization still
+runs during server rendering: guard unavailable browser APIs there and ensure
+server and client initial output agrees. A guard in an ordinary render
+calculation still reads ambient state and is rejected.
+
+Look up any `OCTANE_STRONG_*` code with the `octane_strong_explain` tool, and
+follow the `migrate-to-strong` skill to move a module or app to Strong mode.
+
 ## Controlled inputs match React — on native events
 
 Controlled `value`/`checked` follow React's semantics exactly: the prop drives
@@ -84,6 +155,28 @@ the browser's incidental `NotFoundError`.
 React's `{ default }` module shape works, and Octane additionally accepts a
 component directly from the loader. Suspense and ViewTransition are ordinary
 components, so wrapping them in `lazy()` is valid; nested lazy wrappers are not.
+
+## Scoped styles are sibling-scoped
+
+A `<style>` block with raw CSS is TSRX template syntax, not a global stylesheet
+as in React. It is a child of an element or a fragment and is scoped to its
+siblings, not to the `@{ … }` body around it: it styles the items beside it and
+everything below them — never the element that contains it —
+selectors are rewritten with the hash of that children list and the hash is
+stamped on those siblings and their descendants. To style an element, make the
+block and the element fragment siblings (`<><style>…</style><div>…</div></>`);
+a `@{ … }` or directive body holds one output node, so wrap the block and the
+output in a fragment there too. Nested scopes stack their hashes outer to
+inner; several blocks among the same children share one hash; `:global(…)` opts
+out. `const theme = <style>…</style>` yields a class map (`$class` plus one key
+per class) and `<style apply={theme} />` applies it to the items beside it,
+with `apply={[a, b]}` composing. A theme must be declared before its applier.
+The CSS of a control-flow branch is always emitted; only the stamping follows
+the branch. A raw-CSS block is allowed only inside a `@{ … }` or
+`@if`/`@for`/`@switch`/`@try` body; plain TSX keeps React's rule, where
+`<style>{css}</style>` is an ordinary element passed through untouched. Only
+`<style href precedence>` keeps React's Float semantics. Do not port this to
+CSS Modules or a CSS-in-JS runtime.
 
 ## class / className composes clsx-style
 

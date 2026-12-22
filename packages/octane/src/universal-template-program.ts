@@ -11,7 +11,7 @@
  * bundle. A block bundle that imported the lowering through the root would
  * drag the interpreter back in and cancel the flag.
  *
- * So this is the second extraction slice after `universal-kernel.ts`, and it
+ * So this is an extraction slice out of `universal-core.ts`, and it
  * follows the same rule: no owner, root, record, command, or scheduler
  * dependency. What it does carry is the host encoder, because the lowering is
  * *defined* in terms of it — "which prop is an event", "what does this
@@ -250,6 +250,18 @@ export function createUniversalHostEncoder<Container>(
 	let hostPlacements: Map<string, UniversalTemplateHostPlacement> | null = null;
 	let deferredPrograms: WeakMap<UniversalHostTemplateProgram, Map<string, boolean>> | null = null;
 	let staticHostProps: WeakMap<UniversalHostPlan, Record<string, unknown> | null> | null = null;
+	let codecResourceHandle: ((id: string | number) => UniversalResourceHandle) | null = null;
+	const createCodecResourceHandle = (id: string | number): UniversalResourceHandle => {
+		if ((typeof id !== 'string' && typeof id !== 'number') || String(id).length === 0) {
+			throw new TypeError('A universal resource handle ID must be a non-empty string or number.');
+		}
+		return Object.freeze({
+			$$kind: 'octane.universal.resource' as const,
+			renderer,
+			root: resourceRoot,
+			id,
+		});
+	};
 
 	const encoder: UniversalHostEncoder = {
 		templatePrograms: new WeakMap(),
@@ -283,7 +295,7 @@ export function createUniversalHostEncoder<Container>(
 		},
 
 		templateHostPlacement(type) {
-			const capability = driver.templates;
+			const capability = driver.templateHosts;
 			if (capability === undefined) return 'any';
 			const placements = (hostPlacements ??= new Map());
 			const cached = placements.get(type);
@@ -296,7 +308,7 @@ export function createUniversalHostEncoder<Container>(
 		},
 
 		deferTemplateProgram(parentType, program) {
-			const capability = driver.templates;
+			const capability = driver.templateHosts;
 			if (capability === undefined) return false;
 			const programs = (deferredPrograms ??= new WeakMap());
 			let parents = programs.get(program);
@@ -316,6 +328,7 @@ export function createUniversalHostEncoder<Container>(
 
 		encodeHostProp(hostType, name, value) {
 			const codec = driver.props;
+			// One factory per encoder, so a codec can recognize it across calls.
 			if (codec === undefined) return transported ? cloneSerializableValue(value) : value;
 			const result = codec.encode({
 				container,
@@ -323,19 +336,7 @@ export function createUniversalHostEncoder<Container>(
 				hostType,
 				name,
 				value,
-				createResourceHandle: (id) => {
-					if ((typeof id !== 'string' && typeof id !== 'number') || String(id).length === 0) {
-						throw new TypeError(
-							'A universal resource handle ID must be a non-empty string or number.',
-						);
-					}
-					return Object.freeze({
-						$$kind: 'octane.universal.resource' as const,
-						renderer,
-						root: resourceRoot,
-						id,
-					});
-				},
+				createResourceHandle: (codecResourceHandle ??= createCodecResourceHandle),
 			});
 			if (result === null || typeof result !== 'object') {
 				throw new TypeError(

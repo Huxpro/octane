@@ -11,10 +11,7 @@
     "integrity": "sha256:8cd62ba6cf128a4c7f13c304625ee8a3cadd9383f8e0c97e081dfa0d72718d68",
     "verification": "recorded-unverified"
   },
-  "upstreamSuites": {
-    "runtime": "present",
-    "types": "present"
-  },
+  "upstreamSuites": { "runtime": "present", "types": "present" },
   "adaptedRoots": {
     "source": {
       "roots": ["packages/redux-toolkit/src"],
@@ -38,9 +35,9 @@
       "node": ">=22",
       "platform": "any",
       "arch": "any",
-      "packageManager": "pnpm@11.15.1",
+      "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "b79d2f9cde9da04d3942202686d138b792caa563b475d77c9a629f4954706218"
+      "lockfileSha256": "ae178e69b750a42fd18fb58bcb900322f973b89c2ce2951ada97397d2cea1fe6"
     }
   },
   "lanes": [
@@ -56,7 +53,7 @@
         {
           "path": "packages/redux-toolkit/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "513300427acae5fb4fd35f32ee1e13e5c06b24c8ae644d09a112e0b683efe9fe",
+          "sha256": "cc8da822d37e59528a2237e73e5013bed581e38aed1a8c2a91cb4e1a305a9d28",
           "cases": [
             {
               "id": "differential:redux-toolkit-query",
@@ -78,7 +75,12 @@
         {
           "path": "packages/redux-toolkit/tests/_fixtures/rtk-query.tsrx",
           "role": "support",
-          "sha256": "d2cadcd184f9d6021001b0d910c93cf2ddc8bac95323fd8587ba17859a470bfe"
+          "sha256": "d3e992f2cf827720ae9b67d7f57906215f3a2f7b3cc4dd002aeff6374fc2dbc6"
+        },
+        {
+          "path": "packages/redux-toolkit/tests/_helpers.ts",
+          "role": "support",
+          "sha256": "ef7880879b919f241a6c6ddc4fc9239630d69ddf9edd75ad30b1a5c55d03b0f7"
         },
         {
           "path": "packages/redux-toolkit/tests/differential/_setup.ts",
@@ -93,7 +95,7 @@
         {
           "path": "packages/octane/tests/differential/_rig.ts",
           "role": "support",
-          "sha256": "364c0595b08b26343fa3cd9ff7ddbdaa5fd227cfcd390437aa67ae9a173ebe1b"
+          "sha256": "98e3409edbbd90c64d22684a283e2848c494f323dc3d288b7bbd995bb8394f81"
         }
       ]
     }

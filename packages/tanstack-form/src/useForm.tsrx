@@ -1,5 +1,5 @@
 import { FormApi, functionalUpdate, mergeAndUpdate } from '@tanstack/form-core';
-import { useSelector } from '@octanejs/tanstack-store';
+import { useSelector } from '@tanstack/octane-store';
 import { useMemo, useRef, useState } from 'octane';
 import { Field } from './useField.tsrx';
 import { useIsomorphicLayoutEffect } from './useIsomorphicLayoutEffect';
@@ -105,7 +105,8 @@ export interface OctaneFormApi<
 				>
 			>,
 		) => TSelected;
-		children: ((state: NoInfer<TSelected>) => FormRenderable) | FormRenderable;
+		// Spell out the static values so unknown cannot absorb the callback signature.
+		children: ((state: NoInfer<TSelected>) => FormRenderable) | {} | null | undefined;
 	}) => ReturnType<FormFunctionComponent>;
 }
 

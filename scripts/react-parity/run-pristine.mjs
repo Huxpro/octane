@@ -5,18 +5,32 @@
 // This replaces the per-package scripts/run-pristine-upstream.mjs wrappers,
 // which were byte-identical apart from these two strings.
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 export const runners = new Map([
+	['base-ui', { module: './base-ui-pristine-runtime.mjs', label: '@base-ui/react' }],
+	['base-ui-utils', { module: './base-ui-utils-pristine-runtime.mjs', label: '@base-ui/utils' }],
+	['octane-is', { module: './octane-is-pristine-runtime.mjs', label: 'react-is' }],
 	['alien-signals', { module: './alien-signals-pristine-runtime.mjs', label: 'Alien Signals' }],
 	['draggable', { module: './react-draggable-pristine-runtime.mjs', label: 'react-draggable' }],
+	['floating-ui', { module: './floating-ui-pristine-runtime.mjs', label: '@floating-ui/react' }],
 	['livestore', { module: './livestore-pristine-runtime.mjs', label: 'LiveStore' }],
+	['jotai', { module: './jotai-pristine-runtime.mjs', label: 'Jotai' }],
+	['lottie-react', { module: './lottie-react-pristine-runtime.mjs', label: 'lottie-react' }],
+	['next-themes', { module: './next-themes-pristine-runtime.mjs', label: 'next-themes' }],
+	['effect-atom', { module: './effect-atom-pristine-runtime.mjs', label: '@effect/atom-react' }],
+	['pierre-trees', { module: './pierre-trees-pristine-runtime.mjs', label: '@pierre/trees/react' }],
+	['pierre-diffs', { module: './pierre-diffs-pristine-runtime.mjs', label: '@pierre/diffs/react' }],
 	[
 		'monaco-editor',
 		{ module: './monaco-editor-pristine-runtime.mjs', label: '@monaco-editor/react' },
 	],
 	['solana-kit', { module: './solana-kit-pristine-runtime.mjs', label: '@solana/react' }],
-	['tanstack-store', { module: './tanstack-store-pristine-runtime.mjs', label: 'TanStack Store' }],
+	[
+		'tanstack-virtual',
+		{ module: './tanstack-virtual-pristine-runtime.mjs', label: 'TanStack Virtual' },
+	],
+	['tanstack-query', { module: './tanstack-query-pristine-runtime.mjs', label: 'TanStack Query' }],
 	['zag', { module: './zag-pristine-runtime.mjs', label: 'Zag' }],
 ]);
 

@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 The compiler accepts `target: 'lynx'` (renderer config v5): the universal

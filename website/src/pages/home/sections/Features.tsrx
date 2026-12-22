@@ -16,7 +16,8 @@ const FEATURES = [
 	},
 	{
 		title: 'Still feels familiar',
-		body: 'You still get hooks, memo, context, portals, transitions, actions, controlled forms and ' +
+		body:
+			'You still get hooks, memo, context, portals, transitions, actions, controlled forms and ' +
 			'Suspense. Events use the DOM, refs are regular props, and ' +
 			BINDING_COUNT +
 			' first-party bindings cover familiar libraries.',
@@ -24,18 +25,7 @@ const FEATURES = [
 ];
 
 export function Features() @{
-	<section class="features">
-		@for (const feature of FEATURES; key feature.title) {
-			<article class="card">
-				<header class="card-head">
-					<h2 class="card-title">{feature.title as string}</h2>
-				</header>
-				<div class="card-content">
-					<p class="card-body">{feature.body as string}</p>
-				</div>
-			</article>
-		}
-
+	<>
 		<style>
 			.features {
 				display: grid;
@@ -78,5 +68,17 @@ export function Features() @{
 				font-size: 0.925rem;
 			}
 		</style>
-	</section>
+		<section class="features">
+			@for (const feature of FEATURES; key feature.title) {
+				<article class="card">
+					<header class="card-head">
+						<h2 class="card-title">{feature.title as string}</h2>
+					</header>
+					<div class="card-content">
+						<p class="card-body">{feature.body as string}</p>
+					</div>
+				</article>
+			}
+		</section>
+	</>
 }

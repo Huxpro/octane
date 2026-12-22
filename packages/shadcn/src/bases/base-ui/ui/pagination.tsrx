@@ -21,7 +21,8 @@
 import { createElement, type OctaneNode } from 'octane';
 import { ChevronLeftIcon, ChevronRightIcon, MoreHorizontalIcon } from '@octanejs/lucide';
 
-import { cn } from '../../../lib/utils';
+import { mergeProps } from '@octanejs/base-ui/merge-props';
+import { cn } from 'cn';
 import { Button, type ButtonProps } from './button.tsrx';
 
 type Props = { className?: string } & Record<string, unknown>;
@@ -67,13 +68,17 @@ export function PaginationLink({
 		size,
 		className: cn(className),
 		nativeButton: false,
-		render: createElement('a', {
-			'aria-current': isActive ? 'page' : undefined,
-			'data-slot': 'pagination-link',
-			'data-active': isActive,
-			...props,
-			children,
-		}),
+		render: (linkProps: Record<string, any>) =>
+			createElement(
+				'a',
+				mergeProps(linkProps, {
+					'aria-current': isActive ? 'page' : undefined,
+					'data-slot': 'pagination-link',
+					'data-active': isActive,
+					...props,
+					children,
+				}),
+			),
 	});
 }
 
@@ -95,7 +100,11 @@ export function PaginationPrevious({
 	</PaginationLink>
 }
 
-export function PaginationNext({ className, text = 'Next', ...props }: PaginationLinkProps & {
+export function PaginationNext({
+	className,
+	text = 'Next',
+	...props
+}: PaginationLinkProps & {
 	text?: string;
 }) @{
 	<PaginationLink
@@ -114,7 +123,7 @@ export function PaginationEllipsis({ className, ...props }: Props) @{
 		aria-hidden="true"
 		data-slot="pagination-ellipsis"
 		className={cn(
-			'flex size-8 items-center justify-center [&_svg:not([class*=\'size-\'])]:size-4',
+			"flex size-8 items-center justify-center [&_svg:not([class*='size-'])]:size-4",
 			className,
 		)}
 		{...props}

@@ -11,14 +11,17 @@ of bridging by hand:
 | --- | --- |
 | `zustand` | `@octanejs/zustand` |
 | `jotai` | `@octanejs/jotai` |
+| `@effect/atom-react` | `@octanejs/effect-atom` |
+| `@pierre/trees/react` | `@octanejs/pierre-trees` |
 | `@apollo/client` | `@octanejs/apollo-client` |
-| `@tanstack/ai-react` | `@octanejs/tanstack-ai` |
+| `@tanstack/ai-react` | `@tanstack/ai-octane` |
 | `@tanstack/react-form` | `@octanejs/tanstack-form` |
 | `@tanstack/react-query` | `@octanejs/tanstack-query` |
 | `@tanstack/react-router` | `@octanejs/tanstack-router` |
-| `@tanstack/react-store` | `@octanejs/tanstack-store` |
-| `@tanstack/react-table` | `@octanejs/tanstack-table` |
+| `@tanstack/react-store` | `@tanstack/octane-store` |
+| `@tanstack/react-table` | `@tanstack/octane-table` |
 | `@tanstack/react-virtual` | `@octanejs/tanstack-virtual` |
+| `@legendapp/list/react` | `@octanejs/legendapp-list` |
 | `framer-motion` / `motion` | `@octanejs/motion` |
 | `@stylexjs/stylex` | `@octanejs/stylex` |
 | `styled-components` | `@octanejs/styled-components` |
@@ -32,7 +35,14 @@ of bridging by hand:
 | `react-hook-form` | `@octanejs/hook-form` |
 | `@base-ui-components/react` | `@octanejs/base-ui` |
 | `@dnd-kit/react` | `@octanejs/dnd-kit` |
+| `@dnd-kit/core` | `@octanejs/dnd-kit-core` |
+| `@dnd-kit/sortable` | `@octanejs/dnd-kit-sortable` |
+| `@dnd-kit/modifiers` | `@octanejs/dnd-kit-modifiers` |
+| `@dnd-kit/utilities` | `@octanejs/dnd-kit-utilities` |
+| `@dnd-kit/accessibility` | `@octanejs/dnd-kit-accessibility` |
 | `sonner` | `@octanejs/sonner` |
+| `react-hot-toast` | `@octanejs/hot-toast` |
+| `next-themes` | `@octanejs/next-themes` |
 | `streamdown` | `@octanejs/streamdown` |
 | `@streamdown/code` | `@octanejs/streamdown/code` |
 | `@streamdown/math` | `@octanejs/streamdown/math` |

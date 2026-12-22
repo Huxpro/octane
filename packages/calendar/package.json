@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/calendar",
-  "version": "0.0.3",
+  "version": "0.0.50",
   "description": "react-calendar for Octane.",
   "license": "MIT",
   "type": "module",
@@ -40,7 +40,7 @@
   },
   "scripts": {
     "test": "vitest run --root ../.. --config vitest.config.js --project calendar",
-    "typecheck": "tsrx-tsc --noEmit"
+    "typecheck": "octane-tsc -p tsconfig.json"
   },
   "dependencies": {
     "@wojtekmaj/date-utils": "^2.0.2",
@@ -49,7 +49,7 @@
     "warning": "^4.0.0"
   },
   "peerDependencies": {
-    "octane": "workspace:*"
+    "octane": "workspace:^0.42.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

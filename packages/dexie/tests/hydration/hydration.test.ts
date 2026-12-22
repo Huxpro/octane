@@ -1,6 +1,7 @@
 import Dexie from 'dexie';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { drainPassiveEffects, flushSync, hydrateRoot } from 'octane';
+import { flushSync, hydrateRoot } from 'octane';
+import { drainPassiveEffects } from 'octane/internal/client';
 import { HydrationLiveQuery } from '../_fixtures/hydration.tsrx';
 
 const databases: Dexie[] = [];
@@ -25,7 +26,7 @@ describe('@octanejs/dexie — hydration', () => {
 		await db.table('items').add({ id: 1, name: 'client' });
 
 		const container = document.createElement('div');
-		container.innerHTML = '<div id="hydration-items">server</div>';
+		container.innerHTML = '<!--3--><div id="hydration-items">server</div>';
 		document.body.appendChild(container);
 		const existingHost = container.firstElementChild;
 		const warning = vi.spyOn(console, 'error').mockImplementation(() => {});

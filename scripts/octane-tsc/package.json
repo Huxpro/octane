@@ -1,0 +1,13 @@
+{
+  "name": "@octanejs/octane-tsc",
+  "private": true,
+  "description": "Repository typecheck: TypeScript 7.1 with the .tsrx content mapper, every project in one build.",
+  "type": "module",
+  "bin": {
+    "octane-tsc": "./bin.mjs"
+  },
+  "dependencies": {
+    "octane": "workspace:*",
+    "typescript-native": "catalog:native"
+  }
+}

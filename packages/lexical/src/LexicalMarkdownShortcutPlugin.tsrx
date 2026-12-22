@@ -27,17 +27,26 @@ const HR: ElementTransformer = {
 	type: 'element',
 };
 
-export const DEFAULT_TRANSFORMERS: Transformer[] = [HR, ...TRANSFORMERS];
+/**
+ * A side-effect-free function rather than an array spread at module scope, which
+ * bundlers treat as a side effect that pins every transformer into any bundle
+ * importing this module.
+ *
+ * @__NO_SIDE_EFFECTS__
+ */
+function defaultTransformers(): Transformer[] {
+	return [HR, ...TRANSFORMERS];
+}
 
-type Props =
-	Readonly<{
-		transformers?: Transformer[];
-	}>;
+export const DEFAULT_TRANSFORMERS: Transformer[] = /* @__PURE__ */ defaultTransformers();
+
+type Props = Readonly<{
+	transformers?: Transformer[];
+}>;
 
 export function MarkdownShortcutPlugin(props: Props) {
 	const [editor] = useLexicalComposerContext();
-	const transformers =
-		props.transformers === undefined ? DEFAULT_TRANSFORMERS : props.transformers;
+	const transformers = props.transformers === undefined ? DEFAULT_TRANSFORMERS : props.transformers;
 
 	useEffect(() => registerMarkdownShortcuts(editor, transformers), [editor, transformers]);
 

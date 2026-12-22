@@ -12,13 +12,19 @@ import {
 
 export function BasicArray() {
 	return [
-		<div key="first" id="basic-first">text1</div>,
-		<span key="second" id="basic-second">text2</span>,
+		<div key="first" id="basic-first">
+			text1
+		</div>,
+		<span key="second" id="basic-second">
+			text2
+		</span>,
 	];
 }
 
 export const ArrowArrayRoot = () => [
-	<div key="arrow" id="arrow-root">arrow root</div>,
+	<div key="arrow" id="arrow-root">
+		arrow root
+	</div>,
 ];
 
 export function PrimitiveRoot(props) {
@@ -87,11 +93,13 @@ function MatrixOption(props) @{
 }
 
 export function ControlledSelectMarkup() {
-	return <select id="matrix-select" value="bar" defaultValue="baz" readOnly={true}>
-		<MatrixOption value="foo" />
-		<MatrixOption value="bar" />
-		<MatrixOption value="baz" />
-	</select>;
+	return (
+		<select id="matrix-select" value="bar" defaultValue="baz" readOnly={true}>
+			<MatrixOption value="foo" />
+			<MatrixOption value="bar" />
+			<MatrixOption value="baz" />
+		</select>
+	);
 }
 
 export function InitialState() @{
@@ -107,15 +115,17 @@ function ColourReader() @{
 }
 
 export function NestedContext() @{
-	<Colour.Provider value="purple">
-		<Colour.Provider value="red">
+	<Colour value="purple">
+		<Colour value="red">
 			<ColourReader />
-		</Colour.Provider>
-	</Colour.Provider>
+		</Colour>
+	</Colour>
 }
 
 export function HostRef(props) @{
-	<div id="matrix-ref" ref={props.refCallback}>ref target</div>
+	<div id="matrix-ref" ref={props.refCallback}>
+		ref target
+	</div>
 }
 
 function MemoBody(props) @{
@@ -125,18 +135,20 @@ function MemoBody(props) @{
 export const MemoComponent = memo(MemoBody);
 
 function MemoArrayBody() {
-	return [<div key="memo-array" id="memo-array-root">memo array root</div>];
+	return [
+		<div key="memo-array" id="memo-array-root">
+			memo array root
+		</div>,
+	];
 }
 
 export const MemoArrayRoot = memo(MemoArrayBody);
 
-export const LazyArrayRoot = lazy(
-	() => ({
-		then(resolve) {
-			resolve({ default: MemoArrayBody });
-		},
-	}),
-);
+export const LazyArrayRoot = lazy(() => ({
+	then(resolve) {
+		resolve({ default: MemoArrayBody });
+	},
+}));
 
 export function ObjectElement() @{
 	<object id="matrix-object" type="video/mp4" data="/example.webm" width={600} height={400}>
@@ -210,7 +222,9 @@ export function RenderPhaseMemoCallbackRef(props) @{
 	callbackWitness.current = { text, callback: capitalize };
 	if (count < 3) setCount(count + 1);
 	if (text === 'hello' && count === 2) setText('hello, world.');
-	<span id="render-phase-memo-callback-ref" ref={hostRef}>{capitalized + '/' + capitalize()}</span>
+	<span id="render-phase-memo-callback-ref" ref={hostRef}>
+		{capitalized + '/' + capitalize()}
+	</span>
 }
 
 // ReactDOMServerIntegrationNewContext-test.js public function-component
@@ -237,15 +251,13 @@ export function DefaultContextValue() @{
 }
 
 export function GrandchildContextValue() @{
-	<DefaultContext.Provider value="purple">
+	<DefaultContext value="purple">
 		<DefaultContextChild />
-	</DefaultContext.Provider>
+	</DefaultContext>
 }
 
 const ThemeContext = createContext('dark');
 const LanguageContext = createContext('french');
-export const contextProviderIdentity =
-	ThemeContext.Provider === ThemeContext && LanguageContext.Provider === LanguageContext;
 
 function MultipleContextReader() @{
 	const theme = useContext(ThemeContext);
@@ -257,11 +269,11 @@ function MultipleContextReader() @{
 }
 
 export function MultipleContexts() @{
-	<ThemeContext.Provider value="light">
-		<LanguageContext.Provider value="english">
+	<ThemeContext value="light">
+		<LanguageContext value="english">
 			<MultipleContextReader />
-		</LanguageContext.Provider>
-	</ThemeContext.Provider>
+		</LanguageContext>
+	</ThemeContext>
 }
 
 function ThemeValue(props) @{
@@ -276,26 +288,26 @@ function LanguageValue(props) @{
 
 export function NestedContextUnwinding() @{
 	<div id="nested-context-unwinding">
-		<ThemeContext.Provider value="light">
-			<LanguageContext.Provider value="english">
-				<ThemeContext.Provider value="dark">
+		<ThemeContext value="light">
+			<LanguageContext value="english">
+				<ThemeContext value="dark">
 					<ThemeValue id="theme1" />
-				</ThemeContext.Provider>
+				</ThemeContext>
 				<ThemeValue id="theme2" />
-				<LanguageContext.Provider value="sanskrit">
-					<ThemeContext.Provider value="blue">
-						<ThemeContext.Provider value="red">
-							<LanguageContext.Provider value="chinese">
-								<LanguageContext.Provider value="hungarian" />
+				<LanguageContext value="sanskrit">
+					<ThemeContext value="blue">
+						<ThemeContext value="red">
+							<LanguageContext value="chinese">
+								<LanguageContext value="hungarian" />
 								<LanguageValue id="language1" />
-							</LanguageContext.Provider>
-						</ThemeContext.Provider>
+							</LanguageContext>
+						</ThemeContext>
 						<ThemeValue id="theme3" />
 						<LanguageValue id="language2" />
-					</ThemeContext.Provider>
-				</LanguageContext.Provider>
-			</LanguageContext.Provider>
-		</ThemeContext.Provider>
+					</ThemeContext>
+				</LanguageContext>
+			</LanguageContext>
+		</ThemeContext>
 		<LanguageValue id="language3" />
 	</div>
 }
@@ -324,12 +336,12 @@ function CompositeBaz() @{
 }
 
 export function SameContextMultipleReads() @{
-	<CompositeContext.Provider value={{ foo: 1, bar: 3, baz: 5 }}>
+	<CompositeContext value={{ foo: 1, bar: 3, baz: 5 }}>
 		<div id="same-context-multiple-reads">
 			<CompositeFooAndBar />
 			<CompositeBaz />
 		</div>
-	</CompositeContext.Provider>
+	</CompositeContext>
 }
 
 const ErrorContext = createContext('default');
@@ -339,10 +351,10 @@ function ContextCrash() {
 }
 
 export function ContextRenderThatThrows() @{
-	<ErrorContext.Provider value="Casper">
+	<ErrorContext value="Casper">
 		<DefaultContextReader id="unused-context-before-crash" context={ErrorContext} />
 		<ContextCrash />
-	</ErrorContext.Provider>
+	</ErrorContext>
 }
 
 export function ContextAfterThrow() @{
@@ -420,9 +432,15 @@ export function ReverseControlledTextareaMarkup() @{
 
 function FormOptions() @{
 	<>
-		<option id="form-option-foo" value="foo">Foo</option>
-		<option id="form-option-bar" value="bar">Bar</option>
-		<option id="form-option-baz" value="baz">Baz</option>
+		<option id="form-option-foo" value="foo">
+			Foo
+		</option>
+		<option id="form-option-bar" value="bar">
+			Bar
+		</option>
+		<option id="form-option-baz" value="baz">
+			Baz
+		</option>
 	</>
 }
 
@@ -469,16 +487,12 @@ export function ReverseControlledSelectMarkup() @{
 
 export function SelectDangerousOptions() @{
 	<select id="matrix-select-danger" defaultValue="baz" value="bar" readOnly>
-		<option
-			id="danger-option-foo"
-			value="foo"
-			dangerouslySetInnerHTML={{ __html: 'Foo' }}
-		>{undefined}</option>
-		<option
-			id="danger-option-bar"
-			value="bar"
-			dangerouslySetInnerHTML={{ __html: 'Bar' }}
-		>{null}</option>
+		<option id="danger-option-foo" value="foo" dangerouslySetInnerHTML={{ __html: 'Foo' }}>
+			{undefined}
+		</option>
+		<option id="danger-option-bar" value="bar" dangerouslySetInnerHTML={{ __html: 'Bar' }}>
+			{null}
+		</option>
 		<option id="danger-option-baz" dangerouslySetInnerHTML={{ __html: 'Baz' }} />
 	</select>
 }
@@ -487,9 +501,7 @@ export function SelectFlattenedOption() @{
 	<select id="matrix-select-flattened" value="bar" readOnly>
 		<option value="bar">
 			{'A '}
-			{'B'}
-			{' '}
-			{BigInt(5)}
+			{'B'} {BigInt(5)}
 		</option>
 	</select>
 }
@@ -497,6 +509,22 @@ export function SelectFlattenedOption() @{
 export function SelectFlattenedOptionWithoutValue() @{
 	<select id="matrix-select-flattened-no-value" value="A B" readOnly>
 		<option>A {'B'}</option>
+	</select>
+}
+
+export function SelectDynamicOptionText(p: {
+	a: import('octane').OctaneNode;
+	b: import('octane').OctaneNode;
+	selectProps: Record<string, unknown>;
+	optionValue?: string;
+}) @{
+	<select id="matrix-select-dynamic-option" {...p.selectProps}>
+		<option value="fallback">Fallback</option>
+		<option value={p.optionValue}>
+			{p.a}
+			{p.b}
+		</option>
+		<option value="other">Other</option>
 	</select>
 }
 

@@ -11,12 +11,22 @@ import type {
 export * from '@octanejs/app-core';
 
 export interface OctanePluginOptions {
+	/** Compile through a typed intermediate; Vite emits JavaScript and composed maps. */
+	output?: OctaneVitePluginOptions['output'];
 	/** Override the client HMR default (on in serve mode, off for SSR). */
 	hmr?: boolean;
 	/** Enable component profiling in client transforms. */
 	profile?: boolean;
-	/** Enable Strong mode for app code, overriding `compiler.strong` in `octane.config.ts`. */
+	/** Assert Strong mode's pure immutable-snapshot render contract for app code. */
 	strong?: boolean;
+	/** TypeScript-backed child-text inference in one-shot production builds. */
+	textTypes?: OctaneVitePluginOptions['textTypes'];
+	/** Fixed native attribute factories and optional JSX shorthand providers. */
+	knownAttributeSpreads?: OctaneVitePluginOptions['knownAttributeSpreads'];
+	/** Opt in to fixed primitive child props by name; keep text and IDs live for sharing. */
+	domBindingFixedProps?: OctaneVitePluginOptions['domBindingFixedProps'];
+	/** Bind signal handles in opaque holes of modules that do not import `octane/signals`. */
+	opaqueSignalHandles?: OctaneVitePluginOptions['opaqueSignalHandles'];
 	/**
 	 * Path fragments the compiler's plain `.ts`/`.js` hook-slotting pass must
 	 * skip. Prefer package manifest `octane.hookSlots.manual` declarations.
@@ -45,6 +55,26 @@ export interface OctanePluginOptions {
 	renderers?: ExperimentalRendererConfigOptions;
 	/** @experimental Authenticate immutable CSS-module exports in production builds. */
 	cssModuleConstants?: OctaneVitePluginOptions['cssModuleConstants'];
+	/**
+	 * The app's data worker module, which calls `serveDataOwner` from
+	 * `octane/data`. Client builds emit it at `_octane/data-worker.js` under
+	 * `base`, and the dev server serves it there, so every deploy's tabs share
+	 * one owner through `sharedOwner`. Resolved from the Vite project root.
+	 */
+	dataWorker?: OctaneVitePluginOptions['dataWorker'];
+	/** The app's data client module; see `OctaneVitePluginOptions['dataClient']`. */
+	dataClient?: OctaneVitePluginOptions['dataClient'];
+	/** Where `module sharedWorker` blocks run; see `OctaneVitePluginOptions['sharedWorkerHost']`. */
+	sharedWorkerHost?: OctaneVitePluginOptions['sharedWorkerHost'];
+	/** The `octane/data` contract check and generated `octane/data/manifest`. */
+	data?: OctaneVitePluginOptions['data'];
+	/**
+	 * Serve the dev and preview servers' responses with the COOP and COEP headers
+	 * that make the page cross-origin isolated, so a `module worker` call's
+	 * `aborted` sees the page's abort at once. Production servers must send the
+	 * same headers, the `module worker` file's included.
+	 */
+	crossOriginIsolation?: OctaneVitePluginOptions['crossOriginIsolation'];
 }
 
 /** The Octane compiler plugin plus Vite app/metaframework integration. */

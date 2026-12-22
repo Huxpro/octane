@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/vite-plugin",
-  "version": "0.1.47",
+  "version": "0.9.4",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -43,6 +43,11 @@
       "types": "./types/node.d.ts",
       "import": "./src/server/node-http.js",
       "default": "./src/server/node-http.js"
+    },
+    "./seeds": {
+      "types": "./types/seeds.d.ts",
+      "import": "./src/seeds.js",
+      "default": "./src/seeds.js"
     }
   },
   "dependencies": {
@@ -50,14 +55,15 @@
     "@ripple-ts/adapter": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:*",
+    "octane": "workspace:^",
     "vite": "^8.0.16"
   },
   "devDependencies": {
+    "@types/jsdom": "catalog:default",
     "@types/node": "catalog:default",
     "octane": "workspace:*",
     "playwright": "catalog:default",
-    "type-fest": "catalog:default",
+    "playwright-webkit": "1.63.0",
     "vite": "catalog:default"
   }
 }

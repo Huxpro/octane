@@ -4,8 +4,8 @@
 // It knows how to, for each suite: production-build the fixture apps, start
 // their preview servers (pnpm --filter <pkg> preview), wait for their strict
 // ports, run the suite's harness with BENCH_JSON pointed at a temp file, collect
-// the machine-readable results, then kill the servers by port. Suites run
-// SEQUENTIALLY so ports and CPU never contend. The collected JSON per suite
+// the machine-readable results, then stop its preview process groups. Suites run
+// SEQUENTIALLY under a per-user lock. The collected JSON per suite
 // lands in the results dir (default benchmarks/results, gitignored) and drives
 // three checks:
 //
@@ -28,6 +28,7 @@
 //   node benchmarks/bench.mjs --compare          # regression check vs baselines
 //   node benchmarks/bench.mjs --ratios           # ratio-guard check (CI gate)
 //   node benchmarks/bench.mjs --record --ratios  # also write ratios.suggested.json
+//   --repeat=N  median of N fresh harness runs, retaining every result
 //   flags: --quick  --baseline-dir=<dir>  --results-dir=<dir>  --list
 //
 // See benchmarks/README.md for the manifest / how to add a suite.
@@ -36,6 +37,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { summarizeRuns } from './lib/repeat-results.mjs';
+import { acquireBenchmarkLock } from './lib/run-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..');
@@ -59,12 +62,7 @@ const url = (port) => `http://localhost:${port}/`;
 // waiver here. A waiver needs a reason (ideally an issue link) and an expiry
 // date — when it lapses the failure becomes fatal again and must be re-triaged,
 // so a known-bug exemption cannot quietly become permanent.
-const HARNESS_FAILURE_ALLOWLIST = {
-	'js-framework-reorder': {
-		reason: "ripple's keyed reorder drops row identity — upstream ripple bug, not octane",
-		expires: '2026-10-01',
-	},
-};
+const HARNESS_FAILURE_ALLOWLIST = {};
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 const SUITES = [
@@ -80,6 +78,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-jsbench', port: 5180 },
 			{ filter: 'preact-jsbench', port: 5260 },
 			{ filter: 'svelte-jsbench', port: 5271 },
+			{ filter: 'inferno-jsbench', port: 5320 },
 		],
 		iter: { normal: 8, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -96,6 +95,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-jsbench', port: 5180 },
 			{ filter: 'preact-jsbench', port: 5260 },
 			{ filter: 'svelte-jsbench', port: 5271 },
+			{ filter: 'inferno-jsbench', port: 5320 },
 		],
 		iter: { normal: 8, quick: 3 },
 		runs: [{ script: 'run-reorder.mjs', args: (n) => [String(n)] }],
@@ -111,6 +111,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-todomvc', port: 5244 },
 			{ filter: 'preact-todomvc', port: 5261 },
 			{ filter: 'svelte-todomvc', port: 5272 },
+			{ filter: 'inferno-todomvc', port: 5321 },
 		],
 		iter: { normal: 8, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -125,6 +126,7 @@ const SUITES = [
 			{ filter: 'solid-weather-app-bench', port: 5295 },
 			{ filter: 'svelte-weather-app-bench', port: 5296 },
 			{ filter: 'vue-weather-app-bench', port: 5297 },
+			{ filter: 'inferno-weather-app-bench', port: 5335 },
 		],
 		iter: { normal: 8, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -139,6 +141,7 @@ const SUITES = [
 			{ filter: 'solid-weather-app-bench', port: 5295 },
 			{ filter: 'svelte-weather-app-bench', port: 5296 },
 			{ filter: 'vue-weather-app-bench', port: 5297 },
+			{ filter: 'inferno-weather-app-bench', port: 5335 },
 		],
 		iter: { normal: 5, quick: 3 },
 		runs: [{ script: 'lighthouse.mjs', args: (n) => [String(n)] }],
@@ -154,8 +157,16 @@ const SUITES = [
 			{ filter: 'vue-vapor-chat-stream', port: 5254 },
 			{ filter: 'preact-chat-stream', port: 5262 },
 			{ filter: 'svelte-chat-stream', port: 5273 },
+			{ filter: 'inferno-chat-stream', port: 5323 },
 		],
 		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		name: 'chat-switching',
+		cwd: 'chat-stream/switching',
+		servers: [],
+		iter: { normal: 12, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
@@ -178,7 +189,8 @@ const SUITES = [
 		// portal tooltip overlay, and a createElement icon layer (octane's
 		// de-opt path). The harness byte-compares the DOM against a Node-side
 		// replay of the shared ops module and cross-hashes DOM parity across
-		// all four fixtures before timing anything.
+		// all four fixtures before timing anything. The untimed work pass
+		// then counts deferred-JSX accessor reads per Octane ui commit.
 		name: 'svg-dashboard',
 		cwd: 'svg-dashboard',
 		servers: [
@@ -186,8 +198,32 @@ const SUITES = [
 			{ filter: 'react-svg-dashboard-bench', port: 5303 },
 			{ filter: 'solid-svg-dashboard-bench', port: 5304 },
 			{ filter: 'svelte-svg-dashboard-bench', port: 5305 },
+			{ filter: 'inferno-svg-dashboard-bench', port: 5324 },
 		],
 		iter: { normal: 20, quick: 3 },
+		runs: [
+			{ script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'work', script: 'work.mjs', args: () => [] },
+		],
+	},
+	{
+		// Fresh implementation of localvoid/UIbench's complete 96-case desktop
+		// matrix: tables, sparse animation updates, keyed flat/deep tree
+		// transforms, historical worst cases, and large no-change diffs. Every
+		// endpoint and surviving node identity is correctness-gated before timing.
+		name: 'uibench',
+		cwd: 'uibench',
+		servers: [
+			{ filter: 'octane-tsrx-uibench-bench', port: 5315 },
+			{ filter: 'react-uibench-bench', port: 5316 },
+			{ filter: 'solid-uibench-bench', port: 5317 },
+			{ filter: 'solid-reconcile-uibench-bench', port: 5340 },
+			{ filter: 'preact-uibench-bench', port: 5318 },
+			{ filter: 'vue-vapor-uibench-bench', port: 5319 },
+			{ filter: 'ripple-uibench-bench', port: 5322 },
+			{ filter: 'inferno-uibench-bench', port: 5325 },
+		],
+		iter: { normal: 10, quick: 2 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
@@ -202,6 +238,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-dbmon-bench', port: 5220 },
 			{ filter: 'preact-dbmon-bench', port: 5263 },
 			{ filter: 'svelte-dbmon-bench', port: 5274 },
+			{ filter: 'inferno-dbmon-bench', port: 5326 },
 		],
 		iter: { normal: 30, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -218,6 +255,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-recursive-bench', port: 5189 },
 			{ filter: 'preact-recursive-bench', port: 5264 },
 			{ filter: 'svelte-recursive-bench', port: 5275 },
+			{ filter: 'inferno-recursive-bench', port: 5327 },
 		],
 		iter: { normal: 20, quick: 3 },
 		runs: [
@@ -234,11 +272,63 @@ const SUITES = [
 			{ filter: 'react-spa-navigation-bench', port: 5312 },
 			{ filter: 'solid-spa-navigation-bench', port: 5313 },
 			{ filter: 'vue-vapor-spa-navigation-bench', port: 5314 },
+			{ filter: 'inferno-spa-navigation-bench', port: 5328 },
 		],
 		iter: { normal: 20, quick: 3 },
 		runs: [
 			{ script: 'run.mjs', args: (n) => [String(n)] },
 			{ label: 'work', script: 'work.mjs', args: () => [] },
+		],
+	},
+	{
+		// Renderer-free Alien 3.2.0 versus scoped-engine graphs, plus one
+		// uninterrupted ownership lifetime with repeated partial disposal.
+		name: 'scoped-signals',
+		cwd: 'scoped-signals',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n, quick) => [String(n), ...(quick ? ['--quick'] : [])] }],
+	},
+	{
+		// alien-signals' own propagate and memory benchmarks, run against
+		// alien-signals and against the scoped engine.
+		name: 'alien-signals-upstream',
+		cwd: 'scoped-signals',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run-alien-upstream.mjs', args: () => [] }],
+	},
+	{
+		// Renderer-free production trace-event retention before and after the
+		// bounded history fills, with exact chronological sequence controls.
+		name: 'scoped-signals-trace',
+		cwd: 'scoped-signals',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run-trace.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Actual production compilation with ordinary/native read controls,
+		// plus deterministic five-dependency use() creation-cache guards.
+		name: 'scoped-native-reads',
+		cwd: 'scoped-signals',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [
+			{
+				script: 'run-native-costs.mjs',
+				args: (n, quick) => [`--samples=${n}`, ...(quick ? ['--quick'] : [])],
+			},
+		],
+	},
+	{
+		name: 'signal-dom-bindings',
+		cwd: 'scoped-signals',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [
+			{ script: 'run-dom-bindings.mjs', args: (_n, quick) => (quick ? ['--quick'] : []) },
+			{ label: 'event-owners', script: 'event-owners.mjs', args: () => [] },
 		],
 	},
 	{
@@ -249,10 +339,10 @@ const SUITES = [
 			{ filter: 'solid-signal-bench', port: 5191 },
 			{ filter: 'react-signal-bench', port: 5192 },
 			{ filter: 'ripple-signal-bench', port: 5193 },
-			{ filter: 'octane-jsx-signal-bench', port: 5194 },
 			{ filter: 'vue-vapor-signal-bench', port: 5183 },
 			{ filter: 'preact-signal-bench', port: 5265 },
 			{ filter: 'svelte-signal-bench', port: 5276 },
+			{ filter: 'inferno-signal-bench', port: 5329 },
 		],
 		iter: { normal: 20, quick: 3 },
 		runs: [
@@ -277,6 +367,7 @@ const SUITES = [
 			'solid',
 			'svelte',
 			'vue-vapor',
+			'inferno',
 		].map((target) => ({
 			label: target,
 			script: 'run.mjs',
@@ -285,29 +376,33 @@ const SUITES = [
 	},
 	{
 		// Real pre-hydration typing against a withheld production client chunk,
-		// measured with Chromium CDP CPU throttling. The six target apps reuse
+		// measured with Chromium CDP CPU throttling. The seven target apps reuse
 		// news's existing SSR toolchains, including Solid 2 and Vue Vapor; Octane's
 		// real early-capture bootstrap additionally proves exactly-once replay.
 		name: 'hydration-interactivity',
 		cwd: 'hydration-interactivity',
 		servers: [],
 		iter: { normal: 5, quick: 2 },
-		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor'].map((target) => ({
-			label: target,
-			script: 'run.mjs',
-			args: (n) => [target, String(n)],
-		})),
+		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor', 'inferno'].map(
+			(target) => ({
+				label: target,
+				script: 'run.mjs',
+				args: (n) => [target, String(n)],
+			}),
+		),
 	},
 	{
 		name: 'hydration-stress',
 		cwd: 'hydration-stress',
 		servers: [],
 		iter: { normal: 5, quick: 2 },
-		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor'].map((target) => ({
-			label: target,
-			script: 'run.mjs',
-			args: (n) => [target, String(n)],
-		})),
+		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor', 'inferno'].map(
+			(target) => ({
+				label: target,
+				script: 'run.mjs',
+				args: (n) => [target, String(n)],
+			}),
+		),
 	},
 	...[
 		'lifecycle-memory',
@@ -325,13 +420,21 @@ const SUITES = [
 		servers: [],
 		iter: name === 'lifecycle-memory' ? { normal: 84, quick: 2 } : { normal: 8, quick: 2 },
 		runs: [
-			...['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor'].map((target) => ({
-				label: target,
-				script: 'run.mjs',
-				args: (n) => [target, String(n)],
-			})),
+			...['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor', 'inferno'].map(
+				(target) => ({
+					label: target,
+					script: 'run.mjs',
+					args: (n) => [target, String(n)],
+				}),
+			),
+			...(name === 'controlled-form'
+				? [{ label: 'radio-work', script: 'radio-work.mjs', args: () => [] }]
+				: []),
 			...(name === 'event-delegation' || name === 'external-store-fanout'
 				? [{ label: 'work', script: 'work.mjs', args: () => [] }]
+				: []),
+			...(name === 'event-delegation'
+				? [{ label: 'dispatch-work', script: 'dispatch-work.mjs', args: () => [] }]
 				: []),
 		],
 	})),
@@ -345,6 +448,54 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Production client scheduler scaling for deepest-first state updates across
+		// a nested component chain, normalized per queued component.
+		name: 'scheduler-depth',
+		cwd: 'scheduler-depth',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Production SSR hydration of coextensive wrapper chains, normalized per
+		// wrapper to catch repeated post-adoption range bookkeeping.
+		name: 'hydration-range-compaction',
+		cwd: 'hydration-range-compaction',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Production deferred-boundary adoption at 1 and 2,048 boundaries, with a
+		// deterministic per-boundary Set-allocation slope and plain-mount control.
+		name: 'deferred-hydration-boundaries',
+		cwd: 'deferred-hydration-boundaries',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Production multi-root hydration with a same-width foreign update wave
+		// already queued, normalized per row to catch repeated queue prefix scans.
+		name: 'hydration-render-phase-queue',
+		cwd: 'hydration-render-phase-queue',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Headless-Chromium production hydration of a ~1,650-Block signal-enabled
+		// app frame and its plain twin on fresh pages at 4x CPU throttling, with
+		// jitless call and heap counters and the paired frame/frame-plain ratio,
+		// and the longest task and busy total of a variant whose sections sit in
+		// Suspense boundaries. `run.mjs --base=<checkout>` adds paired head/base ratios.
+		name: 'app-frame-hydration',
+		cwd: 'app-frame-hydration',
+		servers: [],
+		iter: { normal: 20, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Headless-Chromium production scaling for late behavior events whose
 		// distinct asynchronous adoptions settle one at a time.
 		name: 'behavior-root-events',
@@ -354,10 +505,82 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Node-only Radix collection ordering against the exact prior indexOf
+		// comparator, with small-path controls and indexed 256/4,096-item rows.
+		name: 'radix-collection-order',
+		cwd: 'radix-collection-order',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Node-only app-core route matching across large static, method-miss,
 		// and dynamic route tables with cost normalized per candidate route.
 		name: 'router-dispatch',
 		cwd: 'router-dispatch',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Node-only repeated categorical lookup through the production Visx
+		// helper and the prior linear scan at small and large domain sizes.
+		name: 'visx-categorical-scale',
+		cwd: 'visx-categorical-scale',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Node-only numeric style serialization through the production unitless
+		// cache and the prior replaceAll+toLowerCase scan on mixed repeating keys.
+		name: 'style-unitless',
+		cwd: 'style-unitless',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Node-only Rspack CSS-module proof collection and verification with
+		// deterministic graph traversal and yielded-connection counts.
+		name: 'rspack-css-graph',
+		cwd: 'rspack-css-graph',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Floating UI's virtual nested-menu routing: exact previous behavior versus
+		// production on deep and branching trees, with deterministic node-read counts.
+		name: 'floating-tree-navigation',
+		cwd: 'floating-tree-navigation',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Ink's cursor-only terminal updates over unchanged large frames: exact
+		// previous branches, byte/split gates, and stable-frame scaling controls.
+		name: 'ink-cursor-update',
+		cwd: 'ink-cursor-update',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Shared-compiler watched-path invalidation after nearest-package
+		// decisions have been cached for small and large source trees.
+		name: 'manifest-cache-invalidation',
+		cwd: 'manifest-cache-invalidation',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Node-only Vite manifest traversal across many routes that converge on
+		// one deep shared chunk graph, plus a shallow-graph control.
+		name: 'vite-client-assets',
+		cwd: 'vite-client-assets',
 		servers: [],
 		iter: { normal: 8, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -371,11 +594,13 @@ const SUITES = [
 		cwd: 'store-selector-fanout',
 		servers: [],
 		iter: { normal: 8, quick: 2 },
-		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor'].map((target) => ({
-			label: target,
-			script: 'run.mjs',
-			args: (n) => [target, String(n)],
-		})),
+		runs: ['octane-tsrx', 'react', 'preact', 'solid', 'svelte', 'vue-vapor', 'inferno'].map(
+			(target) => ({
+				label: target,
+				script: 'run.mjs',
+				args: (n) => [target, String(n)],
+			}),
+		),
 	},
 	{
 		// Matched direct/nested callback work plus the shipped store bindings.
@@ -391,6 +616,17 @@ const SUITES = [
 		],
 	},
 	{
+		// Production Base UI Select, Menu, Combobox, Dialog, and Toast: mounting 24
+		// instances, ten parent re-renders that reach every Root and Trigger, and
+		// opening every popup, each verified in the timed task. The fixture builds
+		// itself; BASE_UI_BENCH_ROOT=<checkout> builds another tree for a paired A/B.
+		name: 'base-ui-components',
+		cwd: 'base-ui-components',
+		servers: [],
+		iter: { normal: 8, quick: 2 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Public Activity lifecycle and hidden descendant work. The paired fixture
 		// builds itself, and a separate production-work pass defends the range walk.
 		name: 'activity',
@@ -403,6 +639,13 @@ const SUITES = [
 			{ label: 'refs', script: 'refs.mjs', args: (n) => [String(n)] },
 			{ label: 'refs-work', script: 'refs-work.mjs', args: () => [] },
 			{ label: 'bundle', script: 'bundle.mjs', args: () => [] },
+			// The scaling guard compares paired equal-work samples; quick mode's two
+			// iterations would leave its median on a single pair.
+			{
+				label: 'caught-reveal',
+				script: 'caught-reveal-run.mjs',
+				args: (n) => [String(Math.max(n, 5))],
+			},
 		],
 	},
 	{
@@ -417,6 +660,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-effectful-list-bench', port: 5221 },
 			{ filter: 'preact-effectful-list-bench', port: 5266 },
 			{ filter: 'svelte-effectful-list-bench', port: 5277 },
+			{ filter: 'inferno-effectful-list-bench', port: 5330 },
 		],
 		iter: { normal: 30, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -446,7 +690,12 @@ const SUITES = [
 			{ filter: 'svelte-memowall-bench', port: 5278 },
 		],
 		iter: { normal: 20, quick: 3 },
-		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+		runs: [
+			{ script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'bail-compare', script: 'bail-compare.mjs', args: () => [] },
+			{ label: 'survivor-work', script: 'survivor-work.mjs', args: () => [] },
+			{ label: 'provider-scope', script: 'provider-scope.mjs', args: () => [] },
+		],
 	},
 	{
 		name: 'portal-swarm',
@@ -459,6 +708,7 @@ const SUITES = [
 			{ filter: 'vue-vapor-portal-swarm-bench', port: 5181 },
 			{ filter: 'preact-portal-swarm-bench', port: 5268 },
 			{ filter: 'svelte-portal-swarm-bench', port: 5279 },
+			{ filter: 'inferno-portal-swarm-bench', port: 5332 },
 		],
 		iter: { normal: 20, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -484,6 +734,16 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n, quick) => (quick ? ['--quick'] : [String(n)]) }],
 	},
 	{
+		// Node-only (no servers, no browser). Bundles the server runtime from
+		// source and renders a deep component tree against a component-free host
+		// tree of the same element shape — the scoped-counter keying ratio guard.
+		name: 'ssr-scope-keys',
+		cwd: 'ssr-scope-keys',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Node-only streaming SSR (no servers, no browser): shell TTFB, stream-end
 		// total, chunk framing + all-fast throughput for octane
 		// renderToPipeableStream vs React/Preact pipeable streams, Solid
@@ -494,6 +754,78 @@ const SUITES = [
 		servers: [],
 		iter: { normal: 30, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Real compiled application: a public shell and independently streamed
+		// conversation/history behind one authorization dependency. Browser
+		// partial-hydration observations are an explicit companion invocation.
+		name: 'conversation-streaming',
+		cwd: 'conversation-streaming',
+		servers: [],
+		iter: { normal: 30, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Populated replay collection copies and promise subscriptions across
+		// consumer-driven streaming waves, with unchanged/one-wave controls.
+		name: 'ssr-replay-streaming',
+		cwd: 'ssr-replay-streaming',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'snapshots.mjs', args: () => [] },
+			{ script: 'streaming.mjs', args: () => [] },
+		],
+	},
+	{
+		// Final SSR metadata/identity controls and measured retained alternatives.
+		name: 'ssr-final-metadata',
+		cwd: 'ssr-final-metadata',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'audit.mjs', args: () => [] }],
+	},
+	{
+		// Streaming boundary scans and immutable replay/thenable controls.
+		name: 'ssr-final-replay',
+		cwd: 'ssr-final-replay',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'work.mjs', args: () => [] },
+			{ script: 'boundaries.mjs', args: () => [] },
+		],
+	},
+	{
+		// Real naive JSX/TSRX app work and compiled Suspense list coverage.
+		name: 'audit-981-coverage',
+		cwd: 'audit-981-coverage',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'naive.mjs', args: () => [] },
+			{ script: 'suspense-list.mjs', args: () => [] },
+		],
+	},
+	{
+		// Optional View Transition bundle reachability and native capture work.
+		name: 'view-transitions',
+		cwd: 'view-transitions',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'bundle.mjs', args: () => [] },
+			{ label: 'effect-cleanup', script: 'effect-cleanup.mjs', args: () => [] },
+			{ label: 'boundary-rows', script: 'boundary-rows.mjs', args: () => [] },
+		],
+	},
+	{
+		// Native form projection work while a controlled select awaits capture.
+		name: 'view-transition-select',
+		cwd: 'view-transitions',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'select-projection.mjs', args: () => [] }],
 	},
 	{
 		// Raw streaming API over REAL HTTP, cold and warm: fresh-process import
@@ -527,7 +859,9 @@ const SUITES = [
 		name: 'ssr-workerd',
 		cwd: 'ssr-workerd',
 		servers: [],
-		iter: { normal: 10, quick: 2 },
+		// Each iteration is one paired round of cold workerd spawns; two rounds
+		// left the mean-scored cold guard on a single noisy pair.
+		iter: { normal: 10, quick: 6 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
@@ -612,9 +946,34 @@ const SUITES = [
 			{ filter: 'ripple-async-bench', port: 5219 },
 			{ filter: 'preact-async-bench', port: 5269 },
 			{ filter: 'svelte-async-bench', port: 5280 },
+			{ filter: 'inferno-async-bench', port: 5333 },
 		],
 		iter: { normal: 10, quick: 2 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Data-router journeys: nested loaders, sibling and search-only
+		// navigations, intent preload, a mutation and a cached back navigation,
+		// with request and wave counts beside the timings. octane-floor is the
+		// octane/router RFC's mechanism wired by hand (the target to hold the
+		// router to); the rest are the routers it must beat.
+		name: 'router-data',
+		cwd: 'router-data',
+		servers: [
+			{ filter: 'octane-floor-router-data-bench', port: 5341 },
+			{ filter: 'octane-router-router-data-bench', port: 5347 },
+			{ filter: 'octane-remix-router-data-bench', port: 5342 },
+			{ filter: 'octane-tanstack-router-data-bench', port: 5343 },
+			{ filter: 'react-router-data-bench', port: 5344 },
+			{ filter: 'tanstack-router-data-bench', port: 5345 },
+			{ filter: 'sveltekit-router-data-bench', port: 5346 },
+		],
+		iter: { normal: 10, quick: 2 },
+		runs: [
+			{ script: 'run.mjs', args: (n) => [String(n)] },
+			// Node-only: the RFC's route trie against a ranked RegExp list.
+			{ script: 'trie/run.mjs', args: (n) => [String(n)] },
+		],
 	},
 	{
 		// Realistic async composition: adjacent panels under one route boundary,
@@ -625,6 +984,7 @@ const SUITES = [
 		servers: [
 			{ filter: 'octane-tsrx-async-composition-bench', port: 5282 },
 			{ filter: 'react-async-composition-bench', port: 5284 },
+			{ filter: 'inferno-async-composition-bench', port: 5334 },
 		],
 		iter: { normal: 10, quick: 2 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
@@ -640,6 +1000,16 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Exact compact-handle retirement preparation (Node-only): proves a small
+		// run does not scan unrelated materialized handles and the inverse large
+		// compact range does not walk unmaterialized IDs.
+		name: 'lynx-handle-retirement',
+		cwd: 'lynx-handle-retirement',
+		servers: [],
+		iter: { normal: 8, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Universal renderer update locality (Node-only): compiles the public issue
 		// fixture and measures one stateful leaf beside up to 4,000 unrelated owners.
 		name: 'universal-leaf-update',
@@ -647,6 +1017,138 @@ const SUITES = [
 		servers: [],
 		iter: { normal: 5, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Universal keyed @for survivor rows (Node-only): 1,000 compiled rows beside
+		// a counter, with a called-row control that must re-render every row.
+		name: 'universal-for-row-memo',
+		cwd: 'universal-for-row-memo',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Universal prepared template programs (Node-only): 1,000 compiled rows with
+		// a root click handler, mount payload and in-place row updates.
+		name: 'universal-template-programs',
+		cwd: 'universal-template-programs',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Universal object-driver teardown (Node-only): wide sibling unmounts through
+		// transactional simulation and apply, with exact remove/destroy controls.
+		name: 'universal-object-teardown',
+		cwd: 'universal-object-teardown',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Universal fallback collapsed-template events (Node-only): handler-only
+		// updates across 128 and 1,024 retained native event sites.
+		name: 'universal-template-events',
+		cwd: 'universal-template-events',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Issue #1007: compiled native universal row selection with four
+		// component/view layers and real event-driven state updates.
+		name: 'universal-native-hover',
+		cwd: 'universal-native-hover',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// V8 shape controls for keyed component and classified host props.
+		name: 'universal-prop-shapes',
+		cwd: 'universal-prop-shapes',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Array and Set work in universal host/list materialization.
+		name: 'universal-materialization',
+		cwd: 'universal-materialization',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Optional compact preparation work with ordinary-tree controls.
+		name: 'universal-preparation',
+		cwd: 'universal-preparation',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Committed feature-cache work across unchanged subtree updates.
+		name: 'universal-retention',
+		cwd: 'universal-retention',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Universal owner drafts (Node-only): changed child props force 128 and
+		// 1,024 retained component owners through the public object root.
+		name: 'universal-owner-drafts',
+		cwd: 'universal-owner-drafts',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Production universal hook-slot allocation work in direct and nested
+		// public hooks, with retained state, refs, effects, and host identity.
+		name: 'universal-hook-slot',
+		cwd: 'universal-hook-slot',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Universal draft lookup (Node-only): ancestor-owned refs read across
+		// 128 and 1,024 child owners, with own-ref and plain-property controls.
+		name: 'universal-draft-lookup',
+		cwd: 'universal-draft-lookup',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Production client and server scoped descriptors: creation, field
+		// reads, enumeration, cloning, Children.map, and SSR with plain controls.
+		name: 'scoped-descriptor-shapes',
+		cwd: 'scoped-descriptor-shapes',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Distinct production client/server memo wrappers: creation and metadata
+		// reads, with plain-function and data-only controls in isolated processes.
+		name: 'memo-wrapper-shapes',
+		cwd: 'memo-wrapper-shapes',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Untimed V8 fast-properties gate for the attached native-read witness
+		// record. run.mjs in the same directory takes a prebuilt runtime path
+		// and stays a manual diagnostic.
+		name: 'runtime-object-shapes',
+		cwd: 'runtime-object-shapes',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'native-read-witness.mjs', args: () => [] }],
 	},
 	{
 		// Native universal external-store hooks: stable subscription lifetimes and
@@ -661,6 +1163,9 @@ const SUITES = [
 		// Compiled Octane and pinned ReactLynx dual-thread render cost (Node-only)
 		// on the same cheap Element PAPI. Both visible trees and real native taps
 		// must match; three quick samples keep same-run ratio guards stable.
+		// Octane-only cold-page variants time the main-thread first screen and
+		// its adoption, and deterministic counters report wire bytes, Element
+		// PAPI calls, renders, and per-thread fixture bytes (#1055 baseline).
 		name: 'lynx-render',
 		cwd: 'lynx-render',
 		servers: [],
@@ -724,6 +1229,15 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: () => [] }],
 	},
 	{
+		// Fixed primitive child programs keep their semantic controls and byte
+		// guards independently runnable from the general codegen corpus.
+		name: 'dom-binding-fixed-props',
+		cwd: 'codegen-size',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'dom-binding-fixed-props.mjs', args: () => [] }],
+	},
+	{
 		// Hook memoization's production compiler A/B: execute identical clean
 		// programs, then count function/array creation expressions in separate
 		// observed bundles. Deterministic; no timing or browser server required.
@@ -731,13 +1245,79 @@ const SUITES = [
 		cwd: 'hook-memo',
 		servers: [],
 		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'run.mjs', args: () => [] },
+			{ script: 'provider-output.mjs', args: () => [] },
+		],
+	},
+
+	{
+		// Direct render bodies retain narrow captured-leaf invalidation.
+		name: 'render-values',
+		cwd: 'hook-memo',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => ['--render-values'] }],
+	},
+
+	{
+		// Same-source production body ownership and context cache controls.
+		name: 'body-ownership',
+		cwd: 'hook-memo',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'body-ownership.mjs', args: () => [] }],
+	},
+
+	{
+		// Production static attributes and live head reapplication, with exact
+		// generic routing/write counts; timing runs use an uninstrumented bundle.
+		name: 'dom-attributes',
+		cwd: 'dom-attributes',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
 		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Transition/hook hot paths: useTransition cycles, functional updaters,
+		// suspended hold + release, urgent dispatch, delegated clicks, and an
+		// urgent update beside a queued transition. Deterministic creation-event
+		// and render counts with semantic controls; timings are secondary.
+		name: 'transition-hooks',
+		cwd: 'transition-hooks',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Cooperative time-slicing: head-to-head Octane vs. React 19 Chromium
+		// responsiveness under 6x CPU throttling (deferred-list, transition-list,
+		// suspense-transition-list, activity-prerender) plus deterministic Node
+		// slice-allocation counts (work.mjs).
+		name: 'time-slicing',
+		cwd: 'time-slicing',
+		servers: [],
+		iter: { normal: 5, quick: 1 },
+		runs: [
+			{ label: 'browser', script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'mixed-list', script: 'mixed-list.mjs', args: (n) => [String(n)] },
+			{ label: 'work', script: 'work.mjs', args: () => [] },
+		],
 	},
 	{
 		// Strong-mode keyed row reuse, with receiver calls observed outside the
 		// compiled source and DOM/event controls for every dependency change.
 		name: 'template-call-memo',
 		cwd: 'template-call-memo',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Production template clone/mount work for keyed multi-root and text
+		// bindings, with visible DOM and survivor identity controls.
+		name: 'dom-template-mount',
+		cwd: 'dom-template-mount',
 		servers: [],
 		iter: { normal: 1, quick: 1 },
 		runs: [{ script: 'run.mjs', args: () => [] }],
@@ -757,12 +1337,103 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Exact local memo-alias closure at two chain lengths and both
+		// declaration orders, with identical void-export semantic controls.
+		name: 'tsrx-void-memo-aliases',
+		cwd: 'tsrx-void-memo-aliases',
+		servers: [],
+		iter: { normal: 9, quick: 4 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Hydrate module-slicing selection at 150 and 2,400 sibling boundaries,
+		// with retained declarations and whole-compiler targets as controls.
+		name: 'tsrx-hydrate-module-slicing',
+		cwd: 'tsrx-hydrate-module-slicing',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Stable-hookful capture and private-setter propagation through matched
+		// same-module component chains in both declaration orders.
+		name: 'tsrx-stable-hookful-propagation',
+		cwd: 'tsrx-stable-hookful-propagation',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Authored renderer-validation range membership at two scales plus matched
+		// whole-pipeline compiles with and without validation in the same process.
+		name: 'tsrx-renderer-validation-ranges',
+		cwd: 'tsrx-renderer-validation-ranges',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Renderer-boundary preparation with a fixed 1,000 regions and either 1,000
+		// or 10,000 unrelated local component declarations.
+		name: 'tsrx-local-component-name-catalog',
+		cwd: 'tsrx-local-component-name-catalog',
+		servers: [],
+		iter: { normal: 9, quick: 7 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Conditional JSX return analysis at two component counts plus a
+		// same-sized structurally ineligible parse/print control.
+		name: 'tsrx-jsx-return-branches',
+		cwd: 'tsrx-jsx-return-branches',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Optional TypeScript text-inference scaling: repeated warm snapshots of
+		// one target with either 32 or 20,000 unrelated configured roots.
+		name: 'text-type-roots',
+		cwd: 'text-type-roots',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Development TSRX compiler scaling: distinct authored HTML-nesting
 		// diagnostics at two sizes, normalized per invalid site in one process.
 		name: 'tsrx-nesting-diagnostics',
 		cwd: 'tsrx-nesting-diagnostics',
 		servers: [],
 		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Ordered filename-to-renderer classification with one retained normalized
+		// config versus equivalent raw revalidation in the same process.
+		name: 'tsrx-renderer-selection',
+		cwd: 'tsrx-renderer-selection',
+		servers: [],
+		iter: { normal: 9, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Native onChange analysis on hostless TSRX at two sizes, paired with an
+		// AST-identical large source whose ignored marker conservatively forces the scan.
+		name: 'tsrx-native-change-analysis',
+		cwd: 'tsrx-native-change-analysis',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Real Vite client/server transforms plus exact-root counts at both parser
+		// boundaries, paired with shared-AST/reparsed classification controls and
+		// shared-plugin reuse across client environments.
+		name: 'tsrx-vite-preflight-parsing',
+		cwd: 'tsrx-vite-preflight-parsing',
+		servers: [],
+		iter: { normal: 7, quick: 3 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
@@ -777,8 +1448,8 @@ const SUITES = [
 	},
 	{
 		// Public-import reachability (Node-only): builds and executes isolated
-		// production feature entries, then compares raw/gzip/brotli bytes with
-		// explicit same-run budget targets through the committed ratio guards.
+		// production feature entries, asserts what each may retain, and reports
+		// raw/gzip/brotli bytes.
 		name: 'bundle-reachability',
 		cwd: 'bundle-size',
 		servers: [],
@@ -806,6 +1477,125 @@ const SUITES = [
 		iter: { normal: 1, quick: 1 },
 		runs: [{ script: 'run-size.mjs', args: () => [] }],
 	},
+	{
+		name: 'root-transactions',
+		cwd: 'root-transactions',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'retirement.mjs', args: () => [] },
+			{ script: 'inputs.mjs', args: () => [] },
+			{ script: 'reorders.mjs', args: () => [] },
+			{ script: 'contracts.mjs', args: () => [] },
+		],
+	},
+	{
+		// Descriptor child traversal, persistent host props, and form-control
+		// source/projection work, with clean semantic controls and exact counts.
+		name: 'descriptor-renderer',
+		cwd: 'descriptor-renderer',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'children.mjs', args: () => [] },
+			{ script: 'props.mjs', args: () => [] },
+			{ script: 'forms.mjs', args: () => [] },
+			{ script: 'events.mjs', args: () => [] },
+		],
+	},
+	{
+		name: 'runtime-style-dedup',
+		cwd: 'runtime-style-dedup',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		name: 'empty-host-children',
+		cwd: 'empty-host-children',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Chromium layout passes for measure-then-write rows, against batched controls.
+		name: 'layout-churn',
+		cwd: 'layout-churn',
+		servers: [],
+		iter: { normal: 15, quick: 5 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		name: 'passive-scheduling',
+		cwd: 'passive-scheduling',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'run.mjs', args: () => [] }],
+	},
+	{
+		// Deterministic branch hydration lookups and descriptor-key work, with
+		// output, identity, event/effect, coercion, and hydration controls.
+		name: 'client-hot-paths',
+		cwd: 'client-hot-paths',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{
+				script: 'branches.mjs',
+				args: () => [],
+				env: (_n, quick) => ({
+					BRANCH_CYCLES: quick ? '16' : '128',
+					BRANCH_SAMPLES: quick ? '1' : '7',
+					BRANCH_WARMUP: quick ? '2' : '128',
+				}),
+			},
+			{ script: 'keys.mjs', args: () => [] },
+			{ script: 'functions.mjs', args: () => [], env: () => ({ CLIENT_FUNCTION_SET: 'slots' }) },
+		],
+	},
+	{
+		name: 'compiler-output',
+		cwd: 'compiler-output',
+		servers: [],
+		iter: { normal: 2, quick: 1 },
+		runs: [
+			{ script: 'branch-environments.mjs', args: () => [] },
+			{ script: 'native-read-scopes.mjs', args: () => [] },
+			{ script: 'handlers.mjs', args: () => [] },
+			{ script: 'server.mjs', args: (n) => [String(n)] },
+		],
+	},
+	{
+		name: 'hooks-runtime',
+		cwd: 'hooks-runtime',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'state-access.mjs', args: () => [] },
+			{ script: 'optional-arguments.mjs', args: () => [] },
+			{ script: '../custom-hook-path/run.mjs', args: () => [] },
+			{ script: '../recursive-context/hooks-warm-work.mjs', args: () => [] },
+		],
+	},
+	{
+		name: 'effect-scheduling',
+		cwd: 'effect-scheduling',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [
+			{ script: 'wave.mjs', args: () => [] },
+			{ script: '../effect-postorder/refs.mjs', args: () => [] },
+		],
+	},
+	{
+		// Production spread resolution: executed allocation expressions under
+		// client/SSR semantic controls; untouched timing is a separate manual run.
+		name: 'spread-hosts',
+		cwd: 'dom-events',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'spread.mjs', args: () => [] }],
+	},
 ];
 
 const SUITE_BY_NAME = new Map(SUITES.map((s) => [s.name, s]));
@@ -829,10 +1619,15 @@ const RECORD = flags.has('--record');
 const COMPARE = flags.has('--compare');
 const RATIOS = flags.has('--ratios');
 const LIST = flags.has('--list');
+const REPETITIONS = Number(kv.get('repeat') ?? 1);
+if (flags.has('--repeat') || !Number.isSafeInteger(REPETITIONS) || REPETITIONS < 1) {
+	throw new Error('--repeat=<count> requires a positive integer');
+}
 
 const BASELINE_DIR = path.resolve(REPO, kv.get('baseline-dir') || 'benchmarks/baselines/local');
 const RATIOS_FILE = path.resolve(REPO, 'benchmarks/baselines/ratios.json');
 const RESULTS_DIR = path.resolve(REPO, kv.get('results-dir') || 'benchmarks/results');
+const SERVER_FILTERS = kv.get('servers')?.split(',');
 
 if (LIST) {
 	console.log('Available suites:');
@@ -889,16 +1684,6 @@ function pidsOnPort(port) {
 	}
 }
 
-function killPort(port) {
-	for (const pid of pidsOnPort(port)) {
-		try {
-			process.kill(Number(pid), 'SIGKILL');
-		} catch {
-			/* already gone */
-		}
-	}
-}
-
 function tailFile(file, lines = 15) {
 	if (!fs.existsSync(file)) return '(no log)';
 	return fs.readFileSync(file, 'utf8').split('\n').slice(-lines).join('\n');
@@ -925,10 +1710,8 @@ function buildServer(filter, logDir) {
 
 // Start `pnpm --filter <filter> preview` detached, logging to the results dir.
 // The corresponding `build` has already run, so browser suites compare
-// production bundles instead of Vite's dev transform/runtime. We track BOTH the
-// child (to signal its process group) and the port (the reliable kill handle —
-// vite forks, so killing by listening port is what actually frees it, per the
-// spec).
+// production bundles instead of Vite's dev transform/runtime. The detached
+// process group contains pnpm and its preview children; only kill our group.
 function startServer(filter, port, logDir) {
 	const logPath = path.join(logDir, `server-${port}.log`);
 	const logFd = fs.openSync(logPath, 'w');
@@ -937,15 +1720,13 @@ function startServer(filter, port, logDir) {
 		detached: true,
 		stdio: ['ignore', logFd, logFd],
 	});
+	fs.closeSync(logFd);
 	child.unref();
 	return { filter, port, child, logPath };
 }
 
 function stopServers(servers) {
 	for (const s of servers) {
-		// Kill the listening port first (frees it for the next suite), then the
-		// spawned process group as a belt-and-braces cleanup.
-		killPort(s.port);
 		try {
 			if (s.child.pid) process.kill(-s.child.pid, 'SIGKILL');
 		} catch {
@@ -953,6 +1734,8 @@ function stopServers(servers) {
 		}
 	}
 }
+
+const activeServers = [];
 
 // Run one harness invocation; returns { code, json|null }.
 function runHarness(suite, run, outPath) {
@@ -1024,14 +1807,27 @@ function printHydrationInteractivityUx(result) {
 async function runSuite(suite) {
 	console.error(`\n=== ${suite.name} ===`);
 	fs.mkdirSync(RESULTS_DIR, { recursive: true });
+	const resultPath = path.join(RESULTS_DIR, `${suite.name}.json`);
+	fs.rmSync(resultPath, { force: true });
+	for (const file of fs.readdirSync(RESULTS_DIR)) {
+		if (
+			file.startsWith(`${suite.name}.run-`) &&
+			/^\d+\.json$/.test(file.slice(suite.name.length + 5))
+		) {
+			fs.rmSync(path.join(RESULTS_DIR, file));
+		}
+	}
 
-	const started = [];
+	const started = activeServers;
 	try {
 		for (const srv of suite.servers) {
+			if (SERVER_FILTERS && !SERVER_FILTERS.includes(srv.filter)) continue;
+			if (pidsOnPort(srv.port).length || portUp(srv.port)) {
+				throw new Error(`port ${srv.port} is already in use; stop its owner before benchmarking`);
+			}
 			console.error(`  building ${srv.filter}…`);
 			buildServer(srv.filter, RESULTS_DIR);
 			console.error(`  starting ${srv.filter} preview on :${srv.port}…`);
-			killPort(srv.port); // clear any stale listener from a crashed prior run
 			started.push(startServer(srv.filter, srv.port, RESULTS_DIR));
 		}
 		for (const srv of started) {
@@ -1044,38 +1840,90 @@ async function runSuite(suite) {
 			console.error(`  ✓ :${srv.port} ready`);
 		}
 
-		// Run each invocation; merge their payloads' targets into one result.
-		const merged = { suite: suite.name, iterations: null, targets: [] };
-		const failedParts = [];
-		let anyExit = 0;
-		for (let i = 0; i < suite.runs.length; i++) {
-			const run = suite.runs[i];
-			const outPath = path.join(RESULTS_DIR, `_tmp-${suite.name}-${run.label || i}.json`);
-			const { code, json } = runHarness(suite, run, outPath);
-			if (code !== 0) anyExit = code;
-			if (json) {
-				merged.iterations = json.iterations ?? merged.iterations;
-				if (Array.isArray(json.targets)) merged.targets.push(...json.targets);
-				if (json.failed) failedParts.push(json.failed);
+		const runs = [];
+		for (let repeat = 0; repeat < REPETITIONS; repeat++) {
+			if (REPETITIONS > 1) console.error(`  repetition ${repeat + 1}/${REPETITIONS}`);
+			const result = { suite: suite.name, iterations: null, targets: [], harnessExit: 0 };
+			const failedParts = [];
+			for (let i = 0; i < suite.runs.length; i++) {
+				const run = suite.runs[i];
+				const outPath = path.join(RESULTS_DIR, `_tmp-${suite.name}-${run.label || i}.json`);
+				const { code, json } = runHarness(suite, run, outPath);
+				if (code !== 0) result.harnessExit = code;
+				if (!json || !Array.isArray(json.targets) || json.targets.length === 0) {
+					failedParts.push(`${run.label || i}: harness produced no targets`);
+				} else {
+					result.iterations = json.iterations ?? result.iterations;
+					result.targets.push(...json.targets);
+					if (json.failed) failedParts.push(json.failed);
+				}
+				fs.rmSync(outPath, { force: true });
 			}
-			fs.rmSync(outPath, { force: true });
+			if (failedParts.length) {
+				result.failed = failedParts.join(' | ');
+				result.harnessExit ||= 1;
+			}
+			runs.push(result);
+			// Persist every run before aggregation, including failed/incomplete ones.
+			// Never let a later success erase a correctness failure.
+			if (REPETITIONS > 1) {
+				fs.writeFileSync(
+					path.join(RESULTS_DIR, `${suite.name}.run-${repeat + 1}.json`),
+					JSON.stringify(result, null, '\t') + '\n',
+				);
+			}
+			printHydrationInteractivityUx(result);
+			if (result.harnessExit) break;
 		}
-		if (failedParts.length) merged.failed = failedParts.join(' | ');
-		merged.harnessExit = anyExit;
+		const merged = REPETITIONS > 1 ? summarizeRuns(runs) : runs[0];
+		if (REPETITIONS > 1) printRepeatability(merged);
 
-		const resultPath = path.join(RESULTS_DIR, `${suite.name}.json`);
 		fs.writeFileSync(resultPath, JSON.stringify(merged, null, '\t') + '\n');
 		console.error(`  → wrote ${path.relative(REPO, resultPath)}`);
 		if (merged.targets.length === 0) {
 			throw new Error('no targets produced numbers (harness wrote no parseable BENCH_JSON)');
 		}
-		printHydrationInteractivityUx(merged);
 		if (merged.failed) console.error(`  ! harness reported gate failure(s): ${merged.failed}`);
 		return merged;
 	} finally {
 		if (started.length) {
 			console.error(`  stopping ${started.length} server(s)…`);
 			stopServers(started);
+			try {
+				// Dispatching SIGKILL does not wait for listeners to disappear.
+				// The next suite may reuse these ports, so await its precondition.
+				const deadline = Date.now() + 5_000;
+				while (true) {
+					const listening = started.filter(
+						(srv) => pidsOnPort(srv.port).length || portUp(srv.port),
+					);
+					if (listening.length === 0) break;
+					if (Date.now() >= deadline) {
+						const error = new Error(
+							`preview ports did not close after shutdown: ${listening.map((srv) => srv.port).join(', ')}`,
+						);
+						error.code = 'BENCH_PREVIEW_SHUTDOWN_TIMEOUT';
+						throw error;
+					}
+					await sleep(100);
+				}
+			} finally {
+				started.length = 0;
+			}
+		}
+	}
+}
+
+function printRepeatability(result) {
+	console.error(`\n  Median of ${result.repetitions} independent harness runs (original units)`);
+	console.error('  target / operation                         score      run range       CV');
+	for (const target of result.targets) {
+		for (const [op, stat] of Object.entries(target.ops)) {
+			const spread = stat.betweenRuns;
+			console.error(
+				`  ${`${target.name} / ${op}`.padEnd(42)} ${scoreOf(stat).toFixed(3).padStart(9)}  ` +
+					`${spread.min.toFixed(3)}–${spread.max.toFixed(3)}  ${spread.cvPercent?.toFixed(1) ?? 'n/a'}%`,
+			);
 		}
 	}
 }
@@ -1142,13 +1990,28 @@ function printCompareTable(suiteName, rows) {
 
 function loadRatios() {
 	if (!fs.existsSync(RATIOS_FILE)) return [];
+	let guards;
 	try {
 		const parsed = JSON.parse(fs.readFileSync(RATIOS_FILE, 'utf8'));
-		return Array.isArray(parsed) ? parsed : parsed.guards || [];
+		guards = Array.isArray(parsed) ? parsed : parsed.guards || [];
 	} catch (e) {
 		console.error(`✗ ${RATIOS_FILE} did not parse: ${e.message}`);
 		process.exit(2);
 	}
+	for (const g of guards) {
+		if (
+			g.waiver &&
+			(typeof g.waiver.reason !== 'string' ||
+				g.waiver.reason.length < 20 ||
+				!/^\d{4}-\d{2}-\d{2}$/.test(g.waiver.expires ?? ''))
+		) {
+			console.error(
+				`✗ ${g.suite} ${g.op} ${g.target}/${g.reference}: a waiver needs a reason and an expires date (YYYY-MM-DD)`,
+			);
+			process.exit(2);
+		}
+	}
+	return guards;
 }
 
 // For a set of collected suite results, check every guard whose (suite, target,
@@ -1197,6 +2060,13 @@ function formatRatioBounds(guard) {
 // ── main ──────────────────────────────────────────────────────────────────────
 
 (async () => {
+	const releaseLock = acquireBenchmarkLock();
+	process.once('exit', () => {
+		stopServers(activeServers);
+		releaseLock();
+	});
+	process.once('SIGINT', () => process.exit(130));
+	process.once('SIGTERM', () => process.exit(143));
 	const modeBits = [QUICK && 'quick', RECORD && 'record', COMPARE && 'compare', RATIOS && 'ratios']
 		.filter(Boolean)
 		.join(' + ');
@@ -1215,6 +2085,7 @@ function formatRatioBounds(guard) {
 		} catch (e) {
 			console.error(`✗ ${suite.name}: ${e.message}`);
 			hardErrors.push(`${suite.name}: ${e.message}`);
+			if (e.code === 'BENCH_PREVIEW_SHUTDOWN_TIMEOUT') break;
 		}
 	}
 
@@ -1222,6 +2093,7 @@ function formatRatioBounds(guard) {
 	if (RECORD) {
 		fs.mkdirSync(BASELINE_DIR, { recursive: true });
 		for (const [name, res] of resultsBySuite) {
+			if (res.harnessExit || res.failed) continue;
 			const p = path.join(BASELINE_DIR, `${name}.json`);
 			fs.writeFileSync(p, JSON.stringify(res, null, '\t') + '\n');
 			console.error(`[record] wrote ${path.relative(REPO, p)}`);
@@ -1240,6 +2112,12 @@ function formatRatioBounds(guard) {
 				continue;
 			}
 			const baseline = JSON.parse(fs.readFileSync(bpath, 'utf8'));
+			if ((res.repetitions ?? 1) !== (baseline.repetitions ?? 1)) {
+				hardErrors.push(
+					`${name}: baseline repetition count differs; re-record with --repeat=${REPETITIONS}`,
+				);
+				continue;
+			}
 			regressionCount += printCompareTable(name, compareResult(res, baseline));
 		}
 	}
@@ -1261,7 +2139,23 @@ function formatRatioBounds(guard) {
 				);
 			}
 		}
-		ratioBreaches = breaches.length;
+		// A guard whose breach needs a product fix carries a dated `waiver`
+		// ({ reason, expires }); it reports here but fails again once it expires,
+		// so a known regression cannot quietly become the new floor.
+		const waived = breaches.filter((b) => b.waiver && todayISO() <= b.waiver.expires);
+		for (const b of waived) {
+			console.log(
+				`  ! waived until ${b.waiver.expires}: ${b.suite} ${b.op} ${b.target}/${b.reference} — ${b.waiver.reason}`,
+			);
+		}
+		for (const b of breaches) {
+			if (b.waiver && todayISO() > b.waiver.expires) {
+				console.log(
+					`  ✗ waiver expired ${b.waiver.expires}: ${b.suite} ${b.op} ${b.target}/${b.reference} — ${b.waiver.reason}`,
+				);
+			}
+		}
+		ratioBreaches = breaches.length - waived.length;
 		// --record --ratios refreshes SUGGESTIONS without overwriting ratios.json.
 		if (RECORD && suggestions.length) {
 			const sp = path.resolve(REPO, 'benchmarks/baselines/ratios.suggested.json');

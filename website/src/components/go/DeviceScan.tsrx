@@ -9,9 +9,11 @@
 // It is drawn dark-on-white in both themes. A QR code is scanned by a camera,
 // not read by a person, and inverting it on a dark page costs scans on readers
 // whose scanner does not handle inverted codes.
-import { useEffect, useState } from 'octane';
+'use strong';
 
-const LYNX_EXPLORER_GUIDE = 'https://lynx.dev/guide/start/quick-start';
+import { trustHTML, useEffect, useState, type TrustedHTML } from 'octane';
+
+const LYNX_EXPLORER_GUIDE = 'https://lynxjs.org/guide/start/quick-start.html';
 
 interface DeviceScanProps {
 	/** Absolute URL of the `.lynx.bundle` Lynx Explorer should open. */
@@ -19,7 +21,7 @@ interface DeviceScanProps {
 }
 
 export function DeviceScan(props: DeviceScanProps) @{
-	const [svg, setSvg] = useState('');
+	const [svg, setSvg] = useState<TrustedHTML | null>(null);
 	const [failed, setFailed] = useState(false);
 
 	// Explorer's fullscreen flag: without it the bundle renders inside the
@@ -28,43 +30,32 @@ export function DeviceScan(props: DeviceScanProps) @{
 	const target = props.url + '?fullscreen=true';
 
 	useEffect(() => {
+		// Vite needs this guard to exclude qrcode's Node dependencies.
+		// Their require shim breaks startup on Cloudflare Workers.
+		if (import.meta.env.SSR) return;
+
 		let live = true;
-		// The encoder is a page-weight cost only readers who open this tab pay.
-		import('qrcode').then(
-			(qrcode) => qrcode.default.toString(target, {
-				type: 'svg',
-				margin: 1,
-				errorCorrectionLevel: 'M',
-				color: { dark: '#16181d', light: '#ffffff' },
-			}),
-		).then((markup) => {
-			if (live) setSvg(markup);
-		}).catch(() => {
-			if (live) setFailed(true);
-		});
+		import('qrcode')
+			.then((qrcode) =>
+				qrcode.default.toString(target, {
+					type: 'svg',
+					margin: 1,
+					errorCorrectionLevel: 'M',
+					color: { dark: '#16181d', light: '#ffffff' },
+				}),
+			)
+			.then((markup) => {
+				if (live) setSvg(trustHTML(markup));
+			})
+			.catch(() => {
+				if (live) setFailed(true);
+			});
 		return () => {
 			live = false;
 		};
 	});
 
-	<div class="scan">
-		<div class="scan-card">
-			@if (svg) {
-				<div class="scan-code" dangerouslySetInnerHTML={{ __html: svg }}></div>
-			} @else {
-				<div class="scan-code scan-code-empty" aria-hidden="true"></div>
-			}
-		</div>
-		<p class="scan-lead">
-			{failed
-				? 'The QR code could not be generated. Open the bundle URL below in Lynx Explorer instead.'
-				: 'Scan with Lynx Explorer to run this example natively on your phone.'}
-		</p>
-		<p class="scan-url">{target}</p>
-		<a class="scan-link" href={LYNX_EXPLORER_GUIDE} target="_blank" rel="noreferrer">
-			Get Lynx Explorer ↗
-		</a>
-
+	<>
 		<style>
 			.scan {
 				display: flex;
@@ -118,5 +109,23 @@ export function DeviceScan(props: DeviceScanProps) @{
 				font-weight: 600;
 			}
 		</style>
-	</div>
+		<div class="scan">
+			<div class="scan-card">
+				@if (svg) {
+					<div class="scan-code" dangerouslySetInnerHTML={svg}></div>
+				} @else {
+					<div class="scan-code scan-code-empty" aria-hidden="true"></div>
+				}
+			</div>
+			<p class="scan-lead">
+				{failed
+					? 'The QR code could not be generated. Open the bundle URL below in Lynx Explorer instead.'
+					: 'Scan with Lynx Explorer to run this example natively on your phone.'}
+			</p>
+			<p class="scan-url">{target}</p>
+			<a class="scan-link" href={LYNX_EXPLORER_GUIDE} target="_blank" rel="noreferrer">
+				Get Lynx Explorer ↗
+			</a>
+		</div>
+	</>
 }

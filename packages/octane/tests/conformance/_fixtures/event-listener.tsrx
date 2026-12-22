@@ -1,11 +1,89 @@
 // Fixtures for conformance/event-listener.test.ts — port of
 // react-dom/src/__tests__/ReactDOMEventListener-test.js. Kept minimal: each
 // component models exactly the tree shape one React case dispatches into.
-import { useState } from 'octane';
+import { createPortal, useState } from 'octane';
 
 // Nested-root propagation (:32/:65) — one div per root, handler + name via props.
 export function RootDiv(props: { name: string; onOut: (e: Event) => void }) @{
-	<div class={props.name} onMouseOut={props.onOut}>{props.name}</div>
+	<div class={props.name} onMouseOut={props.onOut}>
+		{props.name}
+	</div>
+}
+
+export function PropagationTree(props: {
+	onParent?: (event: Event) => void;
+	onParentCapture?: (event: Event) => void;
+	onTarget?: (event: Event) => void;
+	onTargetCapture?: (event: Event) => void;
+}) @{
+	<section
+		class="propagation-parent"
+		onClick={props.onParent}
+		onClickCapture={props.onParentCapture}
+	>
+		<button
+			class="propagation-target"
+			onClick={props.onTarget}
+			onClickCapture={props.onTargetCapture}
+		>
+			Target
+		</button>
+	</section>
+}
+
+interface DeferredPortalProps {
+	target: Element;
+	register: (setVisible: (visible: boolean) => void) => void;
+	log: (label: string) => void;
+}
+
+function DeferredPortalChild(props: DeferredPortalProps) @{
+	const [visible, setVisible] = useState(false);
+	props.register(setVisible);
+	<>
+		@if (visible) {
+			<button
+				class="deferred-portal-target"
+				onClickCapture={() => props.log('target capture')}
+				onClick={() => props.log('target bubble')}
+				onAuxClick={() => props.log('target bubble')}
+			>
+				Portal target
+			</button>
+		}
+	</>
+}
+
+export function DeferredPortalEvents(props: DeferredPortalProps) @{
+	<section
+		class="deferred-portal-parent"
+		onClickCapture={() => props.log('logical capture')}
+		onClick={() => props.log('logical bubble')}
+		onAuxClick={() => props.log('logical bubble')}
+	>
+		{createPortal(<DeferredPortalChild {...props} />, props.target)}
+	</section>
+}
+
+interface ToggledDeferredPortalProps extends DeferredPortalProps {
+	open: boolean;
+}
+
+// The owner opens and closes the portal; the portal child reveals its content
+// later through its own state, so that content is resolved at event time.
+export function ToggledChildPortal(props: ToggledDeferredPortalProps) @{
+	<section class="deferred-portal-parent" onClick={() => props.log('logical bubble')}>
+		@if (props.open) {
+			<>{createPortal(<DeferredPortalChild {...props} />, props.target)}</>
+		}
+	</section>
+}
+
+// The same owner with the portal at value position (a `{expr}` hole).
+export function ToggledValuePortal(props: ToggledDeferredPortalProps) @{
+	<section class="deferred-portal-parent" onClick={() => props.log('logical bubble')}>
+		{props.open ? createPortal(<DeferredPortalChild {...props} />, props.target) : null}
+	</section>
 }
 
 // :106 — the clicked element is REMOVED by the update its own handler schedules.
@@ -28,15 +106,15 @@ export function BatchChild(props: {
 }) @{
 	const [state, setState] = useState('Child');
 	props.register(setState);
-	<span class="child-span" onClick={props.onEvent} onMouseOut={props.onEvent}>{state}</span>
+	<span class="child-span" onClick={props.onEvent} onMouseOut={props.onEvent}>
+		{state}
+	</span>
 }
 
 export function BatchParent(props: { onEvent: () => void }) @{
-	<section
-		class="parent-section"
-		onClick={props.onEvent}
-		onMouseOut={props.onEvent}
-	>{'Parent'}</section>
+	<section class="parent-section" onClick={props.onEvent} onMouseOut={props.onEvent}>
+		{'Parent'}
+	</section>
 }
 
 // :295 — single tree, handler on an ancestor, dispatch on the inner node.
@@ -81,7 +159,9 @@ export function NonBubblingPairs(props: { log: (s: string) => void }) @{
 		onClose={() => props.log('anc-close')}
 		onPlay={() => props.log('anc-play')}
 	>
-		<details class="det" onToggle={() => props.log('det-toggle')}>{'d'}</details>
+		<details class="det" onToggle={() => props.log('det-toggle')}>
+			{'d'}
+		</details>
 		<dialog
 			class="dlg"
 			onCancel={() => props.log('dlg-cancel')}
@@ -126,7 +206,9 @@ export function PlayCaptureTree(props: { log: (s: string) => void }) @{
 			<div
 				class="inner"
 				onPlayCapture={(e) => props.log('cap:' + (e.currentTarget as Element).className)}
-			>{'x'}</div>
+			>
+				{'x'}
+			</div>
 		</div>
 	</div>
 }
@@ -138,34 +220,36 @@ export function ScrollTreeFull(props: { log: (s: string) => void }) @{
 		onScroll={(e) => props.log('onScroll:bubble:' + (e.currentTarget as Element).className)}
 		onScrollCapture={(e) => props.log('onScroll:capture:' + (e.currentTarget as Element).className)}
 		onScrollEnd={(e) => props.log('onScrollEnd:bubble:' + (e.currentTarget as Element).className)}
-		onScrollEndCapture={(e) => props.log(
-			'onScrollEnd:capture:' + (e.currentTarget as Element).className,
-		)}
+		onScrollEndCapture={(e) =>
+			props.log('onScrollEnd:capture:' + (e.currentTarget as Element).className)
+		}
 	>
 		<div
 			class="parent"
 			onScroll={(e) => props.log('onScroll:bubble:' + (e.currentTarget as Element).className)}
-			onScrollCapture={(e) => props.log(
-				'onScroll:capture:' + (e.currentTarget as Element).className,
-			)}
+			onScrollCapture={(e) =>
+				props.log('onScroll:capture:' + (e.currentTarget as Element).className)
+			}
 			onScrollEnd={(e) => props.log('onScrollEnd:bubble:' + (e.currentTarget as Element).className)}
-			onScrollEndCapture={(e) => props.log(
-				'onScrollEnd:capture:' + (e.currentTarget as Element).className,
-			)}
+			onScrollEndCapture={(e) =>
+				props.log('onScrollEnd:capture:' + (e.currentTarget as Element).className)
+			}
 		>
 			<div
 				class="child"
 				onScroll={(e) => props.log('onScroll:bubble:' + (e.currentTarget as Element).className)}
-				onScrollCapture={(e) => props.log(
-					'onScroll:capture:' + (e.currentTarget as Element).className,
-				)}
-				onScrollEnd={(e) => props.log(
-					'onScrollEnd:bubble:' + (e.currentTarget as Element).className,
-				)}
-				onScrollEndCapture={(e) => props.log(
-					'onScrollEnd:capture:' + (e.currentTarget as Element).className,
-				)}
-			>{'c'}</div>
+				onScrollCapture={(e) =>
+					props.log('onScroll:capture:' + (e.currentTarget as Element).className)
+				}
+				onScrollEnd={(e) =>
+					props.log('onScrollEnd:bubble:' + (e.currentTarget as Element).className)
+				}
+				onScrollEndCapture={(e) =>
+					props.log('onScrollEnd:capture:' + (e.currentTarget as Element).className)
+				}
+			>
+				{'c'}
+			</div>
 		</div>
 	</div>
 }
@@ -177,20 +261,20 @@ export function ScrollTreeNoChild(props: { log: (s: string) => void }) @{
 		onScroll={(e) => props.log('onScroll:bubble:' + (e.currentTarget as Element).className)}
 		onScrollCapture={(e) => props.log('onScroll:capture:' + (e.currentTarget as Element).className)}
 		onScrollEnd={(e) => props.log('onScrollEnd:bubble:' + (e.currentTarget as Element).className)}
-		onScrollEndCapture={(e) => props.log(
-			'onScrollEnd:capture:' + (e.currentTarget as Element).className,
-		)}
+		onScrollEndCapture={(e) =>
+			props.log('onScrollEnd:capture:' + (e.currentTarget as Element).className)
+		}
 	>
 		<div
 			class="parent"
 			onScroll={(e) => props.log('onScroll:bubble:' + (e.currentTarget as Element).className)}
-			onScrollCapture={(e) => props.log(
-				'onScroll:capture:' + (e.currentTarget as Element).className,
-			)}
+			onScrollCapture={(e) =>
+				props.log('onScroll:capture:' + (e.currentTarget as Element).className)
+			}
 			onScrollEnd={(e) => props.log('onScrollEnd:bubble:' + (e.currentTarget as Element).className)}
-			onScrollEndCapture={(e) => props.log(
-				'onScrollEnd:capture:' + (e.currentTarget as Element).className,
-			)}
+			onScrollEndCapture={(e) =>
+				props.log('onScrollEnd:capture:' + (e.currentTarget as Element).className)
+			}
 		>
 			<div class="child">{'c'}</div>
 		</div>
@@ -225,7 +309,9 @@ export function ScrollSubscribe(props: {
 				onScrollCapture={props.onScrollCapture}
 				onScrollEnd={props.onScrollEnd}
 				onScrollEndCapture={props.onScrollEndCapture}
-			>{'c'}</div>
+			>
+				{'c'}
+			</div>
 		</div>
 	</div>
 }

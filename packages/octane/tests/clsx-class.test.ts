@@ -2,15 +2,20 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ServerRT from 'octane/server';
-import { mount } from './_helpers';
-import { loadCompiledFixtureSource } from './_server-fixture';
-import { hydrateRoot, flushSync, normalizeClass } from '../src/index.js';
+import { act, mount } from './_helpers';
+import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture';
+import { compile } from 'octane/compiler';
+import { createElement, flushSync, hydrateRoot, startTransition, use } from '../src/index.js';
+import { normalizeClass } from '../src/internal/client.js';
+import { theme } from './_fixtures/style-theme.tsrx';
+import { SpreadApplied } from './_fixtures/style-theme-consumer.tsrx';
 import {
 	ArrayClass,
 	ObjectClass,
 	NestedClass,
 	ClassNameArray,
 	SpreadClass,
+	SpreadClassInSvg,
 	ExplicitThenSpreadClass,
 	SpreadThenExplicitClass,
 	MultipleClassSpreads,
@@ -19,6 +24,21 @@ import {
 	ScopedArray,
 	ScopedNullish,
 } from './_fixtures/clsx-class.tsrx';
+
+const SpreadGate = (props: { value: unknown; gate?: PromiseLike<unknown> }) =>
+	createElement(
+		'section',
+		null,
+		createElement(SpreadClass, { class: props.value }),
+		props.gate ? createElement(SpreadGateBoundary, { promise: props.gate }) : null,
+	);
+
+const DescriptorClass = (props: { value: unknown }) => createElement('div', { class: props.value });
+
+const SpreadGateBoundary = (props: { promise: PromiseLike<unknown> }) => {
+	use(props.promise);
+	return null;
+};
 
 // clsx-style `class` / `className` composition (strings, numbers, arrays, objects, and
 // any nesting). Intentional divergence from React, which coerces an array className to a
@@ -103,6 +123,123 @@ describe('clsx class composition — client mount', () => {
 		r.unmount();
 	});
 
+	it.each([
+		['HTML', SpreadClass, 'div'],
+		['SVG', SpreadClassInSvg, 'svg'],
+	] as const)(
+		'avoids equivalent spread writes and reasserts edits on %s',
+		(_kind, Body, selector) => {
+			const r = mount(Body as any, { class: ['base', { active: true }] });
+			const element = r.find(selector);
+			const observer = new MutationObserver(() => {});
+			observer.observe(element, { attributes: true, attributeFilter: ['class'] });
+			try {
+				r.update(Body as any, { class: ['base', 'active'] });
+				expect(r.find(selector)).toBe(element);
+				expect(element.getAttribute('class')).toBe('base active');
+				expect(observer.takeRecords()).toHaveLength(0);
+
+				element.setAttribute('class', 'external');
+				observer.takeRecords();
+				r.update(Body as any, { class: ['base', 'active'] });
+				expect(element.getAttribute('class')).toBe('base active');
+				expect(observer.takeRecords()).toHaveLength(1);
+			} finally {
+				observer.disconnect();
+				r.unmount();
+			}
+		},
+	);
+
+	it('does not reread a retained spread class object on a later update', () => {
+		let reads = 0;
+		const active = Object.create(null);
+		Object.defineProperty(active, 'active', {
+			enumerable: true,
+			get() {
+				reads++;
+				if (reads > 1) throw new Error('retained class object was read again');
+				return true;
+			},
+		});
+		const initialClass = ['base', active];
+		const r = mount(SpreadClass, { class: initialClass });
+		const div = r.find('div');
+		const observer = new MutationObserver(() => {});
+		observer.observe(div, { attributes: true, attributeFilter: ['class'] });
+		try {
+			expect(div.className).toBe('base active');
+			r.update(SpreadClass, { class: initialClass });
+			expect(observer.takeRecords()).toHaveLength(0);
+
+			r.update(SpreadClass, { class: ['base', 'active'] });
+			expect(div.className).toBe('base active');
+			expect(observer.takeRecords()).toHaveLength(0);
+			expect(reads).toBe(1);
+
+			r.update(SpreadClass, { class: ['base', 'selected'] });
+			expect(div.className).toBe('base selected');
+			expect(reads).toBe(1);
+			expect(observer.takeRecords()).toHaveLength(1);
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
+	});
+
+	it('keeps absent and empty spread classes distinct', () => {
+		const r = mount(SpreadClass, { class: '' });
+		const div = r.find('div');
+		const observer = new MutationObserver(() => {});
+		observer.observe(div, { attributes: true, attributeFilter: ['class'] });
+		try {
+			r.update(SpreadClass, { class: null });
+			expect(div.hasAttribute('class')).toBe(false);
+			expect(observer.takeRecords()).toHaveLength(1);
+
+			r.update(SpreadClass, { class: '' });
+			expect(div.getAttribute('class')).toBe('');
+			expect(div.hasAttribute('class')).toBe(true);
+			expect(observer.takeRecords()).toHaveLength(1);
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
+	});
+
+	it('reasserts a staged spread class after an external edit', async () => {
+		let resolveGate!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			resolveGate = resolve;
+		});
+		const r = mount(SpreadGate, { value: ['base', { active: true }] });
+		const div = r.find('div');
+		const records: MutationRecord[] = [];
+		const observer = new MutationObserver((batch) => records.push(...batch));
+		observer.observe(div, { attributes: true, attributeFilter: ['class'] });
+		const mutations = () => {
+			records.push(...observer.takeRecords());
+			return records.splice(0);
+		};
+		try {
+			await act(() => {
+				startTransition(() => r.root.render(SpreadGate, { value: ['base', 'active'], gate }));
+			});
+			expect(div.getAttribute('class')).toBe('base active');
+			expect(mutations()).toHaveLength(0);
+
+			div.setAttribute('class', 'external');
+			expect(mutations()).toHaveLength(1);
+			await act(async () => resolveGate());
+			expect(r.find('div')).toBe(div);
+			expect(div.getAttribute('class')).toBe('base active');
+			expect(mutations()).toHaveLength(1);
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
+	});
+
 	it('a later spread supplies the final composed class', () => {
 		const r = mount(ExplicitThenSpreadClass, {
 			href: '/story',
@@ -147,6 +284,17 @@ describe('clsx class composition — client mount', () => {
 		r.unmount();
 	});
 
+	it('updates class values on descriptor hosts', () => {
+		const r = mount(DescriptorClass, { value: ['base', 'active'] });
+		const div = r.find('div');
+		try {
+			r.update(DescriptorClass, { value: ['base', 'selected'] });
+			expect(div.className).toBe('base selected');
+		} finally {
+			r.unmount();
+		}
+	});
+
 	it('recomposes across updates', () => {
 		const r = mount(Toggling);
 		expect(r.find('#btn').className).toBe('btn');
@@ -155,6 +303,54 @@ describe('clsx class composition — client mount', () => {
 		r.click('#btn');
 		expect(r.find('#btn').className).toBe('btn');
 		r.unmount();
+	});
+
+	it('writes a composed object class only when its value changes', () => {
+		const r = mount(ObjectClass, { active: true, disabled: false });
+		const div = r.find('div');
+		const observer = new MutationObserver(() => {});
+		observer.observe(div, { attributes: true, attributeFilter: ['class'] });
+		try {
+			r.update(ObjectClass, { active: true, disabled: false });
+			expect(r.find('div')).toBe(div);
+			expect(div.getAttribute('class')).toBe('active');
+			expect(observer.takeRecords()).toHaveLength(0);
+
+			r.update(ObjectClass, { active: false, disabled: true });
+			expect(div.getAttribute('class')).toBe('disabled');
+			expect(observer.takeRecords()).toHaveLength(1);
+
+			r.update(ObjectClass, { active: false, disabled: false });
+			expect(div.getAttribute('class')).toBe('');
+			expect(div.hasAttribute('class')).toBe(true);
+			expect(observer.takeRecords()).toHaveLength(1);
+
+			r.update(ObjectClass, { active: false, disabled: false });
+			expect(observer.takeRecords()).toHaveLength(0);
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
+	});
+
+	it('writes a composed array class only when its value changes on SVG', () => {
+		const r = mount(SvgClass, { on: true });
+		const svg = r.find('svg');
+		const observer = new MutationObserver(() => {});
+		observer.observe(svg, { attributes: true, attributeFilter: ['class'] });
+		try {
+			r.update(SvgClass, { on: true });
+			expect(r.find('svg')).toBe(svg);
+			expect(svg.getAttribute('class')).toBe('a b');
+			expect(observer.takeRecords()).toHaveLength(0);
+
+			r.update(SvgClass, { on: false });
+			expect(svg.getAttribute('class')).toBe('a');
+			expect(observer.takeRecords()).toHaveLength(1);
+		} finally {
+			observer.disconnect();
+			r.unmount();
+		}
 	});
 
 	it('scoped component composes the array AND appends the scope hash', () => {
@@ -214,7 +410,9 @@ describe('clsx class composition — SSR output', () => {
 			href: '/story',
 			attrs: { className: ['spread', { active: true }], 'data-style-src': 'title-link' },
 		});
-		expect(html).toBe('<a href="/story" class="spread active" data-style-src="title-link">x</a>');
+		expect(html).toBe(
+			'<!--3--><a href="/story" class="spread active" data-style-src="title-link">x</a>',
+		);
 	});
 
 	it('serialises one effective class at its authored position after a spread', async () => {
@@ -222,7 +420,7 @@ describe('clsx class composition — SSR output', () => {
 			attrs: { className: ['spread', { active: true }], 'data-first': 'one' },
 			cls: ['final', { selected: true }],
 		});
-		expect(html).toBe('<div data-first="one" class="final selected">x</div>');
+		expect(html).toBe('<!--3--><div data-first="one" class="final selected">x</div>');
 	});
 
 	it('serialises one final class across multiple spreads', async () => {
@@ -232,7 +430,7 @@ describe('clsx class composition — SSR output', () => {
 			second: { class: ['last', { active: true }], 'data-second': 'two' },
 		});
 		expect(html).toBe(
-			'<div class="last active" data-first="one" data-own="own" data-second="two">x</div>',
+			'<!--3--><div class="last active" data-first="one" data-own="own" data-second="two">x</div>',
 		);
 	});
 
@@ -298,17 +496,24 @@ describe('clsx class composition — hydration parity', () => {
 		return serverElement;
 	}
 
-	async function hydrateStaticFallbackMismatch(
+	/**
+	 * Hydrates over a server anchor whose class differs from the client's. As in
+	 * React 19, hydration never patches an attribute: the server's class stays,
+	 * unwritten, and a development compile warns once that it won't be patched
+	 * up. The next client change to the class writes it.
+	 */
+	async function hydrateClassMismatch(
 		serverProps: Record<string, unknown>,
 		clientProps: Record<string, unknown>,
 		expectedServerClass: string,
 		tamperedClass?: string,
-	): Promise<Element> {
+	): Promise<{ serverAnchor: Element; root: ReturnType<typeof hydrateRoot> }> {
 		const { html } = await ServerRT.renderToString(server.ExplicitThenSpreadClass, serverProps);
 		container.innerHTML = html;
 		const serverAnchor = container.querySelector('a')!;
 		expect(serverAnchor.getAttribute('class')).toBe(expectedServerClass);
 		if (tamperedClass !== undefined) serverAnchor.setAttribute('class', tamperedClass);
+		const keptClass = serverAnchor.getAttribute('class');
 
 		const observer = new MutationObserver(() => {});
 		observer.observe(serverAnchor, {
@@ -317,7 +522,10 @@ describe('clsx class composition — hydration parity', () => {
 			attributeOldValue: true,
 		});
 
-		hydrateRoot(container, client.ExplicitThenSpreadClass, clientProps);
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(container, client.ExplicitThenSpreadClass, clientProps, {
+			onRecoverableError: (error) => recoverable.push(error),
+		});
 		flushSync(() => {});
 		const classMutations = observer.takeRecords();
 		observer.disconnect();
@@ -325,11 +533,12 @@ describe('clsx class composition — hydration parity', () => {
 		const warnings = errSpy.mock.calls
 			.map((c) => String(c[0]))
 			.filter((m) => m.includes('hydration'));
-		expect(warnings).toHaveLength(PROD_COMPILE ? 0 : 1);
+		expect(warnings).toEqual(PROD_COMPILE ? [] : [expect.stringContaining("won't be patched up")]);
 		expect(container.querySelector('a')).toBe(serverAnchor);
-		expect(serverAnchor.getAttribute('class')).toBe('story-title');
-		expect(classMutations).toHaveLength(1);
-		return serverAnchor;
+		expect(serverAnchor.getAttribute('class')).toBe(keptClass);
+		expect(classMutations).toHaveLength(0);
+		expect(recoverable).toEqual([]);
+		return { serverAnchor, root };
 	}
 
 	it('adopts a composed array class with no mismatch', async () => {
@@ -373,7 +582,7 @@ describe('clsx class composition — hydration parity', () => {
 		expect(serverAnchor.getAttribute('data-style-src')).toBe('title-link');
 	});
 
-	it('warns and restores the static class when the client spread removes server class', async () => {
+	it('keeps the server class when the client spread removes it, until the class next changes', async () => {
 		const serverProps = {
 			href: '/story',
 			attrs: { className: ['spread', { active: true }], 'data-style-src': 'title-link' },
@@ -382,20 +591,31 @@ describe('clsx class composition — hydration parity', () => {
 			href: '/story',
 			attrs: { 'data-style-src': 'title-link' },
 		};
-		const serverAnchor = await hydrateStaticFallbackMismatch(
+		const { serverAnchor, root } = await hydrateClassMismatch(
 			serverProps,
 			clientProps,
 			'spread active',
 		);
+		expect(serverAnchor.getAttribute('class')).toBe('spread active');
 		expect(serverAnchor.getAttribute('data-style-src')).toBe('title-link');
+
+		flushSync(() =>
+			root.render(client.ExplicitThenSpreadClass, {
+				href: '/story',
+				attrs: { className: 'next', 'data-style-src': 'title-link' },
+			}),
+		);
+		expect(container.querySelector('a')).toBe(serverAnchor);
+		expect(serverAnchor.getAttribute('class')).toBe('next');
 	});
 
-	it('warns and restores the static class when matching server markup was tampered', async () => {
+	it('keeps a tampered server class when the markup otherwise matches', async () => {
 		const props = {
 			href: '/story',
 			attrs: { 'data-style-src': 'title-link' },
 		};
-		await hydrateStaticFallbackMismatch(props, props, 'story-title', 'tampered');
+		const { serverAnchor } = await hydrateClassMismatch(props, props, 'story-title', 'tampered');
+		expect(serverAnchor.getAttribute('class')).toBe('tampered');
 	});
 
 	it('adopts the effective class when an explicit class follows a spread', async () => {
@@ -439,5 +659,70 @@ describe('clsx class composition — hydration parity', () => {
 		expect(container.querySelector('div')!.className).toMatch(/^a tsrx-[0-9a-f]+$/);
 		const warned = errSpy.mock.calls.map((c) => String(c[0])).some((m) => m.includes('hydration'));
 		expect(warned).toBe(false);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RFC tsrx-org/RFCs#1: a dynamic class under a spread, inside a scope applying
+// an IMPORTED theme, composes as `normalizeClass(value)`, the enclosing scope
+// hashes, then the runtime `theme.$class` read — identically on both sides.
+// ---------------------------------------------------------------------------
+
+const THEME_FIXTURE = 'packages/octane/tests/_fixtures/style-theme.tsrx';
+const CONSUMER_FIXTURE = 'packages/octane/tests/_fixtures/style-theme-consumer.tsrx';
+
+describe('clsx class composition — scope hashes and an imported theme', () => {
+	it('client: spread + array class + theme.$class compose in that order', () => {
+		const r = mount(SpreadApplied, { attrs: { 'data-x': '1' }, cond: true });
+		const div = r.find('#sa-host');
+		expect(div.getAttribute('data-x')).toBe('1');
+		const themeHashes = theme.$class.split(' ');
+		const hash = Array.from(div.classList).find(
+			(c) => c.startsWith('tsrx-') && !themeHashes.includes(c),
+		)!;
+		expect(hash).toBeTruthy();
+		expect(div.className).toBe(`sa on ${hash} ${theme.$class}`);
+		expect(getComputedStyle(div).padding).toBe('1px');
+		r.update(SpreadApplied, { attrs: { 'data-x': '2' }, cond: false });
+		expect(div.getAttribute('data-x')).toBe('2');
+		expect(div.className).toBe(`sa ${hash} ${theme.$class}`);
+		r.unmount();
+	});
+
+	it('compiles to a normalizeClass wrap, then the scope hash, then the theme.$class read', () => {
+		const source = `import { theme } from './theme.tsrx';
+export function S(props) @{
+	<>
+		<style apply={theme}>.sa { padding: 1px; }</style>
+		<div {...props.attrs} class={['a', props.cond && 'b']}>{'x'}</div>
+	</>
+}`;
+		for (const options of [{}, { hmr: false }, { mode: 'server' as const }]) {
+			const { code } = compile(source, 'spread-applied.tsrx', options);
+			expect(code).toMatch(
+				/`\$\{_\$normalizeClass\(\['a', props\.cond && 'b'\]\)\} tsrx-[0-9a-f]+ \$\{theme\.\$class\}`/,
+			);
+		}
+	});
+
+	it('SSR serialises the same composed class as the client', async () => {
+		// Root-relative ids, like the plugin's: hashes derive from positions.
+		const serverTheme = loadServerFixture(THEME_FIXTURE);
+		const server = loadServerFixture(CONSUMER_FIXTURE, {
+			runtimeModules: { './style-theme.tsrx': serverTheme },
+		});
+		// Both compiles derive the theme's `$class` from the same positions.
+		expect(serverTheme.theme.$class).toBe(theme.$class);
+		const { html, css } = await ServerRT.renderToString(server.SpreadApplied, {
+			attrs: { 'data-x': '1' },
+			cond: true,
+		});
+		const hash = html.match(/class="sa on (tsrx-[0-9a-f]+) /)![1];
+		expect(html).toContain(`data-x="1" class="sa on ${hash} ${theme.$class}"`);
+		expect(css).toContain(`.sa.${hash}`);
+
+		const r = mount(SpreadApplied, { attrs: { 'data-x': '1' }, cond: true });
+		expect(r.find('#sa-host').className).toBe(`sa on ${hash} ${theme.$class}`);
+		r.unmount();
 	});
 });

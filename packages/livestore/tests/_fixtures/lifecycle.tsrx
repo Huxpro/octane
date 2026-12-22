@@ -107,7 +107,9 @@ function StoreWithActionState(props: { options: RegistryStoreOptions<any> }) @{
 		});
 	}
 	<div>
-		<button id="submit" onClick={onSubmit}>{'Submit'}</button>
+		<button id="submit" onClick={onSubmit}>
+			{'Submit'}
+		</button>
 		<div id="state">{(state ?? 'none') as string}</div>
 		<div id="pending">{String(isPending)}</div>
 	</div>
@@ -120,6 +122,34 @@ export function SuspenseStoreWithActionState(props: {
 	<StoreRegistryProvider storeRegistry={props.registry}>
 		@try {
 			<StoreWithActionState options={props.options} />
+		} @pending {
+			<div id="fallback">{'loading'}</div>
+		}
+	</StoreRegistryProvider>
+}
+
+function TwoStoreValues(props: {
+	first: RegistryStoreOptions<any>;
+	second: RegistryStoreOptions<any>;
+	log: (entry: string) => void;
+}) @{
+	const first = useStore(props.first);
+	const second = useStore(props.second);
+	const ids = `${(first as any).storeId}|${(second as any).storeId}`;
+	props.log(ids);
+	<div id="stores">{ids}</div>
+}
+
+/** Two sequential useStore calls in one component, under one Suspense boundary. */
+export function SuspenseTwoStoreReader(props: {
+	registry: StoreRegistry;
+	first: RegistryStoreOptions<any>;
+	second: RegistryStoreOptions<any>;
+	log: (entry: string) => void;
+}) @{
+	<StoreRegistryProvider storeRegistry={props.registry}>
+		@try {
+			<TwoStoreValues first={props.first} second={props.second} log={props.log} />
 		} @pending {
 			<div id="fallback">{'loading'}</div>
 		}

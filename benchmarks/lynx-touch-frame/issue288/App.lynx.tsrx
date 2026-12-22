@@ -12,13 +12,10 @@ interface BenchRow {
 	readonly label: string;
 }
 
-const ROWS: readonly BenchRow[] = Array.from(
-	{ length: __ISSUE288_ROWS__ },
-	(_, index) => ({
-		id: index + 1,
-		label: `Context row ${index + 1}`,
-	}),
-);
+const ROWS: readonly BenchRow[] = Array.from({ length: __ISSUE288_ROWS__ }, (_, index) => ({
+	id: index + 1,
+	label: `Context row ${index + 1}`,
+}));
 const CONSUMER = Math.floor(__ISSUE288_ROWS__ / 2);
 const Tone = createContext('light');
 
@@ -120,8 +117,8 @@ export function App() @{
 				if (__ISSUE288_PROFILE__) {
 					lynx.performance.profileMark(`Issue288::${__ISSUE288_ARM__}::changed-vsync`);
 				}
-				throw new Error(`ISSUE288_SAMPLE ${
-					JSON.stringify({
+				throw new Error(
+					`ISSUE288_SAMPLE ${JSON.stringify({
 						protocol: 'octane-issue288-native-context-v1',
 						arm: __ISSUE288_ARM__,
 						rows: __ISSUE288_ROWS__,
@@ -133,8 +130,8 @@ export function App() @{
 						after,
 						clock: 'lynx-event-epoch-ms-to-raf-uptime-ms-with-android-platform-calibration',
 						observer: 'mts-capture-touchstart-raf-predicate',
-					})
-				}`);
+					})}`,
+				);
 			}
 			if (changedFrameOrdinal >= 120) {
 				throw new Error('ISSUE288_OBSERVER_FAILURE context predicate unchanged after 120 VSYNCs');
@@ -156,16 +153,14 @@ export function App() @{
 			<view id="issue288-toggle" class="issue288-toggle" bindtouchstart={toggleTone}>
 				<text class="issue288-toggle-label">Toggle deep context</text>
 			</view>
-			<text
-				class="issue288-meta"
-			>{`${__ISSUE288_ARM__} · ${__ISSUE288_ROWS__} rows · depth ${__ISSUE288_DEPTH__}`}</text>
+			<text class="issue288-meta">{`${__ISSUE288_ARM__} · ${__ISSUE288_ROWS__} rows · depth ${__ISSUE288_DEPTH__}`}</text>
 		</view>
-		<Tone.Provider value={tone}>
+		<Tone value={tone}>
 			<view class="context-table">
 				@for (const row of ROWS; key row.id) {
 					<MemoContextRow row={row} consumer={consumer} depth={depth} leafRef={leafRef} />
 				}
 			</view>
-		</Tone.Provider>
+		</Tone>
 	</view>
 }
