@@ -17,7 +17,8 @@ Every `*.md` here is `analyze.mjs` output over the `*.ndjson` next to it; the
 `*.summary.json` files are the `--baseline` inputs for a rerun. Ratios are
 ours/peer, geometric mean of per-round pairs, 95% bootstrap CI over rounds;
 `within noise` means the ratio is inside the widest A/A deviation. The raw
-per-session logs (`*.raw/*.log.gz`) are not committed; the `raw` field of every
+per-session logs (`*.raw/*.log.gz`, 1.1 MB packed) are not committed: they are in
+Owl external memory `lynx-native-local-2026-12-20-raw-logs`. The `raw` field of every
 record names its file.
 
 ## What is valid
