@@ -20,6 +20,7 @@ import {
 	LYNX_NEGOTIATED_HOST_CAPABILITY_NAMES,
 	LYNX_STATIC_HOST_CAPABILITIES,
 } from '../src/compiler/host-classification.js';
+import { BUILD_TIME_LOWERING_DRIVER } from '../src/compiler/derive-program.js';
 import { createLynxClientDriver, type LynxClientContainer } from '../src/core/client-driver.js';
 import { createLynxNativeResource, isLynxNativeResource } from '../src/resource.js';
 
@@ -232,5 +233,69 @@ describe('Lynx host classification parity with the run-time driver', () => {
 			}
 		}
 		expect(seen).toEqual(new Set(['resource', 'main-thread', 'value']));
+	});
+});
+
+// The classification functions agreeing is not enough: the build-time driver
+// assembles its own `encode` from them, with one deliberate exception. Ask that
+// driver itself, so a branch it gets wrong — a resource under an ordinary prop
+// left as a value, a `main-thread:` prop sent through the resource path — is
+// red even while every function it reads still agrees.
+describe('the build-time lowering driver against the run-time driver', () => {
+	const createResourceHandle = (id: string | number) => ({ handle: id }) as never;
+	const context = <C>(name: string, value: unknown) =>
+		({
+			container: undefined as never,
+			renderer: 'lynx',
+			hostType: 'view',
+			name,
+			value,
+			createResourceHandle,
+		}) as UniversalHostPropCodecContext<C>;
+	const resource = createLynxNativeResource('image');
+	const values: unknown[] = ['text', 7, true, { nested: 1 }, resource, function notAWorklet() {}];
+
+	it('encodes every ordinary prop exactly as the run-time driver does', () => {
+		const runtime = driver.props!.encode;
+		const buildTime = BUILD_TIME_LOWERING_DRIVER.props!.encode;
+		const kinds = new Set<string>();
+		for (const name of ALL_PROP_NAMES) {
+			if (name.startsWith('main-thread:')) continue;
+			for (const value of values) {
+				const encoded = buildTime(context<never>(name, value));
+				kinds.add(encoded.kind);
+				expect(encoded, `${name} = ${String(value)}`).toEqual(
+					runtime(context<LynxClientContainer>(name, value)),
+				);
+			}
+		}
+		expect(kinds).toEqual(new Set(['resource', 'value']));
+	});
+
+	it('keeps every `main-thread:` prop as its own value, resources included', () => {
+		const buildTime = BUILD_TIME_LOWERING_DRIVER.props!.encode;
+		for (const name of ['main-thread:bindtap', 'main-thread:style', 'main-thread:ref']) {
+			for (const value of values) {
+				const encoded = buildTime(context<never>(name, value));
+				expect(encoded.kind, name).toBe('value');
+				expect((encoded as { value: unknown }).value, name).toBe(value);
+			}
+		}
+	});
+
+	it('classifies events with the run-time driver', () => {
+		const classify = BUILD_TIME_LOWERING_DRIVER.events!.classify;
+		for (const name of ALL_PROP_NAMES) {
+			expect(classify(name), name).toEqual(driver.events!.classify(name));
+		}
+	});
+
+	it('claims the run-time capabilities, with only template program mount forced on', () => {
+		const runtime = driver.capabilities! as Readonly<Record<string, unknown>>;
+		const buildTime = BUILD_TIME_LOWERING_DRIVER.capabilities! as Readonly<Record<string, unknown>>;
+		expect(Object.keys(buildTime).sort()).toEqual(Object.keys(runtime).sort());
+		for (const name of Object.keys(runtime)) {
+			expect(buildTime[name], name).toBe(name === 'templateProgramMount' ? true : runtime[name]);
+		}
 	});
 });

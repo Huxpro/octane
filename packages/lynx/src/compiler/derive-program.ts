@@ -170,10 +170,10 @@ const EVERY_SLOT_HOLE_IS_A_RANGE = (): boolean => true;
  * values. Placement is this backend's own `COMPILED_TEMPLATE_HOSTS` above; the
  * other three come from `host-classification.ts`, data the run-time driver also
  * answers from (see its header for the parity gate while there are two
- * copies). Nothing else on a driver — portals,
- * attachments, update classification, batches, public instances — is reachable
- * from a build-time lowering, and the members the type requires refuse loudly so
- * a path that did reach for one fails here rather than deriving against a stub.
+ * copies). Nothing else on a driver — portals, attachments, update
+ * classification, batches, public instances — is reachable from a build-time
+ * lowering, and the members the type requires refuse loudly so a path that did
+ * reach for one fails here rather than deriving against a stub.
  *
  * Capabilities negotiated with a main thread at mount all read `false`, as they
  * do on a driver built without a container, except `templateProgramMount`.
@@ -185,7 +185,10 @@ const EVERY_SLOT_HOLE_IS_A_RANGE = (): boolean => true;
  *
  * Compiler-authored `main-thread:` props are the one encoding exception: keep
  * their transport descriptors in resident slots so the compact product can
- * validate and activate them after crossing threads.
+ * validate and activate them after crossing threads. Every other prop encodes
+ * exactly as the run-time driver encodes it; the parity test asks this driver
+ * itself, not only the classification it is built from, so the exception is
+ * the only difference it allows.
  */
 const BUILD_TIME_CAPABILITIES: UniversalHostCapabilities = Object.freeze({
 	...LYNX_STATIC_HOST_CAPABILITIES,
@@ -197,7 +200,8 @@ function refuseBuildTimeDriverMember(): never {
 	throw new Error('The Lynx build-time lowering driver has no container to act on.');
 }
 
-const BUILD_TIME_LOWERING_DRIVER: UniversalHostDriver<never, never> = Object.freeze({
+/** @internal Exported for the parity test; not re-exported from `index.ts`. */
+export const BUILD_TIME_LOWERING_DRIVER: UniversalHostDriver<never, never> = Object.freeze({
 	id: LYNX_TRANSPORT_RENDERER,
 	capabilities: BUILD_TIME_CAPABILITIES,
 	templates: COMPILED_TEMPLATE_HOSTS,

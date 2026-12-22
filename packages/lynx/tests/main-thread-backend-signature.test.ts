@@ -45,7 +45,7 @@ describe('the main-thread backend signature', () => {
 	it('names the emitter that is actually here', () => {
 		expect(signature).toBe('lynx-main-thread-program/36');
 		expect(backendDigest()).toBe(
-			'cad7b2eb6f700eb5789ca39c5d79a97a29d5c37572399ee4bae84768386789ca',
+			'9e9ab120a238bc1a82602671bc1c60082421a8ccefac8eb5221de9f55e74f7cc',
 		);
 	});
 
