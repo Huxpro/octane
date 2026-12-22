@@ -1,0 +1,57 @@
+{
+  "description": "Universal modules that production Lynx bundles still ship. This list only shrinks: universal-reachability.test.ts fails when a module appears that is not listed, and when a listed module disappears. Remove entries as the dependencies go; never add one.",
+  "scenarios": {
+    "compiled-program": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-kernel.ts",
+        "packages/octane/src/universal-native.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    },
+    "compiled-program-thread-functions": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-kernel.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": [
+        "packages/lynx/src/core/first-screen.ts",
+        "packages/lynx/src/main-renderer.ts"
+      ]
+    },
+    "compiled-program-host-refs": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-kernel.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    },
+    "compiled-program-native-list": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-kernel.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    }
+  }
+}
