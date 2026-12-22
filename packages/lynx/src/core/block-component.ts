@@ -1015,9 +1015,42 @@ export function lynxBlockProgramForComponent<Props>(
 	let preparedDirty: {
 		readonly generation: number;
 		readonly computationGeneration: number;
+		readonly dirtyAborts: number;
 		readonly outputs: ReadonlyMap<number, unknown>;
 		readonly transaction: UniversalHookScopePrepared;
 	} | null = null;
+	/**
+	 * The cells a sent dirty replay consumed, while its frame awaits ACK.
+	 *
+	 * A replay keeps its consumed updates in the scope's draft until ACK, so the
+	 * scope's committed cells do not show them yet. A draft prepared beside that
+	 * frame therefore also re-projects these cells: their queued updates are
+	 * still unspliced, so the draft reads the values the sent frame painted, and
+	 * at commit the scope rebases their consumption onto the already-published
+	 * prefix (it consumes nothing twice). Without it the draft would read, and
+	 * on commit republish, the cells from before the sent frame.
+	 *
+	 * A full render in flight needs no entry: its ACK advances
+	 * `liveComputationGeneration`, which already discards the draft.
+	 */
+	let inFlightDirtySlots: Iterable<unknown> | null = null;
+	/**
+	 * Rejected dirty frames. A rejected frame leaves its updates queued, so a
+	 * draft that re-projected its cells (above) would publish state whose
+	 * outputs no frame carried; such a draft is discarded instead.
+	 */
+	let dirtyAborts = 0;
+	const sendDirty = (context: LynxBlockProgramContext, slots: Iterable<unknown>): void => {
+		inFlightDirtySlots = slots;
+		const settle = (): void => {
+			if (inFlightDirtySlots === slots) inFlightDirtySlots = null;
+		};
+		context.afterCommit(settle);
+		context.afterAbort(() => {
+			settle();
+			dirtyAborts++;
+		});
+	};
 	let preparationError: unknown = null;
 	let transitionRenderQueued = false;
 	const transitionWorkScopes = LYNX_BLOCK_TRANSITIONS ? new Set<UniversalHookScope>() : null;
@@ -1375,11 +1408,13 @@ export function lynxBlockProgramForComponent<Props>(
 				if (
 					candidate !== null &&
 					candidate.generation === generation &&
-					candidate.computationGeneration === liveComputationGeneration
+					candidate.computationGeneration === liveComputationGeneration &&
+					candidate.dirtyAborts === dirtyAborts
 				) {
 					context.afterAbort(() => candidate.transaction.abort());
 					context.afterCommit(() => candidate.transaction.commit());
 					applyDirtyOutputs(context, candidate.outputs);
+					sendDirty(context, scheduled!);
 					return;
 				}
 				candidate?.transaction.abort();
@@ -4105,6 +4140,7 @@ export function lynxBlockProgramForComponent<Props>(
 			context.afterAbort(() => cells.abort());
 			applyDirtyOutputs(context, outputs);
 			context.afterCommit(() => cells.commit());
+			sendDirty(context, slots);
 			return true;
 		} catch (error) {
 			cells.abort();
@@ -4112,21 +4148,46 @@ export function lynxBlockProgramForComponent<Props>(
 		}
 	};
 
-	/** Compute a scalar hook draft while an older physical frame awaits ACK. */
+	/** Compute a dirty hook draft while an older physical frame awaits ACK. */
 	const prepareDirtyComputations = (generation: number, slots: readonly unknown[]) => {
 		const cells = scope;
 		if (cells === null || liveComputations.length === 0 || prepared === null || block === null) {
 			return null;
 		}
 		let outputs: Map<number, unknown> | undefined;
-		const transaction = cells.prepareDirty(slots, (sources) => {
-			outputs = selectDirtyOutputs(sources);
+		// Re-project the sent replay's cells too (see `inFlightDirtySlots`), but
+		// select computations by this update's cells only: the sent frame already
+		// carries every output that reads nothing else.
+		let projected = slots;
+		const inFlight = inFlightDirtySlots;
+		if (inFlight !== null) {
+			// A transition lane queued on a cell the sent frame consumed is rewritten
+			// when that frame commits, so a draft's lane bookkeeping would be stale.
+			// Leave such an update to the serialized render after the ACK.
+			// Defensive: no known sequence reaches this, and it only covers
+			// transitions already queued when the draft is prepared. A transition
+			// queued after preparation does not discard the draft.
+			if (LYNX_BLOCK_TRANSITIONS && cells.hasTransitionWork()) return null;
+			for (const slot of inFlight) {
+				if (slots.includes(slot)) continue;
+				if (projected === slots) projected = [...slots];
+				(projected as unknown[]).push(slot);
+			}
+		}
+		const transaction = cells.prepareDirty(projected, (sources) => {
+			outputs = selectDirtyOutputs(projected === slots ? sources : sources.slice(0, slots.length));
 		});
 		if (transaction === null || outputs === undefined) {
 			transaction?.abort();
 			return null;
 		}
-		return { generation, computationGeneration: liveComputationGeneration, outputs, transaction };
+		return {
+			generation,
+			computationGeneration: liveComputationGeneration,
+			dirtyAborts,
+			outputs,
+			transaction,
+		};
 	};
 
 	/**

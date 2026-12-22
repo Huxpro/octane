@@ -46,11 +46,16 @@ export interface Tap {
  * before the next tap. With it, each later tap lands while the previous tap's
  * frame is still unacknowledged, so the core prepares that update off the ACK
  * queue (the draft path) instead of computing it when its turn comes.
+ *
+ * `pipeline` (with `overlap`) acknowledges the older frame after each later
+ * tap, so every tap from the third on lands while the frame of the tap before
+ * it, itself sent from an adopted draft, awaits its ACK.
  */
 export interface DiscoveryStep {
 	readonly label: string;
 	readonly taps: readonly (readonly number[])[];
 	readonly overlap?: boolean;
+	readonly pipeline?: boolean;
 	/**
 	 * The taps write only state owned below the root (a row's, a child's), so a
 	 * full render of the step need not rerun the root.
@@ -200,6 +205,7 @@ export async function runDiscovery<Props>(
 			}
 			deliver(step.taps[index]!);
 			if (step.overlap && index < step.taps.length - 1) {
+				if (step.pipeline && index > 0) acknowledgePending();
 				// Let the render run and its frame leave, but hold the ACK.
 				for (let turn = 0; turn < 4; turn++) await flushMicrotasks();
 			} else {

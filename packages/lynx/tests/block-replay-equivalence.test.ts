@@ -106,6 +106,13 @@ const overlapped = (label: string, first: number[], second: number[]): Discovery
 	taps: [first, second],
 	overlap: true,
 });
+/** Taps that each land while the previous tap's frame awaits its ACK. */
+const pipelined = (label: string, ...taps: number[][]): DiscoveryStep => ({
+	label,
+	taps,
+	overlap: true,
+	pipeline: true,
+});
 
 interface Ladder {
 	readonly name: string;
@@ -161,14 +168,23 @@ const LADDERS: readonly Ladder[] = [
 		component: ReplayDerivedChain as never,
 		replays: true,
 		steps: [tap('first', 0), tap('both', 1), tap('second', 2), tap('first', 0)],
-		overlaps: [overlapped('first twice', [0], [0]), overlapped('second then first', [2], [0])],
+		overlaps: [
+			overlapped('first twice', [0], [0]),
+			overlapped('second then first', [2], [0]),
+			pipelined('second, first, second', [2], [0], [2]),
+		],
 	},
 	{
 		name: 'state branch',
 		component: ReplayBranch as never,
 		replays: true,
 		steps: [tap('label', 1), tap('toggle', 0), tap('label', 1), tap('toggle', 0)],
-		overlaps: [overlapped('label twice', [1], [1]), overlapped('toggle then label', [0], [1])],
+		overlaps: [
+			overlapped('label twice', [1], [1]),
+			overlapped('toggle then label', [0], [1]),
+			pipelined('label, toggle, label', [1], [0], [1]),
+			pipelined('toggle, label, toggle', [0], [1], [0]),
+		],
 	},
 	{
 		name: 'child effects fed by root state',
@@ -190,7 +206,11 @@ const LADDERS: readonly Ladder[] = [
 		replays: true,
 		props: PROPS,
 		steps: [tap('suffix', 0), tap('rotate', 1), tap('suffix', 0)],
-		overlaps: [overlapped('suffix twice', [0], [0]), overlapped('rotate then suffix', [1], [0])],
+		overlaps: [
+			overlapped('suffix twice', [0], [0]),
+			overlapped('rotate then suffix', [1], [0]),
+			pipelined('suffix, rotate, suffix', [0], [1], [0]),
+		],
 	},
 	// The update-discovery count shapes.
 	{
@@ -291,29 +311,6 @@ const LADDERS: readonly Ladder[] = [
 ];
 
 /**
- * Known divergences: the ladder, and the overlapping step at which replay and
- * the reference first disagree. Each is asserted to diverge exactly there, so
- * a new regression earlier in the ladder cannot hide behind the entry, and the
- * fix that removes the divergence also has to remove it.
- *
- * All four are one defect. When a second update arrives while a replayed frame
- * awaits its ACK, the core prepares the second update as a draft. The draft
- * replays against the scope's committed cells, which do not include the
- * in-flight frame's update yet, and it is adopted after that frame settles
- * because a replayed frame does not invalidate prepared drafts. A computation
- * of the second update that reads the first update's state therefore paints
- * the value from before the first update. Smallest reproduction: the state
- * branch, tapping `toggle` and then `label` inside one round trip, paints the
- * branch `toggle` just left.
- */
-const KNOWN_DIVERGENCES = new Map([
-	['reducer capturing nothing', 'n then dispatch'],
-	['derived chain and a two-state handler', 'second then first'],
-	['state branch', 'toggle then label'],
-	['keyed rows reading root state', 'rotate then suffix'],
-]);
-
-/**
  * A batch as the host experiences it. The host applies a batch as a unit, so
  * two `update` commands on different nodes commute; replay writes them in
  * computation order and a render in slot order. Each run of consecutive updates
@@ -355,8 +352,6 @@ async function expectEquivalent(ladder: Ladder, steps: readonly DiscoveryStep[])
 	} finally {
 		WITHHOLD.on = false;
 	}
-	// The degeneration checks throw plain errors, so none of them can pass for a
-	// known divergence, which accepts only a failed equivalence assertion.
 	steps.forEach((step, index) => {
 		if (!step.local && rendered[index + 1]!.cost.app === 0) {
 			throw new Error(`the reference did not rerun the root on "${step.label}"`);
@@ -391,19 +386,8 @@ describe('Block dirty replay is indistinguishable from a full component render',
 	for (const ladder of LADDERS) {
 		it(ladder.name, () => expectEquivalent(ladder, ladder.steps));
 		if (ladder.overlaps === undefined) continue;
-		const name = `${ladder.name}, input during an unacknowledged frame`;
 		const steps = [...ladder.steps, ...ladder.overlaps];
-		const diverges = KNOWN_DIVERGENCES.get(ladder.name);
-		if (diverges === undefined) {
-			it(name, () => expectEquivalent(ladder, steps));
-			continue;
-		}
-		const at = `after step ${steps.findIndex((step) => step.label === diverges) + 1} (${diverges})`;
-		it(`${name} (known divergence ${at})`, async () => {
-			await expect(expectEquivalent(ladder, steps)).rejects.toMatchObject({
-				name: 'AssertionError',
-				message: expect.stringContaining(at),
-			});
-		});
+		it(`${ladder.name}, input during an unacknowledged frame`, () =>
+			expectEquivalent(ladder, steps));
 	}
 });
