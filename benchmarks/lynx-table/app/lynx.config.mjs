@@ -109,6 +109,32 @@ const coreSuffix =
 			? '-automatic'
 			: '';
 
+// BENCH_DISABLE_QUICK_TRACING_GC=1 sets the one page-config bit that moves the
+// main thread from LepusNG's tracing GC to reference counting. It is the control
+// arm for after-clear memory (#383, M7); no shipping cell sets it.
+const disableQuickTracingGC = process.env.BENCH_DISABLE_QUICK_TRACING_GC === '1';
+const pluginDisableQuickTracingGC = {
+	name: 'bench:disable-quick-tracing-gc',
+	setup(api) {
+		api.modifyBundlerChain((chain) => {
+			chain.plugin('bench:disable-quick-tracing-gc').use({
+				apply(compiler) {
+					compiler.hooks.thisCompilation.tap('bench', (compilation) => {
+						const { LynxTemplatePlugin } = api.useExposed(Symbol.for('LynxTemplatePlugin'));
+						LynxTemplatePlugin.getLynxTemplatePluginHooks(compilation).beforeEncode.tap(
+							'bench',
+							(args) => {
+								args.encodeData.sourceContent.config.disableQuickTracingGC = true;
+								return args;
+							},
+						);
+					});
+				},
+			});
+		});
+	},
+};
+
 export default defineConfig(({ command }) => {
 	// BENCH_DEV=1 keeps development diagnostics (transport self-checks, error
 	// reporting) in a `rspeedy build` bundle, for debugging the web harness.
@@ -167,6 +193,7 @@ export default defineConfig(({ command }) => {
 				...(mainThreadProgramBackend === undefined ? null : { mainThreadProgramBackend }),
 				...(elementTemplate ? { experimentalElementTemplate: true } : null),
 			}),
+			...(disableQuickTracingGC ? [pluginDisableQuickTracingGC] : []),
 		],
 	};
 });

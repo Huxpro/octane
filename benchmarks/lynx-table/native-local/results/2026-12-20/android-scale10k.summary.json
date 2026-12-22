@@ -1,0 +1,23 @@
+{
+  "boundary": "tap",
+  "ours": "et",
+  "cells": {},
+  "failures": [
+    "scale10k r0 ord: native crash process died",
+    "scale10k r0 react: native crash process died",
+    "scale10k r0 vapor: native crash process died",
+    "scale10k r0 upnew: native crash process died",
+    "scale10k r1 ord: native crash process died",
+    "scale10k r1 upnew: native crash process died",
+    "scale10k r1 vapor: native crash process died",
+    "scale10k r1 react: native crash process died",
+    "scale10k r2 react: native crash process died",
+    "scale10k r2 vapor: native crash process died",
+    "scale10k r2 upnew: native crash process died",
+    "scale10k r2 ord: native crash process died",
+    "scale10k r3 react: native crash process died",
+    "scale10k r3 ord: native crash process died",
+    "scale10k r3 upnew: native crash process died",
+    "scale10k r3 vapor: native crash process died"
+  ]
+}
