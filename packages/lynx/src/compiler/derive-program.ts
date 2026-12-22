@@ -92,7 +92,7 @@ import type { UniversalHostCapabilities, UniversalHostDriver } from 'octane/univ
 import { LYNX_TRANSPORT_RENDERER } from '../core/protocol.js';
 import {
 	classifyLynxEventProp,
-	isLynxNativeResourceValue,
+	classifyLynxHostPropEncoding,
 	LYNX_NEGOTIATED_HOST_CAPABILITY_NAMES,
 	LYNX_STATIC_HOST_CAPABILITIES,
 } from './host-classification.js';
@@ -208,8 +208,16 @@ export const BUILD_TIME_LOWERING_DRIVER: UniversalHostDriver<never, never> = Obj
 	props: Object.freeze({
 		encode(context: UniversalHostPropCodecContext<never>) {
 			const { name, value } = context;
-			if (!name.startsWith('main-thread:') && isLynxNativeResourceValue(value)) {
-				return { kind: 'resource' as const, handle: context.createResourceHandle(value.id) };
+			// The one build-time exception: every `main-thread:` prop, `main-thread:ref`
+			// and resource values included, keeps its value. Everything else takes the
+			// branch the host classifies it into, which past the exception is only
+			// `resource` or `value`.
+			if (!name.startsWith('main-thread:')) {
+				const encoding = classifyLynxHostPropEncoding(name, value);
+				if (encoding === 'resource') {
+					const { id } = value as { readonly id: string | number };
+					return { kind: 'resource' as const, handle: context.createResourceHandle(id) };
+				}
 			}
 			return { kind: 'value' as const, value: value as never };
 		},

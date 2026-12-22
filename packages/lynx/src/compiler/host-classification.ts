@@ -14,9 +14,10 @@
  * read back three answers that are pure functions of a name or a value.
  *
  * This module is those answers and nothing else. It imports no renderer code (a
- * type-only import is erased), so the compiler backend no longer reaches into
- * `src/core/` and the run-time driver can be replaced or removed without the
- * build moving.
+ * type-only import is erased), so the compiler backend no longer constructs the
+ * run-time driver, and that driver can be replaced or removed without the build
+ * moving. The backend does still import from `src/core/`: the renderer id from
+ * `protocol.ts` and the event-prop parsers from `native-events.ts`.
  *
  * ## The drift this trades, and what guards it
  *
