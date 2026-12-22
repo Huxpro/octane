@@ -1,4 +1,4 @@
-import type { UniversalSerializableValue } from 'octane/universal/native';
+import type { LynxSerializableValue } from './host-protocol-types.js';
 
 import type { LynxPreparedBlockDeltaBatch } from './block-delta-producer.js';
 import { encodeLynxDeltaMessage, type LynxDeltaOperation } from './delta-protocol.js';
@@ -145,7 +145,7 @@ export function createLynxCompiledProgramBackgroundWorklets(
 						if (values !== null) {
 							(operations ??= [...frame.operations])[index] = Object.freeze({
 								...operation,
-								values: Object.freeze(values) as readonly UniversalSerializableValue[],
+								values: Object.freeze(values) as readonly LynxSerializableValue[],
 							});
 						}
 					} else if (operation.op === 'set') {
@@ -154,7 +154,7 @@ export function createLynxCompiledProgramBackgroundWorklets(
 							stage(operation.instance, operation.slot, retained.executions);
 							(operations ??= [...frame.operations])[index] = Object.freeze({
 								...operation,
-								value: retained.value as UniversalSerializableValue,
+								value: retained.value as LynxSerializableValue,
 							});
 						} else stage(operation.instance, operation.slot, undefined);
 					} else if (operation.op === 'set-run') {
@@ -171,7 +171,7 @@ export function createLynxCompiledProgramBackgroundWorklets(
 						if (values !== null) {
 							(operations ??= [...frame.operations])[index] = Object.freeze({
 								...operation,
-								values: Object.freeze(values) as readonly UniversalSerializableValue[],
+								values: Object.freeze(values) as readonly LynxSerializableValue[],
 							});
 						}
 					} else if (operation.op === 'remove') {

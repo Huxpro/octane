@@ -1,9 +1,6 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
-import type {
-	UniversalTransportAcknowledgement,
-	UniversalTransportIdentity,
-} from 'octane/universal/native';
+import type { LynxTransportAcknowledgement, LynxTransportIdentity } from './host-protocol-types.js';
 
 import {
 	decodeLynxCompiledProgramMainMessage,
@@ -43,20 +40,20 @@ interface Deferred<T> {
 }
 
 interface PendingCommit {
-	readonly identity: UniversalTransportIdentity;
+	readonly identity: LynxTransportIdentity;
 	readonly frame: readonly unknown[];
-	readonly acknowledge: (message: UniversalTransportAcknowledgement) => void;
+	readonly acknowledge: (message: LynxTransportAcknowledgement) => void;
 	readonly deferred: Deferred<void>;
 	state: 'waiting-ready' | 'sent' | 'acknowledged';
 }
 
 interface PendingMainCall {
-	readonly identity: UniversalTransportIdentity;
+	readonly identity: LynxTransportIdentity;
 	readonly deferred: Deferred<unknown>;
 }
 
 interface RunningBackgroundCall {
-	readonly identity: UniversalTransportIdentity;
+	readonly identity: LynxTransportIdentity;
 	cancelled: boolean;
 }
 
@@ -125,11 +122,11 @@ export interface LynxCompiledProgramTransport {
 	/** Settles once main broadcasts that the native page lifetime ended. */
 	readonly pageDestroyed: Promise<void>;
 	commit(
-		identity: UniversalTransportIdentity,
+		identity: LynxTransportIdentity,
 		frame: readonly unknown[],
-		acknowledge: (message: UniversalTransportAcknowledgement) => void,
+		acknowledge: (message: LynxTransportAcknowledgement) => void,
 	): LynxCompiledProgramCommitAttempt;
-	dispose(identity: UniversalTransportIdentity, terminal?: boolean): Promise<void>;
+	dispose(identity: LynxTransportIdentity, terminal?: boolean): Promise<void>;
 	cancelPendingBeforeReady(reason?: unknown): Promise<boolean>;
 	diagnostics(): readonly Error[];
 	close(error?: unknown): void;
@@ -175,16 +172,16 @@ export function createLynxCompiledProgramTransport(
 	const inbound = createLynxTransportFrameState();
 	let sequence = 1;
 	let root: number | null = null;
-	let accepted: UniversalTransportIdentity | null = null;
+	let accepted: LynxTransportIdentity | null = null;
 	let faulted: Error | null = null;
 	let closed: Error | null = null;
 	let disposeDeferred: Deferred<void> | null = null;
-	let disposeIdentity: UniversalTransportIdentity | null = null;
+	let disposeIdentity: LynxTransportIdentity | null = null;
 	let disposeTerminal = false;
 	let disposeAttempts = 0;
 	let pageDestroyReceived = false;
 	let nextCall = 1;
-	let acknowledged: UniversalTransportIdentity | null = null;
+	let acknowledged: LynxTransportIdentity | null = null;
 
 	const report = (value: unknown, fallback = TRANSPORT_ERROR): Error => {
 		const error = normalizedError(value, fallback);
@@ -666,9 +663,9 @@ export function createLynxCompiledProgramTransport(
 			};
 		},
 		commit(
-			identity: UniversalTransportIdentity,
+			identity: LynxTransportIdentity,
 			frame: readonly unknown[],
-			acknowledge: (message: UniversalTransportAcknowledgement) => void,
+			acknowledge: (message: LynxTransportAcknowledgement) => void,
 		) {
 			const deferred = createDeferred<void>();
 			void deferred.promise.catch(() => {});
@@ -750,7 +747,7 @@ export function createLynxCompiledProgramTransport(
 				},
 			};
 		},
-		dispose(identity: UniversalTransportIdentity, terminal = false) {
+		dispose(identity: LynxTransportIdentity, terminal = false) {
 			if (disposeDeferred !== null && !disposeDeferred.settled) return disposeDeferred.promise;
 			cancelCalls(
 				new Error(TRANSPORT_DEVELOPMENT ? 'Compact root was disposed.' : TRANSPORT_ERROR),
