@@ -670,6 +670,8 @@ function blockColumn<Props = CardProps>(
 	core?: LynxBlockCore,
 	resolveProgram?: Parameters<typeof installMainSide>[2],
 	compact = false,
+	scheduleMicrotask: (callback: () => void) => void = (callback) =>
+		void Promise.resolve().then(callback),
 ) {
 	const context = new FakeContextProxy();
 	const main = installMainSide(context, compact, resolveProgram);
@@ -678,7 +680,7 @@ function blockColumn<Props = CardProps>(
 	const background = createLynxBlockBackgroundCore({
 		container,
 		transport,
-		scheduleMicrotask: (callback) => void Promise.resolve().then(callback),
+		scheduleMicrotask,
 		transportRoot: 1,
 		core,
 	});
@@ -1393,6 +1395,67 @@ describe('Lynx compiled component with its own state on the Block core', () => {
 		expect(flushed).toBe(false);
 
 		block.acknowledgePending();
+		await Promise.all([mounting, flushing]);
+		expect(paint(block.main.commits).tree).toContain('once');
+	});
+
+	it('keeps flushTransport open when the host microtask queue runs after promise jobs', async () => {
+		// lynx.queueMicrotask is the production scheduler. When the host services it
+		// after the Promise job queue, accepted passive effects run only once the
+		// acknowledged frame's promise chain has fully settled.
+		const hostQueue: (() => void)[] = [];
+		const drainHost = () => {
+			while (hostQueue.length !== 0) hostQueue.shift()!();
+		};
+		const EffectUpdate = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, function EffectUpdate() {
+			const [count, setCount] = useState(0, 'count');
+			useEffect(
+				() => {
+					if (count === 0) setCount(1);
+				},
+				[count],
+				'increment-after-accept',
+			);
+			return universalValue(CARD_PLAN, [
+				'card',
+				TALLY[count] ?? 'many',
+				'card-meta',
+				noop,
+				'detail',
+			]);
+		});
+		const block = blockColumn<Record<string, never>>(undefined, undefined, false, (callback) =>
+			hostQueue.push(callback),
+		);
+		const mounting = block.background.renderAsync(EffectUpdate as never, {});
+		const flushing = block.background.flushTransport();
+		let flushed = false;
+		void flushing.then(() => {
+			flushed = true;
+		});
+
+		for (let guard = 0; guard < 5 && block.main.commits.length < 1; guard++) {
+			await flushMicrotasks();
+			drainHost();
+		}
+		expect(block.main.commits).toHaveLength(1);
+		block.acknowledgePending();
+		// Let the acknowledged frame's promise chain settle completely before the
+		// host services its queue, as a separate native microtask queue would.
+		for (let turn = 0; turn < 10; turn++) await flushMicrotasks();
+		expect(flushed).toBe(false);
+		for (let guard = 0; guard < 5 && block.main.commits.length < 2; guard++) {
+			drainHost();
+			await flushMicrotasks();
+		}
+		expect(block.main.commits).toHaveLength(2);
+		expect(flushed).toBe(false);
+
+		block.acknowledgePending();
+		for (let guard = 0; guard < 5 && !flushed; guard++) {
+			await flushMicrotasks();
+			drainHost();
+		}
 		await Promise.all([mounting, flushing]);
 		expect(paint(block.main.commits).tree).toContain('once');
 	});
@@ -2528,6 +2591,48 @@ describe('Lynx compiled component Block semantic boundaries', () => {
 		await block.render(component, props([two, one]));
 		expect(observed.get(1)!.at(-1)).not.toBe(oneId);
 		expect(observed.get(2)!.at(-1)).toBe(twoId);
+	});
+
+	it('draws keyed-row useId values from one root namespace that only accepted frames advance', async () => {
+		const [one, two, three] = [1, 2, 3].map((id) => ({ id, label: String(id) }));
+		const observed = new Map<number, string[]>();
+		const observeId = (row: number, id: string): void => {
+			const values = observed.get(row);
+			if (values === undefined) observed.set(row, [id]);
+			else values.push(id);
+		};
+		const block = blockColumn<BlockScopedRowsProps>();
+		const component = BlockScopedRowsFixture as never as LynxComponent<BlockScopedRowsProps>;
+		const props = (rows: readonly BlockScopedRowsProps['rows'][number][]) => ({
+			rows,
+			log: noop,
+			observe: noop,
+			observeId,
+		});
+
+		// The page's own scope draws nothing here, so row 1 takes the first root
+		// position the main thread would have painted for it.
+		await block.render(component, props([one]));
+		expect(observed.get(1)).toEqual([':octane-u4:']);
+
+		// A frame the host rejects commits nothing, so the positions it drew are
+		// handed to the rows the next accepted frame mounts.
+		const rejected = block.background.renderAsync(component as never, props([one, two]));
+		rejected.catch(() => undefined);
+		for (let guard = 0; guard < 5 && block.main.commits.length < 2; guard++) {
+			await flushMicrotasks();
+		}
+		const drawn = observed.get(2)![0]!;
+		block.main.reject(block.main.commits[1]!, 'injected useId rejection');
+		await expect(rejected).rejects.toThrow('injected useId rejection');
+		await block.render(component, props([one, two]));
+		expect(observed.get(2)!.at(-1)).toBe(drawn);
+
+		// Accepted frames advance: a later mount never reuses a live id.
+		await block.render(component, props([one, two, three]));
+		const live = [1, 2, 3].map((row) => observed.get(row)!.at(-1)!);
+		expect(new Set(live).size).toBe(3);
+		expect(live[0]).toBe(':octane-u4:');
 	});
 
 	it('reconciles compiled keyed-row linked state without losing local edits on moves', async () => {
