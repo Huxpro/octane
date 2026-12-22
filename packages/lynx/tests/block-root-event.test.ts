@@ -90,6 +90,9 @@ function rootEventProgramIR(root: PlanRoot): LynxProgramIR {
 	} as PlanRoot);
 	const ir = deriveLynxProgramIR(wrapped.root as never);
 	if (ir === null) throw new Error('the wrapped template is not describable as a program');
+	// Every node-indexed field below is shifted past the wrapper. Refs are not,
+	// so a ref-bearing scene must fail here rather than address the wrong node.
+	if (ir.refs !== undefined) throw new Error('rootEventProgramIR does not remap refs');
 	const nodes = ir.wire.nodes.slice(1).map((node) => ({
 		...node,
 		parent: node.parent <= 0 ? -1 : node.parent - 1,
