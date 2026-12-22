@@ -1,6 +1,6 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
-import type { UniversalHostBatch, UniversalHostProgramAddress } from 'octane/universal/native';
+import type { LynxHostBatch, LynxHostProgramAddress } from './host-protocol-types.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import {
 	encodeLynxDeltaMessage,
@@ -22,7 +22,7 @@ const ROOT_INSTANCE = 1;
 const FIRST_INSTANCE = ROOT_INSTANCE + 1;
 
 export interface LynxBlockDeltaRun {
-	readonly address: UniversalHostProgramAddress;
+	readonly address: LynxHostProgramAddress;
 	readonly parent: LynxSlotAddress;
 	readonly before: LynxDeltaAnchor;
 	readonly count: number;
@@ -49,7 +49,7 @@ export interface LynxBlockDeltaProducer {
 	remove(firstInstance: number, count: number): void;
 	clear(parent: LynxSlotAddress, retiredInstances?: readonly number[]): void;
 	visibility(instance: number, visible: boolean): void;
-	flush(version: number): UniversalHostBatch | null;
+	flush(version: number): LynxHostBatch | null;
 }
 
 export interface LynxPreparedBlockDeltaBatch {
@@ -65,10 +65,10 @@ interface PreparedEntry {
 	readonly frame: LynxPreparedBlockDeltaBatch;
 }
 
-const prepared = new WeakMap<UniversalHostBatch, PreparedEntry>();
+const prepared = new WeakMap<LynxHostBatch, PreparedEntry>();
 
 export function preparedLynxBlockDeltaBatch(
-	batch: UniversalHostBatch,
+	batch: LynxHostBatch,
 	owner?: LynxBlockDeltaProducer,
 ): LynxPreparedBlockDeltaBatch | null {
 	const entry = prepared.get(batch);
@@ -76,7 +76,7 @@ export function preparedLynxBlockDeltaBatch(
 }
 
 export function isLynxBlockDeltaTeardown(
-	batch: UniversalHostBatch,
+	batch: LynxHostBatch,
 	owner?: LynxBlockDeltaProducer,
 ): boolean {
 	const entry = prepared.get(batch);
@@ -118,7 +118,7 @@ function frozenSite(site: LynxSlotAddress, where: string): LynxSlotAddress {
 	});
 }
 
-function addressKey(address: UniversalHostProgramAddress): string {
+function addressKey(address: LynxHostProgramAddress): string {
 	if (
 		address === null ||
 		typeof address !== 'object' ||
@@ -238,7 +238,7 @@ export function createLynxBlockDeltaProducer(): LynxBlockDeltaProducer {
 		return index;
 	};
 
-	const templateFor = (address: UniversalHostProgramAddress): number => {
+	const templateFor = (address: LynxHostProgramAddress): number => {
 		const key = addressKey(address);
 		const known = templates.get(key);
 		if (known !== undefined) return known;
@@ -373,7 +373,7 @@ export function createLynxBlockDeltaProducer(): LynxBlockDeltaProducer {
 				retiredInstances: Object.freeze([...retiredInstances]),
 				encoded: encodeLynxDeltaMessage(compacted, definitions),
 			});
-			const batch: UniversalHostBatch = Object.freeze({
+			const batch: LynxHostBatch = Object.freeze({
 				renderer: LYNX_TRANSPORT_RENDERER,
 				version,
 				commands: Object.freeze([]),

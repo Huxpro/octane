@@ -35,16 +35,18 @@ import type { LynxBlockDeltaProducer } from './block-delta-producer.js';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { LYNX_PROFILE } from './profiling.js';
 
+import type {
+	LynxHostBatch,
+	LynxHostCommand,
+	LynxHostParent,
+	LynxHostProgramAddress,
+	LynxHostTemplateProgram,
+	LynxHostTemplateProgramNode,
+	LynxHostTemplateProgramValue,
+} from './host-protocol-types.js';
 import {
 	recordUniversalProgramCommand,
 	recordUniversalProgramRangeCommand,
-	type UniversalHostBatch,
-	type UniversalHostCommand,
-	type UniversalHostParent,
-	type UniversalHostProgramAddress,
-	type UniversalHostTemplateProgram,
-	type UniversalHostTemplateProgramNode,
-	type UniversalHostTemplateProgramValue,
 } from 'octane/universal/native';
 
 /** Renderer tag every Lynx batch carries; the applier rejects anything else. */
@@ -65,9 +67,9 @@ const LYNX_BLOCK_CORE_DEVELOPMENT =
  * label, which is precisely the tree-proportional behaviour this replaces.
  */
 export interface LynxBlockTemplate {
-	readonly program: UniversalHostTemplateProgram;
+	readonly program: LynxHostTemplateProgram;
 	/** Build-proven resident address; absent keeps the descriptor command. */
-	readonly address?: UniversalHostProgramAddress;
+	readonly address?: LynxHostProgramAddress;
 	readonly hostCount: number;
 	readonly valueCount: number;
 	readonly eventCount: number;
@@ -103,8 +105,8 @@ function fail(message: string | false): never {
  * make "which node owns this slot" ambiguous.
  */
 export function compileLynxBlockTemplate(
-	program: UniversalHostTemplateProgram,
-	address?: UniversalHostProgramAddress,
+	program: LynxHostTemplateProgram,
+	address?: LynxHostProgramAddress,
 	refs?: readonly number[],
 ): LynxBlockTemplate {
 	if (
@@ -123,12 +125,12 @@ export function compileLynxBlockTemplate(
 	}
 	// Annotated rather than inferred: `Array.isArray` widens a `readonly T[]` to
 	// `any[]`, which would make every node below implicitly `any`.
-	const source: readonly UniversalHostTemplateProgramNode[] = program.nodes;
+	const source: readonly LynxHostTemplateProgramNode[] = program.nodes;
 	const valueNodes: number[] = [];
 	const valueNames: string[] = [];
 	let mainThreadValues: boolean[] | null = null;
 	const staticProps: Readonly<Record<string, unknown>>[] = new Array(source.length);
-	const nodes: UniversalHostTemplateProgramNode[] = new Array(source.length);
+	const nodes: LynxHostTemplateProgramNode[] = new Array(source.length);
 	for (let index = 0; index < source.length; index++) {
 		const node = source[index]!;
 		const props = Object.freeze({ ...node.props });
@@ -181,7 +183,7 @@ export function compileLynxBlockTemplate(
 	// form, which requires a frozen run — a second commit carrying one is
 	// rejected outright. Copying rather than freezing in place keeps that out of
 	// the caller's object, which it may still own and reuse.
-	const frozen: UniversalHostTemplateProgram = Object.freeze({
+	const frozen: LynxHostTemplateProgram = Object.freeze({
 		nodes: Object.freeze(nodes),
 		events: Object.freeze(program.events.map((event) => Object.freeze({ ...event }))),
 	});
@@ -257,7 +259,7 @@ export interface LynxBlock {
 	readonly deferred: boolean;
 	/** Last accepted Activity visibility for this retained instance. */
 	visible: boolean;
-	readonly values: UniversalHostTemplateProgramValue[];
+	readonly values: LynxHostTemplateProgramValue[];
 	readonly key: unknown;
 	/** Monotonic committed-order token, refreshed by `link`; deletions may leave gaps. */
 	index: number;
@@ -277,7 +279,7 @@ export interface LynxBlock {
  * the host what its children are.
  */
 export interface LynxBlockForSlot {
-	parent: UniversalHostParent;
+	parent: LynxHostParent;
 	readonly items: Map<unknown, LynxBlock>;
 	head: LynxBlock | null;
 	tail: LynxBlock | null;
@@ -379,10 +381,10 @@ export interface LynxBlockCore {
 	abortAttempt(): boolean;
 	/** Mount a template into a range site and return its block. */
 	mount(
-		parent: UniversalHostParent,
+		parent: LynxHostParent,
 		before: number | null,
 		template: LynxBlockTemplate,
-		values: readonly UniversalHostTemplateProgramValue[],
+		values: readonly LynxHostTemplateProgramValue[],
 	): LynxBlock;
 	/** Destroy a block mounted at the root after its owned ranges are clear. */
 	destroyRoot(block: LynxBlock): void;
@@ -394,13 +396,9 @@ export interface LynxBlockCore {
 		beforeNodeIndex?: number | null,
 	): LynxBlockForSlot;
 	/** Open a range whose physical parent is supplied by a renderer capability such as a portal. */
-	openForParent(parent: UniversalHostParent): LynxBlockForSlot;
+	openForParent(parent: LynxHostParent): LynxBlockForSlot;
 	/** Move every retained member to a new physical parent without changing member identity. */
-	retargetForSlot(
-		slot: LynxBlockForSlot,
-		parent: UniversalHostParent,
-		before?: number | null,
-	): void;
+	retargetForSlot(slot: LynxBlockForSlot, parent: LynxHostParent, before?: number | null): void;
 	/**
 	 * Fill an empty range site. The mount-linear fast path `runtime.ts` takes
 	 * when `oldSize === 0`: there is no survivor to match, so there is no diff.
@@ -410,7 +408,7 @@ export interface LynxBlockCore {
 		template: LynxBlockTemplate,
 		items: readonly Item[],
 		key: (item: Item, index: number) => unknown,
-		values: (item: Item, index: number) => readonly UniversalHostTemplateProgramValue[],
+		values: (item: Item, index: number) => readonly LynxHostTemplateProgramValue[],
 	): void;
 	/**
 	 * Keyed reconcile with an LIS survivor pass, as `runtime.ts` does.
@@ -428,7 +426,7 @@ export interface LynxBlockCore {
 		template: LynxBlockTemplate,
 		items: readonly Item[],
 		key: (item: Item, index: number) => unknown,
-		values: (item: Item, index: number) => readonly UniversalHostTemplateProgramValue[],
+		values: (item: Item, index: number) => readonly LynxHostTemplateProgramValue[],
 		departed?: (block: LynxBlock) => void,
 		changedIndices?: readonly number[],
 		membersOwnRanges?: boolean,
@@ -479,27 +477,23 @@ export interface LynxBlockCore {
 	writeKeyedValues(
 		slot: LynxBlockForSlot,
 		key: unknown,
-		values: readonly UniversalHostTemplateProgramValue[],
+		values: readonly LynxHostTemplateProgramValue[],
 	): LynxBlock | undefined;
 	/** Every slot of one retained block, in one logical visit. */
-	writeValues(block: LynxBlock, values: readonly UniversalHostTemplateProgramValue[]): void;
+	writeValues(block: LynxBlock, values: readonly LynxHostTemplateProgramValue[]): void;
 	/** The scoped write. One key lookup, one command, independent of list size. */
 	setKeyedSlotValue(
 		slot: LynxBlockForSlot,
 		key: unknown,
 		valueIndex: number,
-		value: UniversalHostTemplateProgramValue,
+		value: LynxHostTemplateProgramValue,
 	): boolean;
 	/** The same write against a block already in hand. */
-	setSlotValue(
-		block: LynxBlock,
-		valueIndex: number,
-		value: UniversalHostTemplateProgramValue,
-	): boolean;
+	setSlotValue(block: LynxBlock, valueIndex: number, value: LynxHostTemplateProgramValue): boolean;
 	/** Retain an instance while switching its native/event visibility. */
 	setVisibility(block: LynxBlock, visible: boolean): boolean;
 	/** Hand the accumulated frame to the caller. Null when nothing changed. */
-	flush(): UniversalHostBatch | null;
+	flush(): LynxHostBatch | null;
 	counters(): LynxBlockCoreCounters;
 	resetCounters(): void;
 }
@@ -549,7 +543,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	let nextId = options.firstId ?? 1;
 	let nextListenerId = options.firstListenerId ?? 1;
 	const templateRunsAllowed = options.templateRuns ?? (() => true);
-	let commands: UniversalHostCommand[] = [];
+	let commands: LynxHostCommand[] = [];
 	const deltaProducer = options.deltaProducer ?? null;
 	// Where this frame's live `update` sits, per host id. An `update` carries the
 	// node's complete next props, so a later write to the same host makes the
@@ -562,11 +556,11 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	let commandCount = 0;
 	interface SlotSnapshot {
 		readonly slot: LynxBlockForSlot;
-		readonly parent: UniversalHostParent;
+		readonly parent: LynxHostParent;
 		readonly items: Map<unknown, LynxBlock>;
 		readonly ordered: readonly LynxBlock[];
 	}
-	type ValueSnapshotPart = LynxBlock | number | UniversalHostTemplateProgramValue;
+	type ValueSnapshotPart = LynxBlock | number | LynxHostTemplateProgramValue;
 	let attemptActive = false;
 	let attemptNextId = 0;
 	let attemptNextListenerId = 0;
@@ -588,7 +582,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		(attemptSlots ??= []).push({ slot, parent: slot.parent, items: new Map(slot.items), ordered });
 	};
 
-	const emit = (command: UniversalHostCommand): void => {
+	const emit = (command: LynxHostCommand): void => {
 		commands.push(command);
 		commandCount++;
 	};
@@ -623,10 +617,10 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	 * template is one command carrying 30,000 values, not 70,000 creates.
 	 */
 	const mountRun = (
-		parent: UniversalHostParent,
+		parent: LynxHostParent,
 		before: number | null,
 		template: LynxBlockTemplate,
-		rows: readonly (readonly UniversalHostTemplateProgramValue[])[],
+		rows: readonly (readonly LynxHostTemplateProgramValue[])[],
 		keys: readonly unknown[],
 		rangeSite?: LynxBlockProgramRangeSite,
 		beforeBlock?: LynxBlock | null,
@@ -634,7 +628,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		const count = rows.length;
 		const firstId = allocate(template, count);
 		const firstListenerId = allocateListeners(template, count);
-		const values: UniversalHostTemplateProgramValue[] = new Array(count * template.valueCount);
+		const values: LynxHostTemplateProgramValue[] = new Array(count * template.valueCount);
 		for (let row = 0; row < count; row++) {
 			const source = rows[row]!;
 			if (source.length !== template.valueCount) {
@@ -767,10 +761,10 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	 * afterwards and a scoped write addresses the same host either way.
 	 */
 	const mountRunLegacy = (
-		parent: UniversalHostParent,
+		parent: LynxHostParent,
 		before: number | null,
 		template: LynxBlockTemplate,
-		values: readonly UniversalHostTemplateProgramValue[],
+		values: readonly LynxHostTemplateProgramValue[],
 		firstId: number,
 		firstListenerId: number | null,
 		count: number,
@@ -831,7 +825,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	 * Whole-range clear is different: `destroyRange` below can retain the dense
 	 * run proof and emit the existing `destroy-run` command instead.
 	 */
-	const destroyBlock = (parent: UniversalHostParent, block: LynxBlock): void => {
+	const destroyBlock = (parent: LynxHostParent, block: LynxBlock): void => {
 		if (deltaProducer !== null) {
 			if (block.instance === null) {
 				fail(LYNX_BLOCK_CORE_DEVELOPMENT && 'a direct REMOVE requires an instance');
@@ -946,7 +940,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 	const write = (
 		block: LynxBlock,
 		valueIndex: number,
-		value: UniversalHostTemplateProgramValue,
+		value: LynxHostTemplateProgramValue,
 	): boolean => {
 		const template = block.template;
 		if (valueIndex < 0 || valueIndex >= template.valueCount) {
@@ -1010,7 +1004,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 			props[template.valueNames[slot]!] = block.values[slot];
 		}
 		const id = block.firstId + nodeIndex;
-		const command: UniversalHostCommand = { op: 'update', id, props: Object.freeze(props) };
+		const command: LynxHostCommand = { op: 'update', id, props: Object.freeze(props) };
 		// Supersede rather than append. The command above is built from the block's
 		// live values, so it already states everything the command it replaces
 		// stated: the host lands in the same place and the wire is strictly
@@ -1034,7 +1028,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 
 	const writeBlockValues = (
 		block: LynxBlock,
-		values: readonly UniversalHostTemplateProgramValue[],
+		values: readonly LynxHostTemplateProgramValue[],
 	): void => {
 		const template = block.template;
 		if (values.length !== template.valueCount) {
@@ -1053,7 +1047,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 		template: LynxBlockTemplate,
 		items: readonly Item[],
 		key: (item: Item, index: number) => unknown,
-		values: (item: Item, index: number) => readonly UniversalHostTemplateProgramValue[],
+		values: (item: Item, index: number) => readonly LynxHostTemplateProgramValue[],
 	): void => {
 		if (slot.size !== 0)
 			fail(LYNX_BLOCK_CORE_DEVELOPMENT && 'fillForSlot requires an empty range site');
@@ -1187,7 +1181,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 			commandCount++;
 			return;
 		}
-		const move: UniversalHostCommand = {
+		const move: LynxHostCommand = {
 			op: 'move',
 			parent: slot.parent,
 			id: block.firstId,
@@ -1283,7 +1277,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 			for (let index = (attemptValues?.length ?? 0) - 3; index >= 0; index -= 3) {
 				const block = attemptValues![index] as LynxBlock;
 				const valueIndex = attemptValues![index + 1] as number;
-				block.values[valueIndex] = attemptValues![index + 2] as UniversalHostTemplateProgramValue;
+				block.values[valueIndex] = attemptValues![index + 2] as LynxHostTemplateProgramValue;
 			}
 			for (let index = (attemptVisibility?.length ?? 0) - 2; index >= 0; index -= 2) {
 				const block = attemptVisibility![index] as LynxBlock;
@@ -1603,7 +1597,7 @@ export function createLynxBlockCore(options: LynxBlockCoreOptions = {}): LynxBlo
 			// U1 §3: a commit's ops are handed over as one frame. A partial frame
 			// can name a `before` anchor the main thread has not allocated yet,
 			// which the applier cannot represent and must not guess at.
-			const batch: UniversalHostBatch = {
+			const batch: LynxHostBatch = {
 				renderer: LYNX_RENDERER,
 				version: ++version,
 				commands: Object.freeze(commands),
