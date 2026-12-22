@@ -32,6 +32,17 @@ vi.hoisted(() => {
 	(globalThis as unknown as Record<string, unknown>).__OCTANE_LYNX_PROFILE__ = true;
 });
 
+// Plan #423 R-b dynamic regions ship off by default until the compiler lowers
+// them; this file proves the runtime with the capability on, and flips it off
+// once to prove a kinded range refuses in a graph without it.
+const blockFeatures = vi.hoisted(() => ({ dynamicRegions: true }));
+vi.mock('../src/core/block-component-features.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/core/block-component-features.js')>()),
+	get LYNX_BLOCK_DYNAMIC_REGIONS() {
+		return blockFeatures.dynamicRegions;
+	},
+}));
+
 import {
 	createPortal,
 	createContext,
@@ -46,6 +57,7 @@ import {
 	universalFor,
 	universalPlan,
 	universalIf,
+	universalKey,
 	universalProgramRangeCommandSlot,
 	universalProps,
 	universalTry,
@@ -74,6 +86,9 @@ import {
 } from 'octane/universal/native';
 import { deriveLynxProgramIR } from '../src/compiler/index.js';
 import { lynxProgram, lynxProgramValue } from '../src/core/compiler-program.js';
+import type { LynxBlockRegionKind } from '../src/core/block-dynamic-region-kind.js';
+import { blockRegionTextValue } from '../src/core/block-dynamic-region.js';
+import '../src/core/block-dynamic-text-resident.js';
 
 import { createLynxBlockBackgroundCore } from '../src/core/block-background.js';
 import { createLynxBlockCore, type LynxBlockCore } from '../src/core/block-core.js';
@@ -131,7 +146,7 @@ import {
 	BlockSwitchFixture as UniversalCoreSwitchFixture,
 } from './_fixtures/block-scoped-rows.block.lynx.tsrx?lynx-universal-core';
 import { FakeContextProxy, flushMicrotasks, installMainSide } from './_fixtures/fake-lynx-wire.js';
-import { paint } from './_fixtures/painted-commits.js';
+import { paint, withoutAllocatorNumbers } from './_fixtures/painted-commits.js';
 
 interface CardProps {
 	readonly label: string;
@@ -1458,6 +1473,85 @@ describe('Lynx compiled component with its own state on the Block core', () => {
 		}
 		await Promise.all([mounting, flushing]);
 		expect(paint(block.main.commits).tree).toContain('once');
+	});
+
+	it('keeps a draft prepared beside a rejected replay consistent with the state it publishes', async () => {
+		vi.useFakeTimers();
+		try {
+			let setA!: (value: number) => void;
+			let setB!: (value: number) => void;
+			const Pair = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, function Pair() {
+				const [a, updateA, getA] = useState(0, 'a');
+				const [b, updateB, getB] = useState(0, 'b');
+				setA = updateA;
+				setB = updateB;
+				return lynxProgramValue(
+					CARD_COMPILER_PROGRAM,
+					['card', `a${a}`, 'card-meta', noop, `a${a} b${b}`],
+					[
+						{
+							kind: 'scalar',
+							purity: 'pure',
+							escape: 'component-render',
+							sources: [getA],
+							slots: [1],
+							run: () => [`a${getA()}`],
+						},
+						{
+							kind: 'scalar',
+							purity: 'pure',
+							escape: 'component-render',
+							sources: [getA, getB],
+							slots: [4],
+							run: () => [`a${getA()} b${getB()}`],
+						},
+					],
+				) as never;
+			});
+			const block = blockColumn<Record<string, never>>(
+				createLynxBlockCore({ templateRuns: () => false }),
+			);
+			await block.render(Pair as LynxComponent<Record<string, never>>, {});
+
+			setA(1);
+			await flushMicrotasks();
+			expect(block.main.commits).toHaveLength(2);
+			// Lands while the replay of `a` awaits its ACK, so it is prepared as a draft.
+			setB(1);
+			await flushMicrotasks();
+			expect(block.main.commits).toHaveLength(2);
+			const rejected = block.main.commits[1]!;
+			block.main.reject(rejected, 'injected replay rejection');
+			await block.settle(block.background.flushTransport());
+			// What main shows: every accepted frame's text values, in order.
+			const shown = () => {
+				const values = new Map<number, unknown>();
+				for (const commit of block.main.commits) {
+					if (commit === rejected) continue;
+					for (const command of (
+						commit.batch as {
+							commands: { op: string; id: number; props?: { value?: unknown } }[];
+						}
+					).commands) {
+						if ((command.op === 'create' || command.op === 'update') && command.props?.value) {
+							values.set(command.id, command.props.value);
+						}
+					}
+				}
+				return [...values.values()] as string[];
+			};
+			// The rejected frame published nothing, so whichever `a` the next frame
+			// reflects, the label and the detail that reads it must agree.
+			const [label, detail] = shown();
+			expect(detail).toBe(`${label} b1`);
+
+			setA(2);
+			await block.settle(block.background.flushTransport());
+			expect(shown()).toEqual(['a2', 'a2 b1']);
+		} finally {
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
 	});
 
 	it('drains a prepared scalar draft before teardown requested during acknowledgement', async () => {
@@ -7816,5 +7910,445 @@ describe('Lynx compiled component whose rows outlive the render', () => {
 		deliverTo(block, rowListener(block.main.commits, 2));
 		expect(first).toEqual([]);
 		expect(second).toEqual([3]);
+	});
+});
+
+// Plan #423 R-b: renderable holes whose kind the compiler fixed per site. Each
+// ladder renders the same authored component through the Universal core (a
+// `universalPlan` hole that takes any renderable) and through the Block core
+// (the same holes on a compiler program whose range names the region kind),
+// then compares what the shared applier painted after every step. The Block
+// side never sees a structural descriptor in these holes, only the raw values
+// the Universal core reconciles.
+describe('Lynx Block dynamic regions', () => {
+	type Mode = 'universal' | 'block';
+	let regionModules = 0;
+
+	/** One authored template, as each core receives it. */
+	function regionTemplate(
+		root: Parameters<typeof universalPlan>[1],
+		regions: readonly LynxBlockRegionKind[] = [],
+	) {
+		const plan = universalPlan(LYNX_TRANSPORT_RENDERER, root);
+		const ir = deriveLynxProgramIR(plan.root as never)!;
+		const module = `tests/DynamicRegion${regionModules++}.lynx.tsrx`;
+		const program = lynxProgram(LYNX_TRANSPORT_RENDERER, {
+			...ir,
+			ranges: ir.ranges.map((range, index) =>
+				regions[index] === undefined ? range : { ...range, region: regions[index] },
+			),
+			address: { module, index: 0, digest: module },
+		});
+		return (mode: Mode, values: readonly unknown[]) =>
+			(mode === 'universal'
+				? universalValue(plan, values)
+				: lynxProgramValue(program, values)) as never;
+	}
+
+	const CHIP = regionTemplate({
+		kind: 'host',
+		type: 'view',
+		bindings: [['class', 0]],
+		children: [{ kind: 'host', type: 'text', props: {}, children: [{ kind: 'text', slot: 1 }] }],
+	});
+	const BADGE = regionTemplate({
+		kind: 'host',
+		type: 'text',
+		props: { class: 'badge' },
+		children: [{ kind: 'text', slot: 0 }],
+	});
+	const ROW = regionTemplate({
+		kind: 'host',
+		type: 'view',
+		props: { class: 'row' },
+		children: [{ kind: 'host', type: 'text', props: {}, children: [{ kind: 'text', slot: 0 }] }],
+	});
+
+	/** A stateful row whose label exposes which mount produced it. */
+	function statefulRow(mode: Mode, log: string[]) {
+		let mounts = 0;
+		return defineUniversalComponent(
+			LYNX_TRANSPORT_RENDERER,
+			function RegionRow(props: { readonly label: string }) {
+				const [mount] = useState(() => ++mounts, 'mount');
+				useLayoutEffect(
+					() => {
+						log.push(`layout ${props.label}#${mount}`);
+						return () => log.push(`unlayout ${props.label}#${mount}`);
+					},
+					[props.label],
+					'layout',
+				);
+				useEffect(
+					() => {
+						log.push(`effect ${props.label}#${mount}`);
+						return () => log.push(`uneffect ${props.label}#${mount}`);
+					},
+					[props.label],
+					'effect',
+				);
+				return ROW(mode, [`${props.label}#${mount}`]);
+			},
+		);
+	}
+
+	/**
+	 * Render both columns through `steps` and compare after each one. Returns
+	 * the Block column so a test can inspect the live tree it left behind.
+	 */
+	async function ladder<Props>(
+		scene: (mode: Mode, log: string[]) => LynxComponent<Props>,
+		steps: readonly Props[],
+		expectations: readonly ((tree: string) => void)[] = [],
+	) {
+		const universalLog: string[] = [];
+		const blockLog: string[] = [];
+		const universal = universalColumn(scene('universal', universalLog));
+		const block = blockColumn<Props>();
+		const component = scene('block', blockLog);
+		for (const [step, props] of steps.entries()) {
+			await universal.render(props);
+			await block.render(component, props);
+			await flushMicrotasks();
+			const left = paint(universal.main.commits);
+			const right = paint(block.main.commits);
+			expect(right.tree, `tree after step ${step}`).toBe(left.tree);
+			expect(handleFrames(block.main.commits), `handles after step ${step}`).toEqual(
+				handleFrames(universal.main.commits),
+			);
+			expect(right.events, `events after step ${step}`).toBe(left.events);
+			expect(blockLog, `lifecycle after step ${step}`).toEqual(universalLog);
+			expectations[step]?.(right.tree);
+		}
+		return { block, component, blockLog };
+	}
+
+	/**
+	 * The handle changes each frame published, as a set per frame.
+	 *
+	 * A replaced member is destroyed and its successor created in the same frame;
+	 * the background adopts the whole delta at once, so the order inside a frame
+	 * is not observable (and the Block core's existing `@if` already emits the
+	 * destroy first where the Universal core emits it last). Identities are ranked
+	 * across the stream before sorting: a destroy only names an earlier handle, so
+	 * ranking is independent of the in-frame order.
+	 */
+	function handleFrames(commits: readonly LynxTransportCommitMessage[]): unknown {
+		const host = createLynxHostContainer(createFakePAPI(), { root: 1 });
+		const frames = commits.map((commit) => {
+			const prepared = prepareLynxHostBatch(host, commit.batch);
+			const delta = [...prepared.handleDelta];
+			prepared.apply();
+			return delta;
+		});
+		// Each entry is serialized first, so ranking only ever rewrites digits
+		// inside JSON strings and the outer structure stays parseable.
+		const entries = JSON.stringify(
+			frames.map((frame) => frame.map((entry) => JSON.stringify(entry))),
+		);
+		const ranked = JSON.parse(withoutAllocatorNumbers(entries)) as string[][];
+		// A render that changed nothing sends no Block frame at all, where the
+		// Universal core may send an empty one; neither publishes a handle.
+		return ranked.filter((frame) => frame.length !== 0).map((frame) => frame.sort());
+	}
+
+	/** One host container that receives every commit once, so node identity is observable. */
+	function livePage(block: ReturnType<typeof blockColumn>) {
+		const papi = createFakePAPI();
+		const host = createLynxHostContainer(papi, { root: 1 });
+		let applied = 0;
+		return () => {
+			while (applied < block.main.commits.length) {
+				prepareLynxHostBatch(host, block.main.commits[applied++]!.batch).apply();
+			}
+			return papi.pages[0]!;
+		};
+	}
+
+	interface ElementProps {
+		readonly kind: 'none' | 'chip' | 'badge' | 'row' | 'keyed-row';
+		readonly label: string;
+		readonly rowKey?: string;
+	}
+
+	function elementScene(mode: Mode, log: string[]): LynxComponent<ElementProps> {
+		const SHELL = elementShell;
+		const Row = statefulRow(mode, log);
+		return defineUniversalComponent(
+			LYNX_TRANSPORT_RENDERER,
+			function ElementScene(props: ElementProps) {
+				let hole: unknown = null;
+				if (props.kind === 'chip') hole = CHIP(mode, [`chip ${props.label}`, props.label]);
+				else if (props.kind === 'badge') hole = BADGE(mode, [props.label]);
+				else if (props.kind === 'row' || props.kind === 'keyed-row') {
+					hole = universalComponent(
+						LYNX_TRANSPORT_RENDERER,
+						Row,
+						universalProps([['set', 'label', props.label]]),
+						...(props.kind === 'keyed-row' ? [props.rowKey] : []),
+					);
+				} else if (props.label === 'false') hole = false;
+				else if (props.label === 'not an element') hole = props.label;
+				return SHELL(mode, [hole]);
+			},
+		) as LynxComponent<ElementProps>;
+	}
+	const elementShell = regionTemplate(
+		{
+			kind: 'host',
+			type: 'view',
+			props: { class: 'shell' },
+			children: [{ kind: 'slot', slot: 0 }],
+		},
+		['element'],
+	);
+
+	it('reconciles an element region with the Universal core: empty, inline, swapped, component, keyed', async () => {
+		const { blockLog } = await ladder(
+			elementScene,
+			[
+				{ kind: 'none', label: '' },
+				{ kind: 'chip', label: 'a' },
+				{ kind: 'chip', label: 'b' },
+				{ kind: 'badge', label: 'b' },
+				{ kind: 'row', label: 'x' },
+				{ kind: 'row', label: 'y' },
+				{ kind: 'keyed-row', label: 'y', rowKey: 'r1' },
+				{ kind: 'keyed-row', label: 'y', rowKey: 'r2' },
+				{ kind: 'none', label: 'false' },
+				{ kind: 'chip', label: 'z' },
+			],
+			[
+				(tree) => expect(tree).not.toContain('chip'),
+				(tree) => expect(tree).toContain('chip a'),
+				(tree) => expect(tree).toContain('chip b'),
+				(tree) => expect(tree).toContain('badge'),
+				(tree) => expect(tree).toContain('x##'),
+				// Same component, no key: the row keeps its state across new props.
+				(tree) => expect(tree).toMatch(/y#/),
+			],
+		);
+		expect(blockLog.at(-1)).toMatch(/^uneffect/);
+	});
+
+	it('runs a replaced component region’s cleanups before its successor’s effects', async () => {
+		// A compiler-proved component region (no dynamic kind) whose authored key
+		// changes: the departing row's layout and passive cleanups must precede
+		// the replacement's layout and passive effects, as the Universal core and
+		// React order them.
+		const shell = regionTemplate({
+			kind: 'host',
+			type: 'view',
+			props: { class: 'shell' },
+			children: [{ kind: 'slot', slot: 0 }],
+		});
+		const { blockLog } = await ladder(
+			(mode: Mode, log: string[]) => {
+				const Row = statefulRow(mode, log);
+				return defineUniversalComponent(LYNX_TRANSPORT_RENDERER, (props: { readonly k: string }) =>
+					shell(mode, [
+						universalComponent(
+							LYNX_TRANSPORT_RENDERER,
+							Row,
+							universalProps([['set', 'label', 'q']]),
+							props.k,
+						),
+					]),
+				) as LynxComponent<{ readonly k: string }>;
+			},
+			[{ k: 'a' }, { k: 'b' }],
+		);
+		expect(blockLog).toEqual([
+			'layout q#1',
+			'effect q#1',
+			'unlayout q#1',
+			'layout q#2',
+			'uneffect q#1',
+			'effect q#2',
+		]);
+	});
+
+	it('updates an element member in place and replaces it when the template changes', async () => {
+		const block = blockColumn<ElementProps>();
+		const component = elementScene('block', []);
+		const live = livePage(block);
+		await block.render(component, { kind: 'chip', label: 'a' });
+		const first = live().children[0]!.children[0]!;
+		await block.render(component, { kind: 'chip', label: 'b' });
+		expect(live().children[0]!.children[0]).toBe(first);
+		expect(first.classes).toBe('chip b');
+		await block.render(component, { kind: 'badge', label: 'b' });
+		expect(live().children[0]!.children).toHaveLength(1);
+		expect(live().children[0]!.children[0]).not.toBe(first);
+	});
+
+	interface TextProps {
+		readonly value: unknown;
+	}
+	const TEXT_SHELL = regionTemplate(
+		{
+			kind: 'host',
+			type: 'text',
+			props: { class: 'label' },
+			children: [{ kind: 'slot', slot: 0 }],
+		},
+		['text'],
+	);
+	function textScene(mode: Mode): LynxComponent<TextProps> {
+		return defineUniversalComponent(LYNX_TRANSPORT_RENDERER, function TextScene(props: TextProps) {
+			const value = props.value === 'badge' ? BADGE(mode, ['inline']) : props.value;
+			return TEXT_SHELL(mode, [value]);
+		}) as LynxComponent<TextProps>;
+	}
+
+	it('reconciles a text region between text, numbers, an element, and empty', async () => {
+		await ladder(
+			textScene,
+			[
+				{ value: 'hello' },
+				{ value: 'world' },
+				{ value: 0 },
+				{ value: 'badge' },
+				{ value: 'back' },
+				{ value: null },
+				{ value: false },
+				{ value: 7 },
+			],
+			[(tree) => expect(tree).toContain('hello'), (tree) => expect(tree).toContain('world')],
+		);
+	});
+
+	it('writes a changed text member in place instead of remounting it', async () => {
+		const block = blockColumn<TextProps>();
+		const component = textScene('block');
+		const live = livePage(block);
+		await block.render(component, { value: 'one' });
+		const text = live().children[0]!.children[0]!;
+		await block.render(component, { value: 'two' });
+		expect(live().children[0]!.children[0]).toBe(text);
+		expect(text.text).toBe('two');
+		await block.render(component, { value: 'badge' });
+		expect(live().children[0]!.children[0]).not.toBe(text);
+	});
+
+	interface KeyedProps {
+		readonly ids: readonly number[] | null;
+		readonly inline?: boolean;
+	}
+	const LIST_SHELL = regionTemplate(
+		{ kind: 'host', type: 'view', props: { class: 'rows' }, children: [{ kind: 'slot', slot: 0 }] },
+		['keyed'],
+	);
+	function keyedScene(mode: Mode, log: string[]): LynxComponent<KeyedProps> {
+		const Row = statefulRow(mode, log);
+		return defineUniversalComponent(
+			LYNX_TRANSPORT_RENDERER,
+			function KeyedScene(props: KeyedProps) {
+				const items =
+					props.ids === null
+						? null
+						: props.ids.map((id) =>
+								props.inline
+									? universalKey(id, ROW(mode, [`inline ${id}`]))
+									: universalComponent(
+											LYNX_TRANSPORT_RENDERER,
+											Row,
+											universalProps([['set', 'label', `r${id}`]]),
+											id,
+										),
+							);
+				return LIST_SHELL(mode, [items]);
+			},
+		) as LynxComponent<KeyedProps>;
+	}
+
+	it('reconciles a keyed region with the Universal core across moves, inserts, and deletes', async () => {
+		const { blockLog } = await ladder(
+			keyedScene,
+			[
+				{ ids: [1, 2, 3] },
+				{ ids: [3, 1, 2] },
+				{ ids: [3, 2] },
+				{ ids: [4, 3, 2] },
+				{ ids: [2, 4, 3] },
+				{ ids: [] },
+				{ ids: null },
+				{ ids: [2, 1] },
+			],
+			[(tree) => expect(tree.match(/"classes":"row"/g)).toHaveLength(3)],
+		);
+		expect(blockLog.filter((entry) => entry.startsWith('effect'))).toHaveLength(6);
+	});
+
+	it('keeps keyed survivors physically and semantically across a reorder', async () => {
+		const block = blockColumn<KeyedProps>();
+		const component = keyedScene('block', []);
+		const live = livePage(block);
+		await block.render(component, { ids: [1, 2, 3] });
+		const [one, two, three] = live().children[0]!.children;
+		const labels = () =>
+			live().children[0]!.children.map((row) => row.children[0]!.children[0]!.text);
+		await block.render(component, { ids: [3, 1, 2] });
+		expect(live().children[0]!.children).toEqual([three, one, two]);
+		expect(labels()).toEqual(['r3#3', 'r1#1', 'r2#2']);
+		await block.render(component, { ids: [2, 9] });
+		expect(live().children[0]!.children[0]).toBe(two);
+		expect(labels()).toEqual(['r2#2', 'r9#4']);
+	});
+
+	it('reconciles keyed inline elements with the Universal core', async () => {
+		await ladder(keyedScene, [
+			{ ids: [1, 2], inline: true },
+			{ ids: [2, 1, 3], inline: true },
+			{ ids: [3], inline: true },
+		]);
+	});
+
+	it('keeps the runtime-owned text template a valid compiler program definition', () => {
+		const { program } = blockRegionTextValue('x');
+		const { $$kind: _kind, renderer, ...definition } = program;
+		expect(lynxProgram(renderer, definition)).toEqual(program);
+	});
+
+	it('refuses a value outside the region kind without writing any of the attempt', async () => {
+		const element = blockColumn<ElementProps>();
+		const elementComponent = elementScene('block', []);
+		await element.render(elementComponent, { kind: 'chip', label: 'kept' });
+		const painted = paint(element.main.commits).tree;
+		await expect(
+			element.render(elementComponent, { kind: 'none', label: 'not an element' }),
+		).rejects.toThrow(/element dynamic region held a value that is not one element or empty/);
+		expect(paint(element.main.commits).tree).toBe(painted);
+
+		const text = blockColumn<TextProps>();
+		await expect(text.render(textScene('block'), { value: ['a', 'b'] })).rejects.toThrow(
+			/text dynamic region held a value that is not text/,
+		);
+
+		const keyed = blockColumn<KeyedProps>();
+		const Unkeyed = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, () =>
+			LIST_SHELL('block', [[ROW('block', ['no key'])]]),
+		);
+		await expect(keyed.render(Unkeyed as never, { ids: null })).rejects.toThrow(
+			/must carry an authored key/,
+		);
+		const Duplicate = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, () =>
+			LIST_SHELL('block', [
+				[universalKey(1, ROW('block', ['a'])), universalKey(1, ROW('block', ['b']))],
+			]),
+		);
+		await expect(keyed.render(Duplicate as never, { ids: null })).rejects.toThrow(/duplicate key/);
+	});
+
+	it('refuses a kinded range when the graph lacks dynamic-region semantics', async () => {
+		blockFeatures.dynamicRegions = false;
+		try {
+			const text = blockColumn<TextProps>();
+			await expect(text.render(textScene('block'), { value: 'a' })).rejects.toThrow(
+				/selected without dynamic-region semantics/,
+			);
+		} finally {
+			blockFeatures.dynamicRegions = true;
+		}
 	});
 });

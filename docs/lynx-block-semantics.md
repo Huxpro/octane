@@ -58,11 +58,12 @@ must satisfy the runtime invariants below.
 | Compiler-proved whole-root Template Definitions | Experimental Element Template selected | `experimentalElementTemplate: true` requires complete paired Block/application proof plus complete template lowering. Static hosts, scalar/event slots, and compiler-ordered structural slots use opaque template handles; refs, native lists, main-thread props, text-polymorphic ranges, and non-scalar native composition fail closed instead of mixing ordinary Element refs into the tree. |
 | Main-thread props and thread functions | General Block application only | The Block transport can carry them, but the compact compiled-program product fails closed and keeps the general application product. |
 | Ordered host spreads with unknown property names | Whole-entry Universal compatibility | `UniversalHostPlan.propsSlot` has no resident Block prop-name table. Static named props remain Block-native. |
-| Generic renderable holes (primitive/array/fragment shape changes) | Whole-entry Universal compatibility | The compiler cannot yet prove a stable structural region kind, and Block does not infer one from the first value. |
+| Generic renderable holes (primitive/array/fragment shape changes) | Block kernel proved for compiler-kinded regions; whole-entry Universal compatibility until the compiler assigns the kind | A program range may carry `region: 'element' \| 'text' \| 'keyed'` (plan #423 R-b). Block dispatches on that compile-time kind and never infers one from the first value: `element` holds empty or one inline template/component, `text` additionally mounts the runtime's resident raw-text program directly under `<text>`, and `keyed` reconciles an array of keyed elements as the `@for` range over that array. Values outside the kind refuse before any write. Paired dual-core ladders cover physical tree, per-frame handle sets, events, and layout/passive lifecycle order; the compact compiled-program transport covers text/element/empty switching and keyed moves. Fragments as values, heterogeneous keyed templates, first-screen painting of a region, and the compiler lowering that assigns kinds are not implemented, and both selected production feature graphs fold the region code away. |
 | Compiler-proved portals | General Block application only | A direct `createPortal`, or a conditional whose outcomes are a portal and an explicit empty value, owns a retained Block range under an acknowledged same-root Lynx handle. Target changes emit `MOVE` for the existing hosts, preserving child state/ref identity; removal, rejection, and unmount release listeners, refs, effects, and target registration only after ACK. The compact delta product cannot encode renderer-owned parents, so the production selector keeps the Block core but chooses the general application. Block currently admits one active portal boundary per target; arrays remain whole-entry Universal compatibility, while multiple sibling boundaries that dynamically claim one target refuse explicitly instead of aliasing ownership. |
 | Nested keyed ranges | Block selected | Every outer key retains independent recursive range state; nested RUN/MOVE/CLEAR stays compiler-addressed, including `@empty`, visibility, rollback, and recursive resource cleanup. |
 | Multiple independently owned keyed ranges under one host | Block selected | Every range keeps its compiler `(owner, slot)` identity even when several slots resolve to the same native parent and static anchor. General and compact RUN/MOVE/CLEAR, rollback, first-screen paint, and Element Template child slots preserve authored order; an empty middle range does not hide the next live sibling anchor. |
-| A row whose root is non-host, has a root event, or is not compile-time host structure | Rejected by Block | The row program cannot currently name the parent-inserted root and its own root event independently. |
+| A row whose root is non-host or is not compile-time host structure | Rejected by Block | A row program must name one parent-inserted host root. |
+| Events on a program's root host (`<view bindtap={f}>` returned by a component, an `@if` arm, or an `@for` row), including `catch*` and `capture-*` forms | Block kernel proved; whole-entry Universal compatibility until the compiler emits root sites | The runtime addresses a root event site separately from the parent's insertion point (see [Root-host event addressing](#root-host-event-addressing)). Dual-core ladders cover dispatch, handler replacement, conditional handlers, unmount release, child-component state, `@if` arms, inline and component keyed rows through reorder/removal, the compact compiled-program wire, and dispatch after a main-painted first screen is adopted. The collector still records `program-root-event` because `deriveLynxProgramIR` (through `prepareUniversalTemplateProgram`) declines a node-0 event; the runtime-interpreted `universalValue` lowering declines it for the same reason. |
 | Unknown compiler/runtime proof version or graph mismatch | Whole-entry Universal compatibility | The selector fails closed and records structured reasons in the build asset. |
 
 ## Experimental whole-root Element Template backend
@@ -113,6 +114,42 @@ or an iOS claim. The immutable inputs, result hashes, rejected-candidate
 findings, and scope are recorded in
 [`android-element-template-evidence.json`](../packages/lynx/audit/android-element-template-evidence.json).
 
+## Root-host event addressing
+
+A program's root host is the node its parent inserts, and it can also carry
+its own event sites. The two never share an address:
+
+- **Insertion** names the block, not a site. The general wire inserts
+  `firstHost` under the parent's host before an anchor; the compact wire places
+  a `RUN` under the parent's `{instance, slot}`; keyed `MOVE` and `REMOVE` name
+  the block's instance range.
+- **Event sites** belong to the block. Site `s` of a block is listener
+  `firstListenerId + s` and paints on host `firstHost + events[s].node`. For a
+  root site `node` is `0`, so it paints on `firstHost`, the same host the parent
+  inserted, under the block's own listener id. The general wire emits an
+  `event` command for it, the emitted main-thread create function calls
+  `setEvent(nodes[offset], …)` with the token it is handed, and the compact
+  first-screen painter mints that token from `ids[event.node]`.
+
+Handler replacement rewrites the listener table entry for that id, a moved
+block keeps its listener run with its hosts, and releasing a block releases its
+whole listener run, root sites included. None of these steps reads whether a
+site's node is the root.
+
+The compiler program ABI therefore needs no new field. A root site is an
+ordinary entry in both event tables, with `node: 0`:
+
+```ts
+wire.events: [{ node: 0, type: 'bindtap', priority: 'discrete' }, ...]
+events: [{ node: 0, prop: 'bindtap', slot, type: 'bindtap', priority: 'discrete' }, ...]
+```
+
+Entries stay in pre-order by node, so root sites come first in authored
+binding order, and `wire.events[i]` and `events[i]` describe the same site.
+The two tables must keep the same length and order, which is what the main
+thread's listener parameters and the background's listener run are indexed by.
+A node may carry at most one site per Lynx event type.
+
 ## Context boundary cost
 
 A compiler-recognized `.Provider` is a semantic boundary, not a generic
@@ -139,6 +176,36 @@ plan. Removing or replacing the identity disposes the active scope before the
 new identity is published. A non-tail structural range carries its
 compiler-selected static sibling through the program digest, first-screen plan,
 compact delta frame, and resident range store.
+
+## Dynamic region cost
+
+A dynamic region costs nothing on a site that is not one: every range carries
+one nullable `region` field and pays one `null` comparison per render. Selected
+production feature graphs (`structural`, `flat-keyed`) set
+`LYNX_BLOCK_DYNAMIC_REGIONS = false`, so the region lowering folds away and a
+kinded range reaching such a graph refuses with `OL013`.
+
+On a region, an `element`/`text` value performs one identity scan over the
+site's observed member identities (template or component, plus authored key)
+and then the ordinary single-member branch render: an unchanged identity
+diffs slot values against the retained instance, a changed identity removes
+one member and runs one new one. A text value allocates one program-value
+record per render and reuses the instance with a single slot `SET` while it
+stays text. A `keyed` value allocates one keyed-range descriptor around the
+authored array; its key and render callbacks are module constants, and
+reconciliation, row retention, and moves are exactly the `@for` path's,
+including LIS move selection. No Universal host record, plan interpreter, or
+general renderable diff is involved.
+
+The text member is the single runtime-owned resident program
+`octane:lynx/block-text#0`. The main thread registers it by importing
+`block-dynamic-text-resident.ts`; only a graph that can receive a `text`
+region needs that import.
+
+Departing semantic scopes are released in a dedicated departure phase ahead of
+every other accepted-commit task, so a replaced member's insertion, layout, and
+passive cleanups run before its successor's effects, in the order the Universal
+core commits them.
 
 ## Sibling-range identity cost
 
@@ -300,6 +367,16 @@ host-ref attachment publication, or main-thread worklet/ref activation. A later
 visible transaction installs those resources exactly once; hiding or recycling
 the cell disconnects them before the physical owner returns to the pool. This
 keeps demand from activating a dormant logical handle merely to clean it up.
+
+Recycling rebinds everything the compiler owns — dynamic values, visibility,
+native event tokens, host refs, and `main-thread:ref` targets — but not writes a
+main-thread handler made imperatively through `MainThread.Element`
+(`setStyleProperty`, `setStyleProperties`, `setAttribute`, animations). Those are
+properties of the physical native element, exactly as in ReactLynx, so they stay
+with the cell when it is reused for another logical row. Derive such styles and
+attributes from state or props so the rebind repaints them, or reset them in the
+handler that owns them; do not rely on a recycled cell starting from its
+template's static styles.
 Terminal list disposal first replaces native callbacks with inert handlers, then
 cleans every physical cell independently. A cell cleanup that mutates and throws
 does not prevent sibling cells from releasing, and a later terminal retry keeps
@@ -390,17 +467,31 @@ hook journals waiting for its matching ACK. One bounded logical draft may be
 prepared beside it; newer state notifications replace that draft instead of
 adding an unbounded queue.
 
-Only compiler-proved pure scalar dirty computations may run before the sent
-version settles. When no non-empty frame occupies the commit lane, the queued
-render computes directly and allocates no detached draft. A prepared hook draft
-and its output values are detached, but they do not write a host slot, send a
-message, publish a listener/ref, or run lifecycle work. Structural regions,
-caller-driven prop renders, scoped row renders, and unknown computations retain
-the serialized path. A scalar dependency group that also writes an authored
-host-ref slot stays serialized too: refs are absent from the template value map
-and must be rebound as one complete ownership snapshot at ACK. If an accepted
-render changes the computation closure before the logical draft can apply, the
-draft is discarded and recomputed from the new accepted state.
+Only compiler-proved dirty computations may run before the sent version
+settles: pure scalar computations, and descriptor-pure structural computations
+(`@if`/`@switch` branch and keyed-range descriptors). When no non-empty frame
+occupies the commit lane, the queued render computes directly and allocates no
+detached draft. A prepared hook draft and its output values are detached, but
+they do not write a host slot, send a message, publish a listener/ref, or run
+lifecycle work. A structural draft holds only the descriptor; resolving it into
+branch templates and keyed rows (row bodies, row scopes, range diffs) happens
+when the draft is adopted, after the sent version settles. Caller-driven prop
+renders, scoped row renders, and unknown computations retain the serialized
+path. A dependency group that also writes an authored host-ref slot stays
+serialized too: refs are absent from the template value map and must be rebound
+as one complete ownership snapshot at ACK.
+
+A draft reads the state the sent version will publish, not only the accepted
+state. When the sent version is itself a dirty replay, its consumed updates are
+still queued until its ACK, so the draft re-projects those cells from the queue
+as well; at adoption their consumption rebases onto what the ACK already
+published, so no update applies twice. Outputs are selected by the draft's own
+cells only, because the sent frame already carries every output that reads
+nothing else. The draft is discarded and recomputed from the new accepted state
+when an accepted render changes the computation closure before the draft can
+apply (a full render in flight always does), or when the sent dirty frame is
+rejected, since its updates then remain queued and no frame carried their
+outputs.
 
 The linearization points are:
 
@@ -430,6 +521,15 @@ Lynx benchmark reports those beside commit/message counts. Native storm receipts
 also declare the every-tick commit contract and record the first visible native
 frame separately from final completion; fewer commits alone are not accepted as
 an interaction improvement.
+
+Update discovery adds one profile counter, blockRangeBodies: keyed-range
+`@for` bodies evaluated. `packages/lynx/tests/block-update-discovery-counts.test.ts`
+pins it, with component-body runs and frame bytes, for one update of each
+application shape at 10 and 1000 rows. `block-replay-equivalence.test.ts` runs
+the same shapes with and without dirty replay and requires identical commits,
+paint, and effect/ref order after every step. Both assert only what authored
+code ran and what the main thread received, so they carry over unchanged to a
+reimplementation of update discovery.
 
 A new semantic row is promoted from **Block kernel proved** to **Block selected**
 only with all of the following:

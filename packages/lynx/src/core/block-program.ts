@@ -13,7 +13,7 @@
  * hosts remain core-owned — see `block-component.ts` and `block-background.ts`.
  */
 
-import type { UniversalHostBatch } from 'octane/universal/native';
+import type { LynxHostBatch } from './host-protocol-types.js';
 import type { LynxComponent } from '../intrinsics.js';
 import type { LynxClientContainer } from './client-driver.js';
 import type { LynxBlockCore } from './block-core.js';
@@ -29,12 +29,20 @@ export interface LynxBlockProgramContext {
 	 * with `null` when nothing changed, which sends no frame rather than an
 	 * empty one.
 	 */
-	commit(): Promise<UniversalHostBatch | null>;
+	commit(): Promise<LynxHostBatch | null>;
 	/**
 	 * Run lifecycle work only after the current commit has been acknowledged by
 	 * the host. A render that throws before committing discards the task.
 	 */
 	afterCommit(task: () => void): void;
+	/**
+	 * Release a departing semantic owner after acknowledgement, ahead of every
+	 * `afterCommit` task of the same commit. A departing scope enqueues its
+	 * insertion/layout/passive cleanups when it is released, so releasing it
+	 * first puts every departure's cleanup before the effects of the scopes that
+	 * replaced it — the order the Universal core (and React) commit them in.
+	 */
+	afterDepartureCommit(task: () => void): void;
 	/**
 	 * Queue accepted insertion-effect work ahead of every layout phase. Lynx runs
 	 * this after native acknowledgement rather than synchronously blocking paint.

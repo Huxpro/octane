@@ -35,16 +35,15 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
  * one page, and it would collide silently.
  */
 
-import {
-	UNIVERSAL_TRANSPORT_PROTOCOL_VERSION,
-	type UniversalAsyncCommitTransport,
-	type UniversalEventPriority,
-	type UniversalHostBatch,
-	type UniversalTransportAcknowledgement,
-	type UniversalTransportEventMessage,
-	type UniversalTransportIdentity,
-} from 'octane/universal/native';
-import { LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
+import type {
+	LynxAsyncCommitTransport,
+	LynxEventPriority,
+	LynxHostBatch,
+	LynxTransportAcknowledgement,
+	LynxTransportEventMessage,
+	LynxTransportIdentity,
+} from './host-protocol-types.js';
+import { LYNX_TRANSPORT_PROTOCOL_VERSION, LYNX_TRANSPORT_RENDERER } from './transport-identity.js';
 import {
 	activateLynxCompactPublicHandle,
 	applyLynxHostAttachments,
@@ -65,7 +64,7 @@ export type LynxBlockListener = (payload: unknown) => unknown;
 
 export interface LynxBlockRootOptions {
 	readonly container: LynxClientContainer;
-	readonly transport: UniversalAsyncCommitTransport<LynxClientContainer>;
+	readonly transport: LynxAsyncCommitTransport<LynxClientContainer>;
 	/**
 	 * Transport root id for every identity this root sends. Explicit because
 	 * the shared allocator is private to `universal-core.ts`; see the header.
@@ -74,7 +73,7 @@ export interface LynxBlockRootOptions {
 	/** Bring your own core, primarily so a test can pin the id allocators. */
 	readonly core?: LynxBlockCore;
 	/** Preserve renderer event priority when a handler enters universal hook cells. */
-	readonly eventScope?: <T>(priority: UniversalEventPriority, run: () => T) => T;
+	readonly eventScope?: <T>(priority: LynxEventPriority, run: () => T) => T;
 }
 
 export interface LynxBlockRoot {
@@ -108,9 +107,9 @@ export interface LynxBlockRoot {
 	/** Apply a native-list cell attachment transition to accepted ref owners. */
 	dispatchHostAttachments(changes: readonly LynxHostAttachmentChange[]): void;
 	/** Inbound delivery path. Satisfies what `transport.bindRoot` requires. */
-	dispatchTransportEvent(message: UniversalTransportEventMessage): readonly unknown[];
+	dispatchTransportEvent(message: LynxTransportEventMessage): readonly unknown[];
 	/** Whether the currently published listener journal owns this native token. */
-	acceptsNativeEvent(listener: number, priority: UniversalEventPriority): boolean;
+	acceptsNativeEvent(listener: number, priority: LynxEventPriority): boolean;
 	/**
 	 * Send whatever the core has accumulated as one transported commit, and
 	 * resolve once the host has acknowledged it. The acceptance callback publishes
@@ -122,13 +121,13 @@ export interface LynxBlockRoot {
 	commit(
 		onAccept?: (publishRefs: () => void) => void,
 		onFrame?: () => void,
-	): Promise<UniversalHostBatch | null>;
+	): Promise<LynxHostBatch | null>;
 	/** Highest batch version this root has had acknowledged. */
 	acceptedVersion(): number;
 }
 
 interface BoundListener {
-	readonly priority: UniversalEventPriority;
+	readonly priority: LynxEventPriority;
 	readonly handler: LynxBlockListener;
 }
 
@@ -347,9 +346,9 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 		return block.firstListenerId + site;
 	};
 
-	const identityFor = (version: number): UniversalTransportIdentity =>
+	const identityFor = (version: number): LynxTransportIdentity =>
 		Object.freeze({
-			protocol: UNIVERSAL_TRANSPORT_PROTOCOL_VERSION,
+			protocol: LYNX_TRANSPORT_PROTOCOL_VERSION,
 			renderer: LYNX_TRANSPORT_RENDERER,
 			root: transportRoot,
 			version,
@@ -490,10 +489,10 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 						: 'Octane Lynx OL021',
 				);
 			}
-			if (message.protocol !== UNIVERSAL_TRANSPORT_PROTOCOL_VERSION) {
+			if (message.protocol !== LYNX_TRANSPORT_PROTOCOL_VERSION) {
 				throw new Error(
 					typeof __OCTANE_LYNX_DEVELOPMENT__ === 'undefined' || __OCTANE_LYNX_DEVELOPMENT__
-						? `Octane Lynx block root event uses protocol ${String(message.protocol)}; expected ${UNIVERSAL_TRANSPORT_PROTOCOL_VERSION}.`
+						? `Octane Lynx block root event uses protocol ${String(message.protocol)}; expected ${LYNX_TRANSPORT_PROTOCOL_VERSION}.`
 						: 'Octane Lynx OL022',
 				);
 			}
@@ -583,9 +582,9 @@ export function createLynxBlockRoot(options: LynxBlockRootOptions): LynxBlockRoo
 			let acknowledged = false;
 			let hasAcceptedError = false;
 			let acceptedError: unknown;
-			await prepared.apply((message: UniversalTransportAcknowledgement) => {
+			await prepared.apply((message: LynxTransportAcknowledgement) => {
 				if (
-					message.protocol !== UNIVERSAL_TRANSPORT_PROTOCOL_VERSION ||
+					message.protocol !== LYNX_TRANSPORT_PROTOCOL_VERSION ||
 					message.renderer !== LYNX_TRANSPORT_RENDERER ||
 					message.root !== transportRoot ||
 					message.version !== batch.version

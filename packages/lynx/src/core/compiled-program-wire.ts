@@ -1,13 +1,13 @@
 declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
 
 import type {
-	UniversalTransportAcknowledgement,
-	UniversalTransportCompleteMessage,
-	UniversalTransportError,
-	UniversalTransportFaultMessage,
-	UniversalTransportIdentity,
-	UniversalTransportRejectMessage,
-} from 'octane/universal/native';
+	LynxTransportAcknowledgement,
+	LynxTransportCompleteMessage,
+	LynxTransportError,
+	LynxTransportFaultMessage,
+	LynxTransportIdentity,
+	LynxTransportRejectMessage,
+} from './host-protocol-types.js';
 
 import type {
 	LynxDataLifecycleMessage,
@@ -88,21 +88,21 @@ export interface LynxCompiledProgramPageDestroyMessage {
 	readonly type: 'page-destroy';
 }
 
-export interface LynxCompiledProgramHostAttachmentMessage extends UniversalTransportIdentity {
+export interface LynxCompiledProgramHostAttachmentMessage extends LynxTransportIdentity {
 	readonly type: 'host-attachment';
 	readonly changes: readonly LynxHostAttachmentChange[];
 }
 
-export interface LynxCompiledProgramFrameMessage extends UniversalTransportIdentity {
+export interface LynxCompiledProgramFrameMessage extends LynxTransportIdentity {
 	readonly type: 'frame';
 	readonly frame: readonly unknown[];
 }
 
-export interface LynxCompiledProgramAbortMessage extends UniversalTransportIdentity {
+export interface LynxCompiledProgramAbortMessage extends LynxTransportIdentity {
 	readonly type: 'abort';
 }
 
-export interface LynxCompiledProgramDisposeMessage extends UniversalTransportIdentity {
+export interface LynxCompiledProgramDisposeMessage extends LynxTransportIdentity {
 	readonly type: 'dispose' | 'terminal-dispose';
 }
 
@@ -125,10 +125,10 @@ export type LynxCompiledProgramMainMessage =
 	| LynxCompiledProgramPageDestroyMessage
 	| LynxCompiledProgramHostAttachmentMessage
 	| LynxDataLifecycleMessage
-	| UniversalTransportAcknowledgement
-	| UniversalTransportCompleteMessage
-	| UniversalTransportRejectMessage
-	| UniversalTransportFaultMessage
+	| LynxTransportAcknowledgement
+	| LynxTransportCompleteMessage
+	| LynxTransportRejectMessage
+	| LynxTransportFaultMessage
 	| LynxCompiledProgramDisposeAcknowledgement
 	| LynxCompiledProgramDisposeRetry;
 
@@ -153,7 +153,7 @@ function safePositive(value: unknown, name: string): number {
 	return value as number;
 }
 
-function identity(input: unknown[], length: number): UniversalTransportIdentity {
+function identity(input: unknown[], length: number): LynxTransportIdentity {
 	if (input.length !== length) fail('received the wrong field count');
 	if (input[0] !== LYNX_TRANSPORT_PROTOCOL_VERSION) fail('received an unsupported version');
 	return Object.freeze({
@@ -164,7 +164,7 @@ function identity(input: unknown[], length: number): UniversalTransportIdentity 
 	});
 }
 
-function error(input: unknown[], at: number): UniversalTransportError {
+function error(input: unknown[], at: number): LynxTransportError {
 	const name = input[at];
 	const message = input[at + 1];
 	if (typeof name !== 'string' || name.length === 0 || typeof message !== 'string') {

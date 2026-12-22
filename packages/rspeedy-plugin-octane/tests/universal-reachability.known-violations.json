@@ -1,0 +1,120 @@
+{
+  "description": "Universal modules that production Lynx bundles still ship. This list only shrinks: universal-reachability.test.ts fails when a module appears that is not listed, and when a listed module disappears. Remove entries as the dependencies go; never add one.",
+  "scenarios": {
+    "compiled-program": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/context-epoch.ts",
+        "packages/octane/src/context-identity.ts",
+        "packages/octane/src/error-codes.client.generated.ts",
+        "packages/octane/src/error-message.ts",
+        "packages/octane/src/hook-slot-cache.ts",
+        "packages/octane/src/host-task.ts",
+        "packages/octane/src/owner-kernel/hooks.ts",
+        "packages/octane/src/runtime-tags.ts",
+        "packages/octane/src/signals/graph-flags.ts",
+        "packages/octane/src/signals/handle-protocol.ts",
+        "packages/octane/src/signals/native-read-collector.ts",
+        "packages/octane/src/signals/read-protocol.ts",
+        "packages/octane/src/signals/signal-flags.ts",
+        "packages/octane/src/store.ts",
+        "packages/octane/src/universal-cache.ts",
+        "packages/octane/src/universal-children.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-native.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    },
+    "compiled-program-thread-functions": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/context-epoch.ts",
+        "packages/octane/src/context-identity.ts",
+        "packages/octane/src/error-codes.client.generated.ts",
+        "packages/octane/src/error-message.ts",
+        "packages/octane/src/hook-slot-cache.ts",
+        "packages/octane/src/host-task.ts",
+        "packages/octane/src/owner-kernel/hooks.ts",
+        "packages/octane/src/runtime-tags.ts",
+        "packages/octane/src/signals/graph-flags.ts",
+        "packages/octane/src/signals/handle-protocol.ts",
+        "packages/octane/src/signals/native-read-collector.ts",
+        "packages/octane/src/signals/read-protocol.ts",
+        "packages/octane/src/signals/signal-flags.ts",
+        "packages/octane/src/store.ts",
+        "packages/octane/src/universal-cache.ts",
+        "packages/octane/src/universal-children.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": [
+        "packages/lynx/src/core/first-screen.ts",
+        "packages/lynx/src/main-renderer.ts",
+        "packages/octane/src/context-identity.ts",
+        "packages/octane/src/universal-cache.ts",
+        "packages/octane/src/universal-children.ts"
+      ]
+    },
+    "compiled-program-host-refs": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/context-epoch.ts",
+        "packages/octane/src/context-identity.ts",
+        "packages/octane/src/error-codes.client.generated.ts",
+        "packages/octane/src/error-message.ts",
+        "packages/octane/src/hook-slot-cache.ts",
+        "packages/octane/src/host-task.ts",
+        "packages/octane/src/owner-kernel/hooks.ts",
+        "packages/octane/src/runtime-tags.ts",
+        "packages/octane/src/signals/graph-flags.ts",
+        "packages/octane/src/signals/handle-protocol.ts",
+        "packages/octane/src/signals/native-read-collector.ts",
+        "packages/octane/src/signals/read-protocol.ts",
+        "packages/octane/src/signals/signal-flags.ts",
+        "packages/octane/src/store.ts",
+        "packages/octane/src/universal-cache.ts",
+        "packages/octane/src/universal-children.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    },
+    "compiled-program-native-list": {
+      "background": [
+        "packages/lynx/src/core/delta-shadow.ts",
+        "packages/lynx/src/core/protocol.ts",
+        "packages/lynx/src/core/run-program.ts",
+        "packages/lynx/src/core/transport.ts",
+        "packages/octane/src/context-epoch.ts",
+        "packages/octane/src/context-identity.ts",
+        "packages/octane/src/error-codes.client.generated.ts",
+        "packages/octane/src/error-message.ts",
+        "packages/octane/src/hook-slot-cache.ts",
+        "packages/octane/src/host-task.ts",
+        "packages/octane/src/owner-kernel/hooks.ts",
+        "packages/octane/src/runtime-tags.ts",
+        "packages/octane/src/signals/graph-flags.ts",
+        "packages/octane/src/signals/handle-protocol.ts",
+        "packages/octane/src/signals/native-read-collector.ts",
+        "packages/octane/src/signals/read-protocol.ts",
+        "packages/octane/src/signals/signal-flags.ts",
+        "packages/octane/src/store.ts",
+        "packages/octane/src/universal-cache.ts",
+        "packages/octane/src/universal-children.ts",
+        "packages/octane/src/universal-core.ts",
+        "packages/octane/src/universal-template-program.ts"
+      ],
+      "main-thread": []
+    }
+  }
+}

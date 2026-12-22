@@ -48,12 +48,14 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
  */
 
 import type {
+	LynxEventPriority,
+	LynxHostBatch,
+	LynxTransportEventMessage,
+} from './host-protocol-types.js';
+import type {
 	UniversalComponent,
-	UniversalEventPriority,
-	UniversalHostBatch,
 	UniversalPreparedAttempt,
 	UniversalTransaction,
-	UniversalTransportEventMessage,
 } from 'octane/universal/native';
 import { runUniversalEventScope } from 'octane/universal/native';
 import type { LynxComponent } from '../intrinsics.js';
@@ -83,9 +85,9 @@ export interface LynxBackgroundCore {
 	renderAsync(component: UniversalComponent<any>, props: any): Promise<UniversalPreparedAttempt>;
 	flushTransport(): Promise<void>;
 	unmountAsync(): Promise<void>;
-	dispatchTransportEvent(message: UniversalTransportEventMessage): readonly unknown[];
+	dispatchTransportEvent(message: LynxTransportEventMessage): readonly unknown[];
 	/** Present on the Block facade selected with the compact native-event transport. */
-	acceptsNativeEvent?(listener: number, priority: UniversalEventPriority): boolean;
+	acceptsNativeEvent?(listener: number, priority: LynxEventPriority): boolean;
 	/** Present on the Block facade selected with the compact attachment wire. */
 	dispatchHostAttachments?(changes: readonly LynxHostAttachmentChange[]): void;
 }
@@ -106,13 +108,13 @@ export interface LynxBlockBackgroundCoreOptions {
 let NEXT_BLOCK_TRANSPORT_ROOT = 1;
 
 /** The frame a render that changed nothing did not send. */
-const EMPTY_LYNX_BATCH: UniversalHostBatch = Object.freeze({
+const EMPTY_LYNX_BATCH: LynxHostBatch = Object.freeze({
 	renderer: LYNX_TRANSPORT_RENDERER,
 	version: 0,
 	commands: Object.freeze([]),
 });
 
-function committedTransaction(batch: UniversalHostBatch | null): UniversalTransaction {
+function committedTransaction(batch: LynxHostBatch | null): UniversalTransaction {
 	// The block path commits inside `render`, exactly as the universal path does
 	// on an asynchronous transport, so what comes back is a settled transaction.
 	// `commit`/`abort` are the synchronous channel of a transaction that has not
@@ -180,6 +182,7 @@ export function createLynxBlockBackgroundCore(
 		eventScope: runUniversalEventScope,
 	});
 	let afterCommitTasks: (() => void)[] = [];
+	let afterDepartureCommitTasks: (() => void)[] = [];
 	let afterInsertionCommitTasks: (() => void)[] = [];
 	let afterLayoutCommitTasks: (() => void)[] = [];
 	let afterPassiveCommitTasks: (() => void)[] = [];
@@ -229,9 +232,13 @@ export function createLynxBlockBackgroundCore(
 			// drain is running. Publish every semantic scope first, then cross the
 			// root-wide insertion and layout boundaries below; otherwise keyed child
 			// scopes could interleave insertion(row A), layout(row A), insertion(row B).
-			while (afterCommitTasks.length !== 0) {
-				const tasks = afterCommitTasks;
-				afterCommitTasks = [];
+			// Departures go first, so a released scope's cleanups precede the
+			// effects of whatever replaced it in every root-wide phase below.
+			while (afterDepartureCommitTasks.length !== 0 || afterCommitTasks.length !== 0) {
+				const departing = afterDepartureCommitTasks.length !== 0;
+				const tasks = departing ? afterDepartureCommitTasks : afterCommitTasks;
+				if (departing) afterDepartureCommitTasks = [];
+				else afterCommitTasks = [];
 				try {
 					runTasks(tasks);
 				} catch (error) {
@@ -282,6 +289,7 @@ export function createLynxBlockBackgroundCore(
 		const tasks = afterAbortTasks;
 		afterAbortTasks = [];
 		afterCommitTasks = [];
+		afterDepartureCommitTasks = [];
 		afterInsertionCommitTasks = [];
 		afterLayoutCommitTasks = [];
 		afterPassiveCommitTasks = [];
@@ -318,7 +326,7 @@ export function createLynxBlockBackgroundCore(
 		afterCommitTasks.push(publishRefs);
 		publishAccepted();
 	};
-	const commitAccepted = async (): Promise<UniversalHostBatch | null> => {
+	const commitAccepted = async (): Promise<LynxHostBatch | null> => {
 		let frameInFlight = false;
 		try {
 			return await blockRoot.commit(publishAndContinue, () => {
@@ -340,6 +348,9 @@ export function createLynxBlockBackgroundCore(
 		},
 		afterCommit(task: () => void): void {
 			afterCommitTasks.push(task);
+		},
+		afterDepartureCommit(task: () => void): void {
+			afterDepartureCommitTasks.push(task);
 		},
 		afterInsertionCommit(task: () => void): void {
 			afterInsertionCommitTasks.push(task);
@@ -536,7 +547,7 @@ export function createLynxBlockBackgroundCore(
 			return track(run);
 		},
 
-		dispatchTransportEvent(message: UniversalTransportEventMessage): readonly unknown[] {
+		dispatchTransportEvent(message: LynxTransportEventMessage): readonly unknown[] {
 			return blockRoot.dispatchTransportEvent(message);
 		},
 
@@ -544,7 +555,7 @@ export function createLynxBlockBackgroundCore(
 			blockRoot.dispatchHostAttachments(changes);
 		},
 
-		acceptsNativeEvent(listener: number, priority: UniversalEventPriority): boolean {
+		acceptsNativeEvent(listener: number, priority: LynxEventPriority): boolean {
 			return blockRoot.acceptsNativeEvent(listener, priority);
 		},
 	});

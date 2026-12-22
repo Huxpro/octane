@@ -1,13 +1,23 @@
 import {
 	defineUniversalComponent,
+	universalComponent,
 	universalFor,
+	universalKey,
+	universalProps,
 	universalPlan,
 	type UniversalHostTemplateProgram,
 	type UniversalPreparedAttempt,
 	type UniversalProgramPlan,
 	type UniversalTransaction,
 } from 'octane/universal/native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Plan #423 R-b dynamic regions ship off by default until the compiler lowers
+// them; the region page below needs the capability on.
+vi.mock('../src/core/block-component-features.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/core/block-component-features.js')>()),
+	LYNX_BLOCK_DYNAMIC_REGIONS: true,
+}));
 
 import { emitLynxMainThreadProgram } from '../src/compiler/emit-main-thread-program.js';
 import { deriveLynxProgramIR } from '../src/compiler/derive-program.js';
@@ -30,6 +40,8 @@ import { installLynxCompiledProgramReceiver } from '../src/core/compiled-program
 import { LYNX_COMPILED_PROGRAM_MAIN_TO_BACKGROUND_EVENT } from '../src/core/compiled-program-wire.js';
 import { lynxProgram, lynxProgramValue } from '../src/core/compiler-program.js';
 import type { LynxElementPAPI } from '../src/core/papi.js';
+import { resolveUniversalProgram } from '../src/core/program-registry.js';
+import '../src/core/block-dynamic-text-resident.js';
 import type { LynxContextProxy, LynxContextProxyEvent } from '../src/core/protocol.js';
 import { createFakePAPI, type FakeNode, shape } from './_fixtures/fake-element-papi.js';
 
@@ -234,6 +246,96 @@ function emittedRangeRowPlan(): UniversalProgramPlan {
 		events: [],
 		ranges: [],
 		wire: RANGE_ROW_IR.wire,
+		bind: new Function(`return (${emission.source});`)() as UniversalProgramPlan['bind'],
+	};
+}
+
+// Plan #423 R-b: a page whose holes carry compiler-fixed dynamic region kinds.
+// The text region sits under `<text>`, the keyed region under a plain view.
+const REGION_PAGE_MODULE = 'tests/CompactRegionPage.lynx.tsrx';
+const REGION_BADGE_MODULE = 'tests/CompactRegionBadge.lynx.tsrx';
+const REGION_PAGE_SOURCE = universalPlan('lynx', {
+	kind: 'host',
+	type: 'view',
+	props: { class: 'page' },
+	children: [
+		{
+			kind: 'host',
+			type: 'text',
+			props: { class: 'label' },
+			children: [{ kind: 'slot', slot: 0 }],
+		},
+		{ kind: 'host', type: 'view', props: { class: 'rows' }, children: [{ kind: 'slot', slot: 1 }] },
+	],
+});
+const REGION_BADGE_SOURCE = universalPlan('lynx', {
+	kind: 'host',
+	type: 'text',
+	props: { class: 'badge' },
+	children: [{ kind: 'text', slot: 0 }],
+});
+const REGION_PAGE_IR = deriveLynxProgramIR(REGION_PAGE_SOURCE.root as never)!;
+const REGION_BADGE_IR = deriveLynxProgramIR(REGION_BADGE_SOURCE.root as never)!;
+const REGION_PAGE_PROGRAM = lynxProgram('lynx', {
+	...REGION_PAGE_IR,
+	ranges: [
+		{ ...REGION_PAGE_IR.ranges[0]!, region: 'text' },
+		{ ...REGION_PAGE_IR.ranges[1]!, region: 'keyed' },
+	],
+	address: { module: REGION_PAGE_MODULE, index: 0, digest: '3333333333333333' },
+});
+const REGION_BADGE_PROGRAM = lynxProgram('lynx', {
+	...REGION_BADGE_IR,
+	address: { module: REGION_BADGE_MODULE, index: 0, digest: '4444444444444444' },
+});
+
+interface RegionProps {
+	readonly label: unknown;
+	readonly rows: readonly RangeRow[];
+}
+
+const RegionRow = defineUniversalComponent(
+	'lynx',
+	(props: { readonly label: string }) =>
+		lynxProgramValue(RANGE_ROW_PROGRAM, ['row', props.label]) as never,
+	{ hookScope: false },
+);
+
+const RegionApplication = defineUniversalComponent(
+	'lynx',
+	({ label, rows }: RegionProps) =>
+		lynxProgramValue(REGION_PAGE_PROGRAM, [
+			label === 'badge' ? lynxProgramValue(REGION_BADGE_PROGRAM, ['inline']) : label,
+			rows.map((row) =>
+				universalKey(
+					row.id,
+					universalComponent('lynx', RegionRow, universalProps([['set', 'label', row.label]])),
+				),
+			),
+		]) as never,
+	{ hookScope: false },
+);
+
+function emittedProgram(
+	ir: ReturnType<typeof deriveLynxProgramIR> & object,
+	name: string,
+	slots: UniversalProgramPlan['slots'],
+	values: readonly number[],
+): UniversalProgramPlan {
+	const emission = emitLynxMainThreadProgram(ir.wire, {
+		name,
+		ranges: ir.ranges,
+		slotUpdates: true,
+		structuralRuns: true,
+	});
+	return {
+		kind: 'program',
+		slots,
+		nodes: ir.wire.nodes.length,
+		values,
+		events: [],
+		ranges: ir.ranges.map((range, index) => ({ ...range, id: index + 1 })),
+		wire: ir.wire,
 		bind: new Function(`return (${emission.source});`)() as UniversalProgramPlan['bind'],
 	};
 }
@@ -492,6 +594,95 @@ describe('Lynx compact compiled-program Block transport', () => {
 		await background.unmountAsync();
 		expect(page.children).toEqual([]);
 		expect(transport.directPreparationCount()).toBe(4);
+		transport.close();
+		receiver.close();
+	});
+
+	it('drives text and keyed dynamic regions through producer-native frames', async () => {
+		const context = new HeldReplyContext();
+		const papi = emittedHost();
+		const page = papi.createPage('0', 0);
+		const pagePlan = emittedProgram(REGION_PAGE_IR, 'createCompactRegionPage', ['r', 'r'], []);
+		const badgePlan = emittedProgram(REGION_BADGE_IR, 'createCompactRegionBadge', ['c'], [0]);
+		const rowPlan = emittedRangeRowPlan();
+		const receiver = installLynxCompiledProgramReceiver({
+			context,
+			page,
+			papi,
+			resolveProgram: (module, index) => {
+				if (index === 0 && module === REGION_PAGE_MODULE) return pagePlan;
+				if (index === 0 && module === REGION_BADGE_MODULE) return badgePlan;
+				if (index === 0 && module === RANGE_ROW_MODULE) return rowPlan;
+				// The runtime's own resident text program, registered on import.
+				return resolveUniversalProgram(module, index);
+			},
+		});
+		const container = createLynxClientContainer();
+		const transport = createLynxCompiledProgramBlockTransport(context, container);
+		const background = createLynxBlockBackgroundCore({
+			container,
+			transport,
+			scheduleMicrotask: (callback) => void Promise.resolve().then(callback),
+			transportRoot: 96,
+		});
+		bindTransportRoot(transport, background);
+		receiver.markProgramsReady();
+		receiver.markPageReady();
+		await transport.ready;
+
+		const render = async (props: RegionProps) =>
+			transaction(await background.renderAsync(RegionApplication, props));
+		const label = () => page.children[0]!.children[0]!;
+		const rowTexts = () =>
+			page.children[0]!.children[1]!.children.map((row) => row.children[0]!.children[0]!.text);
+
+		await render({
+			label: 'hello',
+			rows: [
+				{ id: 1, label: 'one' },
+				{ id: 2, label: 'two' },
+			],
+		});
+		expect(shape(label())).toMatchObject({
+			type: 'text',
+			classes: 'label',
+			children: [{ type: 'raw-text', text: 'hello' }],
+		});
+		expect(rowTexts()).toEqual(['one', 'two']);
+		const helloNode = label().children[0];
+		const [one, two] = page.children[0]!.children[1]!.children;
+
+		const retexted = await render({
+			label: 42,
+			rows: [
+				{ id: 2, label: 'two' },
+				{ id: 1, label: 'one' },
+			],
+		});
+		expect(preparedLynxBlockDeltaBatch(retexted.batch)!.operations).toEqual(
+			expect.arrayContaining([expect.objectContaining({ op: 'set', value: '42' })]),
+		);
+		expect(label().children).toEqual([helloNode]);
+		expect(helloNode!.text).toBe('42');
+		expect(page.children[0]!.children[1]!.children).toEqual([two, one]);
+
+		await render({ label: 'badge', rows: [] });
+		expect(shape(label())).toMatchObject({
+			children: [
+				{ type: 'text', classes: 'badge', children: [{ type: 'raw-text', text: 'inline' }] },
+			],
+		});
+		expect(rowTexts()).toEqual([]);
+
+		await render({ label: null, rows: [{ id: 3, label: 'three' }] });
+		expect(label().children).toEqual([]);
+		expect(rowTexts()).toEqual(['three']);
+
+		await render({ label: 'back', rows: [{ id: 3, label: 'three' }] });
+		expect(shape(label())).toMatchObject({ children: [{ type: 'raw-text', text: 'back' }] });
+
+		await background.unmountAsync();
+		expect(page.children).toEqual([]);
 		transport.close();
 		receiver.close();
 	});

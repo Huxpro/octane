@@ -17,3 +17,13 @@ export const LYNX_BLOCK_BRANCH_REGIONS = true;
 export const LYNX_BLOCK_CONTEXT_REGIONS = true;
 export const LYNX_BLOCK_CHILD_REGIONS = true;
 export const LYNX_BLOCK_RESIDENT_WIRE = true;
+/**
+ * Plan #423 R-b compiler-kinded dynamic regions. Off even in this source-safe
+ * default: no compiler lowering emits a `region` yet, so no authored graph can
+ * reach the region path, and keeping it on here would ship its bytes in every
+ * `full`-selected production graph. A kinded range that reaches a graph without
+ * the capability refuses instead of being reconciled as a structural
+ * descriptor. Turn this on when the compiler lowering (and a selector that
+ * proves regions per graph) lands; region tests enable it with `vi.mock`.
+ */
+export const LYNX_BLOCK_DYNAMIC_REGIONS = false;

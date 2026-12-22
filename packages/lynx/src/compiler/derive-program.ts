@@ -22,16 +22,18 @@
  * would not be a build error — it would be a first screen painted from one
  * derivation and updated against the other.
  *
- * So this calls the same functions on the same plan objects, through the same
- * renderer driver. The compiler already holds `plan.root` as a plain object —
- * it serializes exactly that with `jsonValueToAst` — so there is nothing to
- * reconstruct. What is missing at build time is only the *container*, and
- * `createLynxClientDriver()` already accepts being built without one: its
- * negotiated capabilities then read `false`, which is why the one the lowering
- * insists on is forced here exactly as `block-component.ts` forces it.
+ * So this calls the same functions on the same plan objects, answering the
+ * driver's questions from the same classification data. The compiler already
+ * holds `plan.root` as a plain object — it serializes exactly that with
+ * `jsonValueToAst` — so there is nothing to reconstruct. What is missing at
+ * build time is only the *container*, so the negotiated capabilities read
+ * `false`, and the one the lowering insists on is forced here exactly as
+ * `block-component.ts` forces it.
  *
- * The consequence worth stating plainly: this cannot drift from the runtime
- * lowering, because it *is* the runtime lowering. What it can get wrong is the
+ * The consequence worth stating plainly: the lowering cannot drift from the
+ * runtime lowering, because it *is* the runtime lowering. The driver answers
+ * come from `host-classification.ts`, which the run-time driver mirrors under a
+ * parity test until it reads the module itself. What this can get wrong is the
  * two questions the caller answers rather than the lowering — which slots are
  * range sites, and which capabilities a build-time driver should claim — and
  * both are narrow enough to test directly.
@@ -85,58 +87,24 @@ import {
 	universalTemplateProgramWithoutRanges,
 	type UniversalHostEncoder,
 } from 'octane/universal/template-program';
-import type { UniversalHostCapabilities } from 'octane/universal/native';
+import type { UniversalHostCapabilities, UniversalHostDriver } from 'octane/universal/native';
 
-import { createLynxClientDriver, type LynxClientContainer } from '../core/client-driver.js';
 import { LYNX_TRANSPORT_RENDERER } from '../core/protocol.js';
+import {
+	classifyLynxEventProp,
+	classifyLynxHostPropEncoding,
+	LYNX_NEGOTIATED_HOST_CAPABILITY_NAMES,
+	LYNX_STATIC_HOST_CAPABILITIES,
+} from './host-classification.js';
 import {
 	emitLynxMainThreadProgram,
 	LynxMainThreadEmitRefusal,
 } from './emit-main-thread-program.js';
 import { LYNX_PROGRAM_IR_VERSION, type LynxProgramIR } from './ir.js';
 
-/**
- * The renderer driver the lowering asks, built without a container.
- *
- * `block-component.ts` builds the same thing from a live container and forces
- * `templateProgramMount` on, because that capability is negotiated with the
- * main thread at mount and the lowering refuses without it. Here there is no
- * main thread to negotiate with, so the same force is the same statement: the
- * program is being derived *for* a host that mounts template programs, which is
- * the only kind of host a main-thread emission is built for.
- *
- * Compiler-authored `main-thread:` props are the one encoding exception: keep
- * their transport descriptors in resident slots so the compact product can
- * validate and activate them after crossing threads. Ordinary props and event
- * priorities still come from the renderer's own driver.
- */
-function buildTimeLoweringDriver(): ReturnType<typeof createLynxClientDriver> {
-	const driver = createLynxClientDriver();
-	const props = driver.props!;
-	return {
-		...driver,
-		templateHosts: COMPILED_TEMPLATE_HOSTS,
-		props: Object.freeze({
-			encode(context: UniversalHostPropCodecContext<LynxClientContainer>) {
-				if (context.name.startsWith('main-thread:')) {
-					return { kind: 'value' as const, value: context.value as never };
-				}
-				return props.encode(context);
-			},
-		}),
-		// Object.create rather than a spread, matching `loweringDriver`: the
-		// negotiated members are live getters and snapshotting them would answer a
-		// later question with a build-time value. Here they would all snapshot to
-		// `false`, which is exactly the wrong answer to bake in.
-		capabilities: Object.create(driver.capabilities ?? null, {
-			templateProgramMount: { value: true, enumerable: true },
-		}) as UniversalHostCapabilities,
-	};
-}
-
 function buildTimeEncoder(): UniversalHostEncoder {
 	return createUniversalHostEncoder({
-		driver: buildTimeLoweringDriver(),
+		driver: BUILD_TIME_LOWERING_DRIVER,
 		// The lowering classifies and encodes props; it never reaches the
 		// container. Handing it one that does not exist is more honest than
 		// building a fake host to satisfy a parameter nothing reads, and a path
@@ -192,6 +160,72 @@ const COMPILED_TEMPLATE_HOSTS: UniversalHostTemplateCapability = Object.freeze({
 });
 
 const EVERY_SLOT_HOLE_IS_A_RANGE = (): boolean => true;
+
+/**
+ * The renderer driver the lowering asks, built from the Lynx host's
+ * classification data rather than from the run-time driver.
+ *
+ * The lowering reads four things from a driver: its capabilities, its template
+ * host placement, how it classifies event props, and how it encodes prop
+ * values. Placement is this backend's own `COMPILED_TEMPLATE_HOSTS` above; the
+ * other three come from `host-classification.ts`, data the run-time driver also
+ * answers from (see its header for the parity gate while there are two
+ * copies). Nothing else on a driver — portals, attachments, update
+ * classification, batches, public instances — is reachable from a build-time
+ * lowering, and the members the type requires refuse loudly so a path that did
+ * reach for one fails here rather than deriving against a stub.
+ *
+ * Capabilities negotiated with a main thread at mount all read `false`, as they
+ * do on a driver built without a container, except `templateProgramMount`.
+ * `block-component.ts` forces that one on at run time because the lowering
+ * refuses without it; here there is no main thread to negotiate with, so the
+ * same force is the same statement: the program is being derived *for* a host
+ * that mounts template programs, which is the only kind of host a main-thread
+ * emission is built for.
+ *
+ * Compiler-authored `main-thread:` props are the one encoding exception: keep
+ * their transport descriptors in resident slots so the compact product can
+ * validate and activate them after crossing threads. Every other prop encodes
+ * exactly as the run-time driver encodes it; the parity test asks this driver
+ * itself, not only the classification it is built from, so the exception is
+ * the only difference it allows.
+ */
+const BUILD_TIME_CAPABILITIES: UniversalHostCapabilities = Object.freeze({
+	...LYNX_STATIC_HOST_CAPABILITIES,
+	...Object.fromEntries(LYNX_NEGOTIATED_HOST_CAPABILITY_NAMES.map((name) => [name, false])),
+	templateProgramMount: true,
+});
+
+function refuseBuildTimeDriverMember(): never {
+	throw new Error('The Lynx build-time lowering driver has no container to act on.');
+}
+
+/** @internal Exported for the parity test; not re-exported from `index.ts`. */
+export const BUILD_TIME_LOWERING_DRIVER: UniversalHostDriver<never, never> = Object.freeze({
+	id: LYNX_TRANSPORT_RENDERER,
+	capabilities: BUILD_TIME_CAPABILITIES,
+	templateHosts: COMPILED_TEMPLATE_HOSTS,
+	props: Object.freeze({
+		encode(context: UniversalHostPropCodecContext<never>) {
+			const { name, value } = context;
+			// The one build-time exception: every `main-thread:` prop, `main-thread:ref`
+			// and resource values included, keeps its value. Everything else takes the
+			// branch the host classifies it into, which past the exception is only
+			// `resource` or `value`.
+			if (!name.startsWith('main-thread:')) {
+				const encoding = classifyLynxHostPropEncoding(name, value);
+				if (encoding === 'resource') {
+					const { id } = value as { readonly id: string | number };
+					return { kind: 'resource' as const, handle: context.createResourceHandle(id) };
+				}
+			}
+			return { kind: 'value' as const, value: value as never };
+		},
+	}),
+	events: Object.freeze({ classify: classifyLynxEventProp }),
+	prepareBatch: refuseBuildTimeDriverMember,
+	getPublicInstance: refuseBuildTimeDriverMember,
+});
 
 interface HostRefReduction {
 	readonly plan: UniversalHostPlan;

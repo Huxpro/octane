@@ -7,10 +7,7 @@ declare const __OCTANE_LYNX_DEVELOPMENT__: boolean | undefined;
  * It contains no Universal plan tree and needs no runtime plan lowering; the
  * Block core consumes the wire and site maps as-is.
  */
-import type {
-	UniversalHostTemplateProgram,
-	UniversalProgramAddress,
-} from 'octane/universal/native';
+import type { LynxHostTemplateProgram, LynxProgramAddress } from './host-protocol-types.js';
 import type {
 	PreparedUniversalTemplateProgramEvent,
 	PreparedUniversalTemplateProgramValue,
@@ -18,6 +15,7 @@ import type {
 } from 'octane/universal/template-program';
 import { LYNX_COMPILED_PROGRAM_HOST_REFS } from './compiled-program-host-ref-feature.js';
 import { LYNX_PROGRAM_ABI_VERSION } from './program-abi.js';
+import { isLynxBlockRegionKind, type LynxBlockRegionKind } from './block-dynamic-region-kind.js';
 
 const LYNX_COMPILER_PROGRAM: symbol = Symbol.for('octane.lynx.compiler-program');
 const LYNX_COMPILER_PROGRAM_VALUE: symbol = Symbol.for('octane.lynx.compiler-program-value');
@@ -25,13 +23,26 @@ const LYNX_COMPILER_PROGRAM_VALUE: symbol = Symbol.for('octane.lynx.compiler-pro
 /** Increment only when the emitted background definition is incompatible. */
 export const LYNX_COMPILER_PROGRAM_VERSION = LYNX_PROGRAM_ABI_VERSION;
 
+/**
+ * One structural hole of a compiler program.
+ *
+ * `region` is present only on a dynamic region: a renderable hole whose
+ * value is not one of the compiler's own structural descriptors (`@for`,
+ * `@if`, `@switch`, `@try`, a proved component or portal). The compiler fixes
+ * its kind once per site, so the Block runtime never infers a structure from
+ * the first value it sees — see `block-dynamic-region-kind.ts`.
+ */
+export interface LynxCompilerProgramRange extends UniversalTemplateProgramRange {
+	readonly region?: LynxBlockRegionKind;
+}
+
 export interface LynxCompilerProgramDefinition {
 	readonly version: typeof LYNX_COMPILER_PROGRAM_VERSION;
-	readonly address: UniversalProgramAddress;
-	readonly wire: UniversalHostTemplateProgram;
+	readonly address: LynxProgramAddress;
+	readonly wire: LynxHostTemplateProgram;
 	readonly values: readonly PreparedUniversalTemplateProgramValue[];
 	readonly events: readonly PreparedUniversalTemplateProgramEvent[];
-	readonly ranges: readonly UniversalTemplateProgramRange[];
+	readonly ranges: readonly LynxCompilerProgramRange[];
 	/** Authored host refs, omitted for the capability-free ABI. */
 	readonly refs?: readonly { readonly node: number; readonly slot: number }[];
 }
@@ -108,7 +119,7 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
 	Object.freeze(value);
 }
 
-function frozenAddress(address: UniversalProgramAddress): UniversalProgramAddress {
+function frozenAddress(address: LynxProgramAddress): LynxProgramAddress {
 	if (
 		address === null ||
 		typeof address !== 'object' ||
@@ -149,6 +160,11 @@ export function lynxProgram(
 		!Array.isArray(definition.ranges)
 	) {
 		fail('definition requires value, event, and range maps');
+	}
+	for (const range of definition.ranges) {
+		if (range?.region !== undefined && !isLynxBlockRegionKind(range.region)) {
+			fail(`range slot ${String(range.slot)} declares an unknown region kind`);
+		}
 	}
 	if (definition.refs !== undefined) {
 		if (LYNX_COMPILED_PROGRAM_HOST_REFS) {

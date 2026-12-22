@@ -8,4 +8,4 @@ export {
 } from './compiler/index.js';
 
 export const elementTemplate = true as const;
-export const signature = 'lynx-main-thread-program/36+element-template/6';
+export const signature = 'lynx-main-thread-program/37+element-template/6';
