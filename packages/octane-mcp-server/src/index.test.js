@@ -857,7 +857,11 @@ export function SortRows(props: { rows: Row[] }) @{
 		} finally {
 			await close();
 		}
-	});
+		// The first call into the compiler in this file pays its cold load (the
+		// server's rewrite plus the Strong compile above). On new-lynx's standard
+		// `ubuntu-24.04` runners, where upstream uses blacksmith, that took
+		// 4.5-5.0 s against the 5 s default and timed out in 5 of 6 CI runs.
+	}, 30_000);
 
 	it('answers with the verdict, and leaves the file alone, where a worker would not help', async () => {
 		const root = await project();
